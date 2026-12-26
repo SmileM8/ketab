@@ -1,0 +1,38 @@
+# Rust build output
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local executables / packaged artifacts (never committed)
+/distro/*.exe
+/distro/*.pdb
+/distro/*.dll
+*.exe
+*.msi
+*.zip
+
+# Local books, private test data and capture folders — never part of the source tree
+/books/
+/local/
+/private/
+*.cbz
+*.cbr
+*.ketablib
+*.ketablib.json
+annotations.json
+library.json
+settings.json
+
+# Local environment and editor noise
+.env
+.env.*
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.tmp-*
+.idea/
+.vscode/

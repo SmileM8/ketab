@@ -1,0 +1,107 @@
+Ketab 1.0.0 - a light, fast reader for PDF, CBZ/ZIP, EPUB and images
+=====================================================================
+
+Packaging notes for a locally built executable
+----------------------------------------------
+  This folder contains ketab.ico (application icon, 16-256 px), which build.rs
+  embeds on Windows. No executable is committed to the repository.
+  To make a portable package yourself, run `cargo build --release` and copy
+  target\release\ketab.exe next to ketab.ico and this read-me.
+
+Contents of a locally packed folder
+-----------------------------------
+  ketab.exe   the reader (single portable file, no installer, no runtime)
+  ketab.ico   application icon (16, 24, 32, 48, 64, 128, 256 px)
+  README.txt  this file
+
+Run
+---
+  ketab.exe                  open the library / reader
+  ketab.exe book.pdf         open a file or folder directly
+  ketab.exe --safe-mode      low-memory / compatibility profile for this run
+  ketab.exe --info book.epub print title, author, pages, TOC entries
+  ketab.exe --search book.pdf "phrase"
+  ketab.exe --render book.pdf 3 2.0 out.png
+  ketab.exe --icon out.ico   regenerate the icon file
+
+Reading controls
+----------------
+  Mouse wheel        Zoom at the cursor (in Scroll view: scroll the page column)
+  Ctrl + wheel/pinch Zoom in Scroll view
+  Drag               Pan (Scroll view: move the column; drag sideways when zoomed)
+  Double-click       Reset view size. In Scroll view it keeps your place!
+  Zoom field         Click the percentage, type a number (e.g. 137), press Enter
+  + / -              Zoom in / out       0 or R: reset     1: 100%
+  F / W              Fit page / fit width
+  C                  Toggle Single page <-> continuous Scroll
+  Prev / Next or side buttons or Left/Right
+                     Previous / next page (or previous / next set of pages)
+  Pages dial         Bottom-right: 1 to 8 pages shown at once.
+                     With 3 pages open, Next opens the next 3 pages together.
+                     Each pane zooms/pans on its own; Reset fits them all again.
+  Scrubber button    Shows/hides the accurate page scrubber (drag its thumb only)
+  Search             Ctrl+F: find text in EPUB/PDF. Enter or F3 = next match,
+                     Shift+Enter / Shift+F3 = previous match.
+  Contents / Notes / Bookmarks
+                     Document sidebar: table of contents when available,
+                     notes saved to each page, and page bookmarks.
+  Fullscreen / F11   Turn fullscreen on and off (Esc also leaves fullscreen)
+  O or Ctrl+O        Open a file     F11: fullscreen     Esc: close dialog
+  Drag & drop        Drop a file anywhere in the window
+  Settings button    Theme, custom colours, dimmer, scroll speed, typography,
+                     add font, optional library, performance profile
+
+EPUB, themes and typography
+---------------------------
+  * EPUB covers (including SVG-wrapped covers) show first. Illustrations keep
+    their aspect ratio and a sensible size; decorative rules are not stretched.
+  * Five themes: Day, Night, Light sepia, Dark sepia, Custom. Custom exposes
+    eight colour pickers. A reading dimmer (0-75%) helps in dark rooms.
+  * EPUB font family, font size, line spacing, letter spacing and paragraph
+    spacing are editable in Settings. You can add .ttf/.otf fonts.
+  * PDFs keep their original embedded layout.
+
+Optional library
+----------------
+  The library is OFF by default to keep Ketab lightweight. Open Library and
+  click "Enable library" (or use Settings > Library) when you want it.
+  It has All, Recently Read, Favorites, your own categories (+ Add new
+  category), Read and Deleted views; covers, titles and lighter author names;
+  search by title or author; favorites, read status, progress, soft delete and
+  restore. Import/Export uses a portable .ketablib.json file. Removing a book
+  from the library never deletes the book file. Everything stays on this PC.
+
+Where your data lives
+---------------------
+  %APPDATA%\Ketab\settings.json      preferences
+  %APPDATA%\Ketab\annotations.json   notes and page bookmarks
+  %APPDATA%\Ketab\library.json       optional library catalogue
+  %APPDATA%\Ketab\covers\            cover thumbnails
+  %APPDATA%\Ketab\fonts\             added fonts
+  Set KETAB_DATA_DIR to keep these in a different/portable folder.
+
+Older PCs and fallback
+----------------------
+  * Settings > Performance: Automatic (recommended), Low memory (older PCs) or
+    Quality. Low memory uses one worker, smaller caches and lower image limits.
+    Automatic picks it on <=2 CPU threads or <=4 GB RAM.
+  * Ketab draws pages on the CPU and only uses OpenGL 3.1 to present them.
+    It prefers hardware OpenGL and lets the driver fall back to software when
+    available. Try "ketab.exe --safe-mode" (or set KETAB_SAFE_MODE=1) for one
+    worker, smaller caches and lower image-resolution limits for that run.
+    Windows' built-in generic software OpenGL is only 1.1, so if the GPU
+    driver cannot provide OpenGL 3.1 at all, put Mesa's OpenGL 3.1+ software
+    opengl32.dll next to ketab.exe; Ketab loads it automatically.
+
+Notes
+-----
+  * Recognised formats: .pdf .cbz .zip .epub and images .jpg .jpeg .jpe .jfif
+    .png .apng .webp .gif .bmp .tif .tiff .tga .dds .hdr .ico .pnm .ppm .pgm
+    .pbm, plus folders of images. Anything else Windows has a codec for
+    (AVIF, HEIC, JXL, raw camera files...) goes through Windows Imaging
+    Component without extra DLLs.
+  * Search needs a text layer: EPUB and PDF text are searchable; scanned
+    image PDFs and comics are not (no OCR).
+  * Typography settings apply to reflowable EPUB books; PDFs stay fixed.
+  * The Ketab icon is embedded in ketab.exe for Explorer, shortcuts and the
+    taskbar, and is also used for the window and inside the app.

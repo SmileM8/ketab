@@ -1,0 +1,57 @@
+[package]
+name = "ketab"
+version = "1.0.0"
+edition = "2021"
+description = "Ketab - a fast, lightweight, local-first reader for PDF, EPUB, CBZ/ZIP comics and images"
+authors = ["SmileM8"]
+license = "MIT"
+repository = "https://github.com/SmileM8/ketab"
+readme = "README.md"
+keywords = ["ebook", "reader", "pdf", "epub", "egui"]
+categories = ["gui", "text-processing"]
+build = "build.rs"
+
+[build-dependencies]
+# Embeds distro/ketab.ico (and version metadata) into ketab.exe on Windows.
+winresource = "0.1.34"
+
+[dependencies]
+# Only the OpenGL (glow) backend is compiled in: it runs on old GPUs and needs
+# no Vulkan/DX12, which also keeps the binary small.
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico", "tiff", "tga", "hdr", "dds", "pnm"] }
+flate2 = "1"
+ab_glyph = "0.2"
+epaint_default_fonts = "0.31"
+# PDF standard security handler (empty user password). Pure Rust, no C.
+md-5 = "0.10"
+sha2 = "0.10"
+aes = "0.8"
+# Small, human-readable persistence for settings and the optional library.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+# Windows Imaging Component fallback and native file dialogs: no extra DLLs or
+# runtime are needed on Windows.
+windows = { version = "0.58", features = [
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+debug = false
+incremental = false
+
+[profile.dev]
+opt-level = 1

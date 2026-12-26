@@ -1,0 +1,3966 @@
+//! Ketab reader shell.
+//!
+//! The viewer keeps three closely related reading layouts: a zoomable single
+//! page, a continuous vertical column, and an optional multi-page grid (1..8
+//! pages) with independently zoomable panes. Page content is rasterized by
+//! the worker pool into cached tiles. A zoom gesture only changes the on-screen
+//! transform of already cached tiles; sharper tiles for the new scale are
+//! requested after a short settle delay, so zooming never blanks or flashes.
+
+use crate::annotations::{doc_key as annotations_key, AnnotationStore};
+use crate::book::{is_book_ext, Document};
+use crate::controls::{self, Scrubber};
+use crate::doc_panel::{DocPanelUi, PanelTab};
+use crate::epub::EpubStyle;
+use crate::fonts::{self, ResolvedFonts};
+use crate::library::Library;
+use crate::library_ui::{LibraryAction, LibraryUi};
+use crate::prefs_ui::{PrefsAction, PrefsUi};
+use crate::raster;
+use crate::search::SearchHit;
+use crate::settings::{self, AppSettings, FontSettings, PerformanceMode};
+use crate::theme::{self, mix_rgb, RenderStyle, ThemeColors};
+use crate::tiles::{self, Pool, TileKey};
+use crate::toc::TocEntry;
+use eframe::egui;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const SCROLL_GAP: f32 = 18.0;
+const MIN_ZOOM: f32 = 0.01;
+const MAX_ZOOM: f32 = 512.0;
+const MAX_PANE_MULT: f32 = 32.0;
+const ZOOM_SETTLE_MS: u64 = 110;
+const TILE_SETTLE: Duration = Duration::from_millis(ZOOM_SETTLE_MS);
+const MESSAGE_SECONDS: u64 = 6;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Fit {
+    Free,
+    Page,
+    Width,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum AppMode {
+    Reader,
+    Library,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum EffPerf {
+    Low,
+    Balanced,
+    High,
+}
+
+/// Tracks the crisp render scale of one zoomable view.
+///
+/// `settled_q` is the scale tiles are currently rendered at. While a zoom is
+/// in progress the old scale keeps being drawn (stretched to the live zoom),
+/// and only after `TILE_SETTLE` of quiet does `settled_q` move to `desired`.
+#[derive(Clone, Copy, Debug, Default)]
+struct ScaleSlot {
+    settled_q: u16,
+    pending_since: Option<Instant>,
+}
+
+impl ScaleSlot {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn note_interaction(&mut self, ctx: &egui::Context) {
+        self.pending_since = Some(Instant::now());
+        ctx.request_repaint_after(TILE_SETTLE + Duration::from_millis(20));
+    }
+
+    /// Returns `(paint_q, allow_new_requests, switched_to_new_q)`.
+    fn settle(&mut self, desired_q: u16, now: Instant, ctx: &egui::Context) -> (u16, bool, bool) {
+        let desired_q = desired_q.max(1);
+        if self.settled_q == 0 {
+            self.settled_q = desired_q;
+            self.pending_since = None;
+            return (desired_q, true, true);
+        }
+        if self.settled_q == desired_q {
+            self.pending_since = None;
+            return (desired_q, true, false);
+        }
+        let since = match self.pending_since {
+            Some(t) => t,
+            None => {
+                self.pending_since = Some(now);
+                now
+            }
+        };
+        let elapsed = now.saturating_duration_since(since);
+        if elapsed >= TILE_SETTLE {
+            self.settled_q = desired_q;
+            self.pending_since = None;
+            (desired_q, true, true)
+        } else {
+            ctx.request_repaint_after(TILE_SETTLE - elapsed);
+            (self.settled_q, false, false)
+        }
+    }
+}
+
+struct TileEntry {
+    tex: egui::TextureHandle,
+    used: u64,
+}
+
+struct Browser {
+    dir: PathBuf,
+    entries: Vec<(PathBuf, bool, u64)>,
+    path_text: String,
+    error: Option<String>,
+    show_all: bool,
+    needs_refresh: bool,
+}
+
+impl Browser {
+    fn new(dir: PathBuf) -> Self {
+        let mut b = Self {
+            path_text: dir.display().to_string(),
+            dir,
+            entries: Vec::new(),
+            error: None,
+            show_all: false,
+            needs_refresh: true,
+        };
+        b.refresh();
+        b
+    }
+
+    fn refresh(&mut self) {
+        self.needs_refresh = false;
+        self.entries.clear();
+        let read = std::fs::read_dir(&self.dir);
+        let mut it = match read {
+            Ok(it) => {
+                self.error = None;
+                it
+            }
+            Err(e) => {
+                self.error = Some(format!("cannot open {}: {e}", self.dir.display()));
+                return;
+            }
+        };
+        let mut out: Vec<(PathBuf, bool, u64)> = Vec::new();
+        while let Some(Ok(entry)) = it.next() {
+            let path = entry.path();
+            let meta = match entry.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            };
+            let is_dir = meta.is_dir();
+            if !is_dir && !self.show_all && !is_book_ext(&crate::util::ext_lower(&path)) {
+                continue;
+            }
+            if !is_dir && !self.show_all && crate::util::file_name(&path).starts_with('.') {
+                continue;
+            }
+            let size = if is_dir { 0 } else { meta.len() };
+            out.push((path, is_dir, size));
+        }
+        self.entries = out;
+        self.entries.sort_by(|a, b| {
+            let an = crate::util::file_name(&a.0);
+            let bn = crate::util::file_name(&b.0);
+            b.1.cmp(&a.1).then_with(|| crate::util::natural_cmp(&an, &bn))
+        });
+    }
+}
+
+#[derive(Clone)]
+struct GridLayout {
+    batch_start: usize,
+    cells: Vec<egui::Rect>,
+    /// Per-cell fit scale, page units -> screen points.
+    base: Vec<f32>,
+}
+
+#[derive(Clone)]
+struct PagePane {
+    page: usize,
+    /// Whole page rectangle on screen (logical points); may extend past `clip`.
+    screen: egui::Rect,
+    /// Visible clip rectangle: the viewport for single/scroll, the cell for the grid.
+    clip: egui::Rect,
+    /// Screen points per page unit (already includes the per-pane zoom).
+    zoom: f32,
+    selected: bool,
+}
+
+struct LayerTile {
+    key: TileKey,
+    screen: egui::Rect,
+    missing: Option<raster::Rect>,
+}
+
+pub struct Ketab {
+    doc: Option<Arc<Document>>,
+    page: usize,
+    // Single/scroll zoom state.
+    zoom: f32,
+    center: egui::Vec2,
+    fit: Fit,
+    view_size: egui::Vec2,
+    // Multi-page state (one entry per visible pane).
+    pane_zoom: [f32; 8],
+    pane_center: [egui::Vec2; 8],
+    pane_slots: [ScaleSlot; 8],
+    multi_drag_pane: Option<usize>,
+    last_grid: Option<GridLayout>,
+    // Tiles.
+    pool: Pool,
+    tiles: HashMap<TileKey, TileEntry>,
+    epoch: u64,
+    tick: u64,
+    slot: ScaleSlot,
+    tile_limit: usize,
+    tile_keep: usize,
+    // Chrome.
+    error: Option<String>,
+    browser: Browser,
+    show_browser: bool,
+    show_help: bool,
+    show_settings: bool,
+    message: String,
+    message_until: Option<Instant>,
+    started: Instant,
+    frames: u32,
+    fps: f32,
+    view_rect: egui::Rect,
+    fit_window: bool,
+    title_shown: String,
+    // Continuous scroll state.
+    scroll: bool,
+    scroll_y: f32,
+    page_tops: Vec<f32>,
+    pending_scroll_page: Option<usize>,
+    // Settings and services.
+    settings: AppSettings,
+    settings_dirty: bool,
+    settings_changed_at: Option<Instant>,
+    applied_theme: Option<ThemeColors>,
+    applied_style: RenderStyle,
+    effective_perf: EffPerf,
+    fonts: ResolvedFonts,
+    font_label: String,
+    font_status: Option<String>,
+    epub_style: EpubStyle,
+    typography_dirty_since: Option<Instant>,
+    data_dir: PathBuf,
+    prefs_ui: PrefsUi,
+    // Search.
+    show_search: bool,
+    search_query: String,
+    search_for: String,
+    search_hits: Vec<SearchHit>,
+    search_index: usize,
+    search_focus: bool,
+    // Per-document contents, notes and bookmarks.
+    annotations: AnnotationStore,
+    doc_key: String,
+    doc_panel: DocPanelUi,
+    toc: Vec<TocEntry>,
+    // Scrubber & page navigation overlay.
+    scrubber: Scrubber,
+    scrubber_progress: f32,
+    // Library.
+    mode: AppMode,
+    library: Option<Library>,
+    library_ui: LibraryUi,
+    current_book_id: Option<String>,
+    progress_dirty: bool,
+    progress_changed_at: Option<Instant>,
+}
+
+// ---------------------------------------------------------------------------
+// Construction and persistence
+// ---------------------------------------------------------------------------
+
+impl Ketab {
+    pub fn new(initial: Option<PathBuf>) -> Self {
+        let mut settings = AppSettings::load();
+        // --safe-mode / KETAB_SAFE_MODE uses the low-memory render profile for
+        // old PCs. Not persisted unless the user changes a setting themselves.
+        if std::env::var_os("KETAB_SAFE_MODE").is_some() {
+            settings.performance = PerformanceMode::LowMemory;
+        }
+        let data_dir = settings::data_dir();
+        Self::with_settings_and_dir(initial, settings, data_dir)
+    }
+
+    fn with_settings_and_dir(initial: Option<PathBuf>, settings: AppSettings, data_dir: PathBuf) -> Self {
+        let fonts = fonts::resolve(&settings.font, &data_dir);
+        let font_label = fonts.family_label.clone();
+        let epub_style = make_epub_style(&fonts, &settings.font);
+        let effective_perf = effective_performance(settings.performance);
+        apply_decode_profile(effective_perf);
+        let (tile_limit, tile_keep) = tile_caps(effective_perf);
+        let workers = worker_count(effective_perf);
+        let home = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let browser_dir = initial
+            .as_ref()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            .filter(|d| d.is_dir())
+            .unwrap_or(home);
+        let applied_style = settings.render_style();
+        let mut app = Self {
+            doc: None,
+            page: 0,
+            zoom: 1.0,
+            center: egui::Vec2::ZERO,
+            fit: Fit::Page,
+            view_size: egui::Vec2::ZERO,
+            pane_zoom: [1.0; 8],
+            pane_center: [egui::Vec2::ZERO; 8],
+            pane_slots: [ScaleSlot::default(); 8],
+            multi_drag_pane: None,
+            last_grid: None,
+            pool: Pool::new(workers),
+            tiles: HashMap::new(),
+            epoch: 0,
+            tick: 0,
+            slot: ScaleSlot::default(),
+            tile_limit,
+            tile_keep,
+            error: None,
+            browser: Browser::new(browser_dir),
+            show_browser: false,
+            show_help: false,
+            show_settings: false,
+            message: String::new(),
+            message_until: None,
+            started: Instant::now(),
+            frames: 0,
+            fps: 0.0,
+            view_rect: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1150.0, 820.0)),
+            fit_window: true,
+            title_shown: "Ketab".to_string(),
+            scroll: false,
+            scroll_y: 0.0,
+            page_tops: Vec::new(),
+            pending_scroll_page: None,
+            settings,
+            settings_dirty: false,
+            settings_changed_at: None,
+            applied_theme: None,
+            applied_style,
+            effective_perf,
+            fonts,
+            font_label,
+            font_status: None,
+            epub_style,
+            typography_dirty_since: None,
+            data_dir: data_dir.clone(),
+            prefs_ui: PrefsUi::new(),
+            show_search: false,
+            search_query: String::new(),
+            search_for: String::new(),
+            search_hits: Vec::new(),
+            search_index: 0,
+            search_focus: false,
+            annotations: AnnotationStore::load_from(&data_dir.join("annotations.json")),
+            doc_key: String::new(),
+            doc_panel: DocPanelUi::new(),
+            toc: Vec::new(),
+            scrubber: Scrubber::new(),
+            scrubber_progress: 0.0,
+            mode: AppMode::Reader,
+            library: None,
+            library_ui: LibraryUi::new(),
+            current_book_id: None,
+            progress_dirty: false,
+            progress_changed_at: None,
+        };
+
+        if app.settings.library_enabled {
+            app.ensure_library_loaded();
+            if initial.is_none() {
+                app.mode = AppMode::Library;
+            }
+        }
+        if let Some(path) = initial {
+            app.open_path(&path);
+        }
+        app
+    }
+
+    fn ensure_library_loaded(&mut self) {
+        if self.library.is_none() {
+            self.library = Some(Library::load_from(&self.data_dir));
+        }
+    }
+
+    fn flush_settings(&mut self) {
+        if self.settings_dirty {
+            let _ = self.settings.save();
+            self.settings_dirty = false;
+            self.settings_changed_at = None;
+        }
+    }
+
+    fn flush_progress(&mut self) {
+        if self.progress_dirty {
+            if let Some(lib) = &self.library {
+                let _ = lib.save();
+            }
+            self.progress_dirty = false;
+            self.progress_changed_at = None;
+        }
+    }
+
+    fn flush_notes(&mut self) {
+        self.doc_panel.flush(&mut self.annotations);
+    }
+
+    fn maybe_flush_debounced(&mut self, now: Instant) {
+        if self.settings_dirty {
+            // Do not write while the user is still dragging a slider.
+            if self.settings_changed_at.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(320)) {
+                let _ = self.settings.save();
+                self.settings_dirty = false;
+                self.settings_changed_at = None;
+            }
+        }
+        if self.progress_dirty
+            && self.progress_changed_at.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(400))
+        {
+            self.flush_progress();
+        }
+    }
+
+    fn mark_settings_changed(&mut self, now: Instant) {
+        self.settings_dirty = true;
+        self.settings_changed_at = Some(now);
+    }
+
+    fn notify(&mut self, text: impl Into<String>) {
+        self.message = text.into();
+        self.message_until = Some(Instant::now() + Duration::from_secs(MESSAGE_SECONDS));
+    }
+
+    fn active_colors(&self) -> ThemeColors {
+        self.settings.colors()
+    }
+
+    fn is_multi(&self) -> bool {
+        self.settings.pages_per_view > 1
+    }
+
+    fn is_scroll(&self) -> bool {
+        !self.is_multi() && self.scroll
+    }
+
+    fn per_view(&self) -> usize {
+        self.settings.pages_per_view.clamp(1, 8)
+    }
+
+    fn batch_size(&self) -> usize {
+        if self.is_multi() { self.per_view() } else { 1 }
+    }
+
+    fn batch_start(&self, page: usize) -> usize {
+        let n = self.batch_size();
+        (page / n) * n
+    }
+
+    fn batch_len(&self, start: usize) -> usize {
+        let count = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
+        self.batch_size().min(count.saturating_sub(start))
+    }
+
+    fn active_pane(&self) -> usize {
+        if self.is_multi() {
+            let start = self.batch_start(self.page);
+            self.page.saturating_sub(start).min(self.per_view().saturating_sub(1))
+        } else {
+            0
+        }
+    }
+
+    fn record_progress(&mut self) {
+        let (Some(id), Some(lib), Some(doc)) = (self.current_book_id.clone(), self.library.as_mut(), self.doc.as_ref()) else {
+            return;
+        };
+        if doc.page_count() == 0 {
+            return;
+        }
+        let changed = lib.mark_opened(&id, self.page.min(doc.page_count() - 1), doc.page_count());
+        if changed {
+            self.progress_dirty = true;
+            self.progress_changed_at = Some(Instant::now());
+        }
+    }
+
+    fn sync_theme(&mut self, ctx: &egui::Context) {
+        let colors = self.settings.colors();
+        if self.applied_theme != Some(colors) {
+            apply_egui_theme(ctx, &colors);
+            let style = colors.render_style();
+            if style != self.applied_style {
+                self.applied_style = style;
+                // Existing tiles were rasterized in the old palette.
+                self.bump_epoch();
+            }
+            self.applied_theme = Some(colors);
+        }
+    }
+
+    fn bump_epoch(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.pool.clear();
+        self.tiles.clear();
+        self.slot.reset();
+        self.pane_slots = [ScaleSlot::default(); 8];
+    }
+}
+
+impl Drop for Ketab {
+    fn drop(&mut self) {
+        self.flush_notes();
+        let _ = self.annotations.save();
+        if let Some(lib) = &self.library {
+            let _ = lib.save();
+        }
+        self.flush_settings();
+    }
+}
+
+fn make_epub_style(fonts: &ResolvedFonts, font: &FontSettings) -> EpubStyle {
+    EpubStyle {
+        body: fonts.body.clone(),
+        bold: fonts.bold.clone(),
+        italic: fonts.italic.clone(),
+        bold_italic: fonts.bold_italic.clone(),
+        font_size: font.size,
+        line_spacing: font.line_spacing,
+        letter_spacing: font.letter_spacing,
+        paragraph_spacing: font.paragraph_spacing,
+    }
+}
+
+fn effective_performance(mode: PerformanceMode) -> EffPerf {
+    match mode {
+        PerformanceMode::LowMemory => EffPerf::Low,
+        PerformanceMode::Quality => EffPerf::High,
+        PerformanceMode::Auto => {
+            let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+            let low_ram = total_ram_mb().map_or(false, |mb| mb <= 4096);
+            if cores <= 2 || low_ram {
+                EffPerf::Low
+            } else {
+                EffPerf::Balanced
+            }
+        }
+    }
+}
+
+fn worker_count(perf: EffPerf) -> usize {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+    match perf {
+        EffPerf::Low => 1,
+        EffPerf::Balanced => cores.saturating_sub(1).clamp(1, 4),
+        EffPerf::High => cores.clamp(2, 6),
+    }
+}
+
+fn tile_caps(perf: EffPerf) -> (usize, usize) {
+    match perf {
+        // 256x256x4 bytes per tile: these caps correspond to ~25 / ~51 / ~74 MB.
+        EffPerf::Low => (96, 84),
+        EffPerf::Balanced => (200, 180),
+        EffPerf::High => (288, 260),
+    }
+}
+
+fn apply_decode_profile(perf: EffPerf) {
+    match perf {
+        EffPerf::Low => crate::decode::configure_limits(crate::decode::LOW_MEMORY_MAX_EDGE, crate::decode::LOW_MEMORY_PYRAMID_LEVELS),
+        _ => crate::decode::configure_limits(8192, 12),
+    }
+}
+
+#[cfg(windows)]
+fn total_ram_mb() -> Option<u64> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    unsafe {
+        GlobalMemoryStatusEx(&mut status).ok()?;
+    }
+    Some(status.ullTotalPhys / (1024 * 1024))
+}
+
+#[cfg(not(windows))]
+fn total_ram_mb() -> Option<u64> {
+    None
+}
+
+fn contrast_color(bg: [u8; 3]) -> egui::Color32 {
+    if theme::luma(bg) > 0.55 {
+        egui::Color32::from_rgb(20, 22, 26)
+    } else {
+        egui::Color32::from_rgb(248, 248, 248)
+    }
+}
+
+fn apply_egui_theme(ctx: &egui::Context, c: &ThemeColors) {
+    let mut style = (*ctx.style()).clone();
+    let mut v = if c.is_dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let chrome = ThemeColors::egui_color(c.chrome);
+    let card = ThemeColors::egui_color(c.card);
+    let text = ThemeColors::egui_color(c.text);
+    let accent = ThemeColors::egui_color(c.accent);
+    let on_accent = contrast_color(c.accent);
+    let border = egui::Color32::from_rgba_unmultiplied(c.muted[0], c.muted[1], c.muted[2], 70);
+    v.dark_mode = c.is_dark();
+    v.override_text_color = None;
+    v.panel_fill = chrome;
+    v.window_fill = chrome;
+    v.window_stroke = egui::Stroke::new(1.0_f32, border);
+    v.window_shadow = egui::Shadow { offset: [0, 6], blur: 22, spread: 2, color: egui::Color32::from_black_alpha(if c.is_dark() { 110 } else { 45 } ) };
+    v.popup_shadow = egui::Shadow { offset: [0, 4], blur: 16, spread: 1, color: egui::Color32::from_black_alpha(if c.is_dark() { 120 } else { 50 } ) };
+    v.faint_bg_color = chrome;
+    v.extreme_bg_color = card;
+    v.code_bg_color = card;
+    v.hyperlink_color = accent;
+    v.selection.bg_fill = accent;
+    v.selection.stroke = egui::Stroke::new(1.0_f32, on_accent);
+    v.text_cursor.stroke.color = accent;
+    v.widgets.noninteractive.bg_fill = chrome;
+    v.widgets.noninteractive.weak_bg_fill = chrome;
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, border);
+    v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, text);
+    v.widgets.inactive.bg_fill = card;
+    v.widgets.inactive.weak_bg_fill = card;
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, border);
+    v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, text);
+    v.widgets.hovered.bg_fill = ThemeColors::egui_color(mix_rgb(c.card, c.accent, 0.16));
+    v.widgets.hovered.weak_bg_fill = ThemeColors::egui_color(mix_rgb(c.card, c.accent, 0.16));
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0_f32, accent);
+    v.widgets.hovered.fg_stroke = egui::Stroke::new(1.5_f32, text);
+    v.widgets.active.bg_fill = ThemeColors::egui_color(mix_rgb(c.card, c.accent, 0.30));
+    v.widgets.active.weak_bg_fill = ThemeColors::egui_color(mix_rgb(c.card, c.accent, 0.30));
+    v.widgets.active.bg_stroke = egui::Stroke::new(1.0_f32, accent);
+    v.widgets.active.fg_stroke = egui::Stroke::new(1.5_f32, text);
+    v.widgets.open.bg_fill = ThemeColors::egui_color(mix_rgb(c.card, c.accent, 0.20));
+    v.widgets.open.weak_bg_fill = ThemeColors::egui_color(mix_rgb(c.card, c.accent, 0.20));
+    v.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, accent);
+    v.widgets.open.fg_stroke = egui::Stroke::new(1.0_f32, text);
+    v.error_fg_color = egui::Color32::from_rgb(228, 111, 111);
+    v.warn_fg_color = egui::Color32::from_rgb(225, 172, 74);
+    style.visuals = v;
+    style.spacing.item_spacing = egui::vec2(8.0, 6.0);
+    style.spacing.button_padding = egui::vec2(9.0, 4.0);
+    style.spacing.interact_size = egui::vec2(36.0, 24.0);
+    style.text_styles = [
+        (egui::TextStyle::Body, egui::FontId::proportional(14.0)),
+        (egui::TextStyle::Button, egui::FontId::proportional(14.0)),
+        (egui::TextStyle::Small, egui::FontId::proportional(12.0)),
+        (egui::TextStyle::Heading, egui::FontId::proportional(18.0)),
+        (egui::TextStyle::Monospace, egui::FontId::monospace(12.5)),
+    ]
+    .into();
+    ctx.set_style(style);
+}
+
+// ---------------------------------------------------------------------------
+// Opening documents, typography reflow, performance profile and library actions
+// ---------------------------------------------------------------------------
+
+impl Ketab {
+    fn load_document(&self, path: &Path) -> Result<Document, String> {
+        Document::open_with_style(path, Some(&self.epub_style))
+    }
+
+    fn open_path(&mut self, path: &Path) {
+        if let Err(e) = self.open_path_inner(path) {
+            if self.doc.is_none() {
+                self.error = Some(e.clone());
+            }
+            if self.mode == AppMode::Library {
+                self.library_ui.set_error(e);
+            } else {
+                self.notify(format!("Could not open {}: {e}", crate::util::file_name(path)));
+            }
+        }
+    }
+
+    fn open_path_inner(&mut self, path: &Path) -> Result<(), String> {
+        let doc = Arc::new(self.load_document(path)?);
+        if self.settings.library_enabled {
+            self.ensure_library_loaded();
+        }
+        // Commit any annotation draft for the document we are leaving.
+        self.flush_notes();
+        let _ = self.annotations.save();
+
+        let count = doc.page_count();
+        let old_multi = self.is_multi();
+        let prev_scroll = self.scroll;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.pool.clear();
+        self.tiles.clear();
+        self.slot.reset();
+        self.page_tops.clear();
+        self.scroll_y = 0.0;
+        self.zoom = 1.0;
+        self.center = egui::Vec2::ZERO;
+        self.view_size = egui::Vec2::ZERO;
+        self.fit = if !old_multi && prev_scroll { Fit::Width } else { Fit::Page };
+        self.search_hits.clear();
+        self.search_for.clear();
+        self.search_index = 0;
+        self.show_search = false;
+        self.doc_key = annotations_key(path);
+        self.doc_panel.reset_for_document();
+        self.doc_panel.open = false;
+        self.toc = doc.toc();
+        self.doc = Some(doc.clone());
+        self.rebuild_layout();
+
+        // Resume where the reader stopped if this document is in the library.
+        let saved_page = self
+            .library
+            .as_ref()
+            .and_then(|l| l.find_by_path(path))
+            .filter(|b| !b.deleted)
+            .map(|b| b.progress_page)
+            .unwrap_or(0);
+        let page = saved_page.min(count.saturating_sub(1));
+        self.current_book_id = self.library.as_ref().and_then(|l| l.find_by_path(path)).map(|b| b.id.clone());
+        self.page = if old_multi { page } else { page };
+        if old_multi {
+            self.reset_panes_for_current_batch();
+        }
+        self.pending_scroll_page = if self.is_scroll() { Some(page) } else { None };
+        if self.is_scroll() {
+            // page_tops/zoom are laid out properly on the first viewer frame.
+            self.page = page;
+        }
+
+        self.error = None;
+        self.message.clear();
+        self.mode = AppMode::Reader;
+        self.show_browser = false;
+        if let Some(parent) = path.parent() {
+            if parent.is_dir() {
+                self.browser.dir = parent.to_path_buf();
+                self.browser.path_text = parent.display().to_string();
+                self.browser.needs_refresh = true;
+            }
+        }
+        self.record_progress();
+        Ok(())
+    }
+
+    /// Re-open the current document after the performance profile changed so
+    /// new decode limits apply to it as well. Keeps the current page.
+    fn reopen_for_profile_change(&mut self) {
+        let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) else { return };
+        let keep_page = self.page;
+        let old_multi = self.is_multi();
+        let prev_scroll = self.is_scroll();
+        let doc = match self.load_document(&path) {
+            Ok(d) => Arc::new(d),
+            Err(e) => {
+                self.notify(format!("Could not reload document: {e}"));
+                return;
+            }
+        };
+        self.flush_notes();
+        self.epoch = self.epoch.wrapping_add(1);
+        self.pool.clear();
+        self.tiles.clear();
+        self.slot.reset();
+        let count = doc.page_count();
+        self.toc = doc.toc();
+        self.doc = Some(doc);
+        self.rebuild_layout();
+        self.page = keep_page.min(count.saturating_sub(1));
+        self.search_hits.clear();
+        self.search_for.clear();
+        self.search_index = 0;
+        self.doc_panel.reset_for_document();
+        if old_multi {
+            self.reset_panes_for_current_batch();
+        } else if prev_scroll {
+            self.pending_scroll_page = Some(self.page);
+            self.view_size = egui::Vec2::ZERO;
+        } else {
+            self.center = {
+                let (pw, ph) = self.page_size_of(self.page);
+                egui::vec2(pw * 0.5, ph * 0.5)
+            };
+            self.fit = Fit::Page;
+            self.view_size = egui::Vec2::ZERO;
+        }
+    }
+
+    fn reset_panes_for_current_batch(&mut self) {
+        self.pane_zoom = [1.0; 8];
+        self.pane_slots = [ScaleSlot::default(); 8];
+        self.multi_drag_pane = None;
+        for i in 0..8 {
+            self.pane_center[i] = egui::Vec2::ZERO;
+        }
+        let Some(doc) = self.doc.as_ref() else { return };
+        let start = self.batch_start(self.page);
+        let len = self.batch_len(start);
+        for i in 0..8 {
+            if i < len {
+                let (pw, ph) = doc.page_size(start + i);
+                self.pane_center[i] = egui::vec2(pw * 0.5, ph * 0.5);
+            }
+        }
+    }
+
+    fn apply_typography(&mut self, ctx: &egui::Context) {
+        self.typography_dirty_since = None;
+        self.settings.font.clamp();
+        self.fonts = fonts::resolve(&self.settings.font, &self.data_dir);
+        self.font_label = self.fonts.family_label.clone();
+        self.epub_style = make_epub_style(&self.fonts, &self.settings.font);
+        let Some(doc) = self.doc.as_ref() else { return };
+        if doc.kind != crate::book::Kind::Epub {
+            return;
+        }
+        let path = doc.path.clone();
+        let old_count = doc.page_count();
+        let old_page = self.page;
+        let new_doc = match self.load_document(&path) {
+            Ok(d) => Arc::new(d),
+            Err(e) => {
+                self.notify(format!("Could not reflow this book: {e}"));
+                return;
+            }
+        };
+        self.flush_notes();
+        let new_count = new_doc.page_count();
+        self.epoch = self.epoch.wrapping_add(1);
+        self.pool.clear();
+        self.tiles.clear();
+        self.slot.reset();
+        self.toc = new_doc.toc();
+        self.doc = Some(new_doc);
+        self.rebuild_layout();
+        let ratio = if old_count > 1 {
+            old_page as f32 / (old_count - 1) as f32
+        } else {
+            0.0
+        };
+        let target = ((new_count.saturating_sub(1) as f32) * ratio).round() as usize;
+        self.page = target.min(new_count.saturating_sub(1));
+        self.doc_panel.reset_for_document();
+        if self.is_multi() {
+            self.reset_panes_for_current_batch();
+        } else if self.is_scroll() {
+            self.pending_scroll_page = Some(self.page);
+        } else {
+            let (pw, ph) = self.page_size_of(self.page);
+            self.center = egui::vec2(pw * 0.5, ph * 0.5);
+            if self.fit == Fit::Free {
+                self.fit = Fit::Page;
+            }
+            self.view_size = egui::Vec2::ZERO;
+        }
+        self.refresh_search_after_reflow(old_page, ctx);
+        self.record_progress();
+        self.notify(format!("Text layout updated - {new_count} pages"));
+    }
+
+    fn apply_performance_profile(&mut self) {
+        let new_eff = effective_performance(self.settings.performance);
+        if new_eff == self.effective_perf {
+            return;
+        }
+        self.effective_perf = new_eff;
+        apply_decode_profile(new_eff);
+        let (limit, keep) = tile_caps(new_eff);
+        self.tile_limit = limit;
+        self.tile_keep = keep;
+        self.pool = Pool::new(worker_count(new_eff));
+        self.reopen_for_profile_change();
+    }
+
+    fn enable_library(&mut self) {
+        self.settings.library_enabled = true;
+        self.mark_settings_changed(Instant::now());
+        self.ensure_library_loaded();
+        self.mode = AppMode::Library;
+        self.flush_settings();
+        if self.library.is_none() {
+            self.library_ui.set_error("Could not create library storage.");
+        }
+    }
+
+    fn disable_library(&mut self) {
+        self.flush_progress();
+        if let Some(lib) = &self.library {
+            let _ = lib.save();
+        }
+        self.settings.library_enabled = false;
+        self.mark_settings_changed(Instant::now());
+        self.flush_settings();
+        self.library = None;
+        self.current_book_id = None;
+        self.progress_dirty = false;
+        if self.mode == AppMode::Library {
+            self.mode = AppMode::Reader;
+        }
+        self.notify("Library turned off. Your saved library is kept on this computer.");
+    }
+
+    fn add_library_books(&mut self) {
+        if self.library.is_none() {
+            return;
+        }
+        let path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let mut dir = self.doc.as_ref().and_then(|d| d.path.parent().map(|p| p.to_path_buf())).unwrap_or(path);
+        if dir.is_file() {
+            dir = dir.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        }
+        let _ = dir;
+        let picked = crate::dialogs::open_files(
+            "Add books to library",
+            &[
+                ("Books and documents", "*.epub;*.pdf;*.cbz;*.zip;*.jpg;*.jpeg;*.png;*.webp;*.gif;*.bmp;*.tif;*.tiff;*.tga;*.dds;*.hdr;*.ico;*.pnm;*.avif;*.heic"),
+                ("All files", "*.*"),
+            ],
+            true,
+        );
+        match picked {
+            Ok(paths) if paths.is_empty() => {}
+            Ok(paths) => {
+                let (added, errors) = self.library.as_mut().unwrap().add_books(&paths);
+                if let Some(lib) = &self.library {
+                    let _ = lib.save();
+                }
+                if errors.is_empty() {
+                    self.library_ui.set_status(format!("Added {added} book{}.", if added == 1 { "" } else { "s" }));
+                } else {
+                    self.library_ui.set_error(format!("Added {added}; skipped {}: {}", errors.len(), errors.join("; ")));
+                }
+            }
+            Err(e) => self.library_ui.set_error(e),
+        }
+    }
+
+    fn import_library_dialog(&mut self) {
+        if self.library.is_none() {
+            return;
+        }
+        let picked = crate::dialogs::open_files(
+            "Import Ketab library",
+            &[("Ketab library export", "*.ketablib.json;*.ketablib;*.json"), ("All files", "*.*")],
+            false,
+        );
+        match picked {
+            Ok(paths) if !paths.is_empty() => {
+                let path = &paths[0];
+                let result = self.library.as_mut().unwrap().import_from(path);
+                match result {
+                    Ok(report) => {
+                        if let Some(lib) = &self.library {
+                            let _ = lib.save();
+                        }
+                        self.library_ui.set_status(format!(
+                            "Library imported: {} new, {} merged, {} categories added, {} covers restored.",
+                            report.added, report.merged, report.categories_added, report.covers_written
+                        ));
+                    }
+                    Err(e) => self.library_ui.set_error(format!("Import failed: {e}")),
+                }
+            }
+            Ok(_) => {}
+            Err(e) => self.library_ui.set_error(e),
+        }
+    }
+
+    fn export_library_dialog(&mut self) {
+        let Some(lib) = &self.library else { return };
+        let picked = crate::dialogs::save_file(
+            "Export Ketab library",
+            "ketab-library.ketablib.json",
+            &[("Ketab library export", "*.ketablib.json;*.json"), ("All files", "*.*")],
+            "json",
+        );
+        match picked {
+            Ok(Some(path)) => match lib.export_to(&path) {
+                Ok(report) => self.library_ui.set_status(format!(
+                    "Library exported: {} books, {} covers, {} KB.",
+                    report.books,
+                    report.covers,
+                    (report.bytes + 1023) / 1024
+                )),
+                Err(e) => self.library_ui.set_error(format!("Export failed: {e}")),
+            },
+            Ok(None) => {}
+            Err(e) => self.library_ui.set_error(e),
+        }
+    }
+
+    fn handle_library_action(&mut self, action: LibraryAction) {
+        match action {
+            LibraryAction::Open(path) => {
+                let id = self.library.as_ref().and_then(|l| l.find_by_path(&path)).map(|b| b.id.clone());
+                if let Err(e) = self.open_path_inner(&path) {
+                    self.library_ui.set_error(format!("Could not open {}: {e}", crate::util::file_name(&path)));
+                } else if let Some(id) = id {
+                    self.current_book_id = Some(id);
+                }
+            }
+            LibraryAction::BackToReader => {
+                if self.doc.is_some() {
+                    self.mode = AppMode::Reader;
+                }
+            }
+            LibraryAction::AddBooks => self.add_library_books(),
+            LibraryAction::ImportLibrary => self.import_library_dialog(),
+            LibraryAction::ExportLibrary => self.export_library_dialog(),
+            LibraryAction::DisableLibrary => self.disable_library(),
+        }
+    }
+
+    fn handle_prefs_actions(&mut self, outcome: &crate::prefs_ui::PrefsOutcome, ctx: &egui::Context) {
+        let now = Instant::now();
+        if outcome.changed {
+            self.settings.sanitize();
+            self.mark_settings_changed(now);
+            if outcome.typography_changed {
+                self.typography_dirty_since = Some(now);
+            }
+            if let Some(enabled) = outcome.library_toggled {
+                if enabled {
+                    self.enable_library();
+                } else {
+                    self.disable_library();
+                }
+            }
+            // Changing the performance mode creates a new pool and reloads the
+            // current document so decode limits take effect immediately.
+            let new_eff = effective_performance(self.settings.performance);
+            if new_eff != self.effective_perf {
+                self.apply_performance_profile();
+            }
+        }
+        if let Some(action) = &outcome.action {
+            match action {
+                PrefsAction::ImportFont => {
+                    match crate::dialogs::open_files(
+                        "Add a font",
+                        &[("TrueType / OpenType font", "*.ttf;*.otf"), ("All files", "*.*")],
+                        false,
+                    ) {
+                        Ok(paths) if !paths.is_empty() => {
+                            match fonts::import_font(&paths[0], &mut self.settings.font, &self.data_dir) {
+                                Ok(font) => {
+                                    self.font_status = Some(format!("Added font: {}", font.name));
+                                    self.settings_dirty = true;
+                                    self.settings_changed_at = Some(now);
+                                    self.apply_typography(ctx);
+                                }
+                                Err(e) => self.font_status = Some(format!("Could not add font: {e}")),
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => self.font_status = Some(e),
+                    }
+                }
+                PrefsAction::RemoveFont(id) => match fonts::remove_font(id, &mut self.settings.font, &self.data_dir) {
+                    Ok(()) => {
+                        self.font_status = Some("Custom font removed.".into());
+                        self.settings_dirty = true;
+                        self.settings_changed_at = Some(now);
+                        self.apply_typography(ctx);
+                    }
+                    Err(e) => self.font_status = Some(format!("Could not remove font: {e}")),
+                },
+                PrefsAction::ImportLibrary => self.import_library_dialog(),
+                PrefsAction::ExportLibrary => self.export_library_dialog(),
+                PrefsAction::ResetDefaults => {
+                    let customs = self.settings.font.custom.clone();
+                    let was_library = self.settings.library_enabled;
+                    let mut restored = AppSettings::default();
+                    restored.font.custom = customs;
+                    self.settings = restored;
+                    self.settings_dirty = true;
+                    self.settings_changed_at = Some(now);
+                    self.font_status = Some("Settings reset to defaults.".into());
+                    if was_library {
+                        self.disable_library();
+                    }
+                    self.apply_performance_profile();
+                    self.apply_typography(ctx);
+                    self.sync_theme(ctx);
+                    self.notify("Settings reset to defaults.");
+                }
+                PrefsAction::OpenDataFolder => {
+                    let dir = self.data_dir.clone();
+                    let _ = std::fs::create_dir_all(&dir);
+                    #[cfg(windows)]
+                    {
+                        let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        let _ = &dir;
+                    }
+                }
+            }
+        }
+        // Apply the new palette immediately so the settings window itself
+        // reflects colour changes without waiting for another frame.
+        self.sync_theme(ctx);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// View geometry, zoom, fit and input
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum OverlayHit {
+    None,
+    Prev,
+    Next,
+    Scrubber,
+}
+
+impl Ketab {
+    fn page_size_of(&self, page: usize) -> (f32, f32) {
+        match &self.doc {
+            Some(d) => d.page_size(page),
+            None => (1000.0, 1400.0),
+        }
+    }
+
+    fn page_size(&self) -> (f32, f32) {
+        self.page_size_of(self.page)
+    }
+
+    fn rebuild_layout(&mut self) {
+        let n = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
+        let mut tops = Vec::with_capacity(n);
+        let mut acc = 0.0f32;
+        for i in 0..n {
+            tops.push(acc);
+            acc += self.page_size_of(i).1;
+        }
+        self.page_tops = tops;
+    }
+
+    fn snap(&self, p: egui::Pos2, ppp: f32) -> egui::Pos2 {
+        egui::pos2((p.x * ppp).round() / ppp, (p.y * ppp).round() / ppp)
+    }
+
+    fn page_point(&self, screen: egui::Pos2, view: egui::Rect) -> egui::Vec2 {
+        let c = view.center();
+        self.center + egui::vec2(screen.x - c.x, screen.y - c.y) / self.zoom.max(1e-5)
+    }
+
+    fn page_screen_rect(&self, view: egui::Rect, ppp: f32) -> egui::Rect {
+        let (pw, ph) = self.page_size();
+        let c = view.center();
+        let min = egui::pos2(c.x - self.center.x * self.zoom, c.y - self.center.y * self.zoom);
+        let min = self.snap(min, ppp);
+        egui::Rect::from_min_size(min, egui::vec2(pw * self.zoom, ph * self.zoom))
+    }
+
+    fn apply_fit(&mut self, view: egui::Rect) {
+        let (pw, ph) = self.page_size();
+        if pw <= 0.0 || ph <= 0.0 || view.width() <= 0.0 || view.height() <= 0.0 {
+            return;
+        }
+        self.center = egui::vec2(pw * 0.5, ph * 0.5);
+        match self.fit {
+            Fit::Page => {
+                let z = if self.scroll {
+                    (view.height() - 12.0) / ph
+                } else {
+                    ((view.width() - 12.0) / pw).min((view.height() - 12.0) / ph)
+                };
+                self.zoom = z.clamp(MIN_ZOOM, MAX_ZOOM);
+            }
+            Fit::Width => {
+                let z = (view.width() - 8.0) / pw;
+                self.zoom = z.clamp(MIN_ZOOM, MAX_ZOOM);
+            }
+            Fit::Free => {}
+        }
+        if self.scroll {
+            self.center.x = 0.0;
+        }
+    }
+
+    fn clamp_pan(&mut self, view: egui::Rect) {
+        let (pw, ph) = self.page_size();
+        if !self.zoom.is_finite() || self.zoom <= 0.0 || view.width() <= 0.0 || view.height() <= 0.0 {
+            return;
+        }
+        let keep = 40.0f32.min(view.width() * 0.5).min(view.height() * 0.5);
+        let free_x = (view.width() * 0.5 - keep) / self.zoom;
+        let free_y = (view.height() * 0.5 - keep) / self.zoom;
+        self.center.x = self.center.x.clamp(-free_x, pw + free_x);
+        self.center.y = self.center.y.clamp(-free_y, ph + free_y);
+    }
+
+    fn set_zoom(&mut self, zoom: f32, anchor: Option<egui::Pos2>, view: egui::Rect) {
+        let new = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        let old = self.zoom;
+        if !new.is_finite() || (new - old).abs() < 1e-7 {
+            return;
+        }
+        if let Some(a) = anchor {
+            let before = self.page_point(a, view);
+            self.zoom = new;
+            let c = view.center();
+            self.center = before - egui::vec2(a.x - c.x, a.y - c.y) / new;
+        } else {
+            self.zoom = new;
+        }
+        self.fit = Fit::Free;
+    }
+
+    fn zoom_step(&mut self, factor: f32, anchor: Option<egui::Pos2>, view: egui::Rect) {
+        self.set_zoom(self.zoom * factor, anchor, view);
+    }
+
+    fn current_zoom_display(&self) -> f32 {
+        if self.is_multi() {
+            self.pane_effective_zoom(self.active_pane())
+        } else if self.doc.is_some() {
+            self.zoom
+        } else {
+            1.0
+        }
+    }
+
+    fn pane_base_zoom(&self, idx: usize) -> f32 {
+        if let Some(grid) = &self.last_grid {
+            if let Some(&base) = grid.base.get(idx) {
+                return base.max(MIN_ZOOM);
+            }
+        }
+        0.25
+    }
+
+    fn pane_cell(&self, idx: usize) -> egui::Rect {
+        if let Some(grid) = &self.last_grid {
+            if let Some(cell) = grid.cells.get(idx) {
+                return *cell;
+            }
+        }
+        self.view_rect
+    }
+
+    fn pane_max_mult(&self, base: f32) -> f32 {
+        MAX_PANE_MULT.min(MAX_ZOOM / base.max(MIN_ZOOM)).max(1.0)
+    }
+
+    fn pane_effective_zoom(&self, idx: usize) -> f32 {
+        let base = self.pane_base_zoom(idx);
+        base * self.pane_zoom[idx].clamp(1.0, self.pane_max_mult(base))
+    }
+
+    fn clamp_pane_pan(&mut self, idx: usize, cell: egui::Rect) {
+        if idx >= 8 {
+            return;
+        }
+        let base = self.pane_base_zoom(idx);
+        let scale = (base * self.pane_zoom[idx]).max(1e-5);
+        let start = self.batch_start(self.page);
+        let (pw, ph) = self.page_size_of(start + idx);
+        let keep = 36.0f32.min(cell.width() * 0.45).min(cell.height() * 0.45);
+        let free_x = (cell.width() * 0.5 - keep) / scale;
+        let free_y = (cell.height() * 0.5 - keep) / scale;
+        self.pane_center[idx].x = self.pane_center[idx].x.clamp(-free_x, pw + free_x);
+        self.pane_center[idx].y = self.pane_center[idx].y.clamp(-free_y, ph + free_y);
+    }
+
+    fn zoom_pane_by(&mut self, idx: usize, factor: f32, anchor: Option<egui::Pos2>, ctx: &egui::Context) {
+        if idx >= 8 || !factor.is_finite() || factor <= 0.0 {
+            return;
+        }
+        let base = self.pane_base_zoom(idx);
+        let old_mult = self.pane_zoom[idx].clamp(1.0, self.pane_max_mult(base));
+        let new_mult = (old_mult * factor).clamp(1.0, self.pane_max_mult(base));
+        let old_eff = base * old_mult;
+        let new_eff = base * new_mult;
+        if (new_mult - old_mult).abs() < 1e-6 {
+            self.pane_zoom[idx] = new_mult;
+            return;
+        }
+        let cell = self.pane_cell(idx);
+        let anchor = anchor.unwrap_or_else(|| cell.center());
+        let rel = egui::vec2(anchor.x - cell.center().x, anchor.y - cell.center().y);
+        let anchor_page = self.pane_center[idx] + rel / old_eff.max(1e-5);
+        self.pane_zoom[idx] = new_mult;
+        self.pane_center[idx] = anchor_page - rel / new_eff.max(1e-5);
+        self.clamp_pane_pan(idx, cell);
+        self.pane_slots[idx].note_interaction(ctx);
+    }
+
+    fn set_pane_effective_zoom(&mut self, idx: usize, new_eff: f32, anchor: Option<egui::Pos2>, ctx: &egui::Context) {
+        if idx >= 8 || !new_eff.is_finite() {
+            return;
+        }
+        let base = self.pane_base_zoom(idx);
+        let old_mult = self.pane_zoom[idx].clamp(1.0, self.pane_max_mult(base));
+        let new_mult = (new_eff / base).clamp(1.0, self.pane_max_mult(base));
+        if (new_mult - old_mult).abs() < 1e-6 {
+            self.pane_zoom[idx] = new_mult;
+            return;
+        }
+        let old_eff = base * old_mult;
+        let new_scale = base * new_mult;
+        let cell = self.pane_cell(idx);
+        let anchor = anchor.unwrap_or_else(|| cell.center());
+        let rel = egui::vec2(anchor.x - cell.center().x, anchor.y - cell.center().y);
+        let anchor_page = self.pane_center[idx] + rel / old_eff.max(1e-5);
+        self.pane_zoom[idx] = new_mult;
+        self.pane_center[idx] = anchor_page - rel / new_scale.max(1e-5);
+        self.clamp_pane_pan(idx, cell);
+        self.pane_slots[idx].note_interaction(ctx);
+    }
+
+    fn reset_pane_fit(&mut self, idx: usize, ctx: &egui::Context) {
+        if idx >= 8 {
+            return;
+        }
+        let start = self.batch_start(self.page);
+        let (pw, ph) = self.page_size_of(start + idx);
+        self.pane_zoom[idx] = 1.0;
+        self.pane_center[idx] = egui::vec2(pw * 0.5, ph * 0.5);
+        self.pane_slots[idx].note_interaction(ctx);
+    }
+
+    fn reset_all_panes_fit(&mut self, ctx: &egui::Context) {
+        let start = self.batch_start(self.page);
+        let len = self.batch_len(start);
+        for i in 0..len.min(8) {
+            self.reset_pane_fit(i, ctx);
+        }
+        self.multi_drag_pane = None;
+    }
+
+    fn fit_active_pane_width(&mut self, ctx: &egui::Context) {
+        let idx = self.active_pane();
+        let base = self.pane_base_zoom(idx);
+        let cell = self.pane_cell(idx);
+        let start = self.batch_start(self.page);
+        let (pw, ph) = self.page_size_of(start + idx);
+        let target = ((cell.width() - 10.0) / pw).max(base);
+        let new_mult = (target / base).clamp(1.0, self.pane_max_mult(base));
+        self.pane_zoom[idx] = new_mult;
+        self.pane_center[idx] = egui::vec2(pw * 0.5, ph * 0.5);
+        self.clamp_pane_pan(idx, cell);
+        self.pane_slots[idx].note_interaction(ctx);
+    }
+
+    /// `fit` applied to the whole viewer. In the grid, Fit page resets all
+    /// panes to fit-all and Fit width zooms the active pane to its cell width.
+    fn set_fit(&mut self, fit: Fit, view: egui::Rect, anchor: Option<egui::Pos2>, ctx: &egui::Context) {
+        if self.is_multi() {
+            match fit {
+                Fit::Page => self.reset_all_panes_fit(ctx),
+                Fit::Width => self.fit_active_pane_width(ctx),
+                Fit::Free => {}
+            }
+            return;
+        }
+        if self.is_scroll() {
+            let p = anchor.unwrap_or(view.center());
+            let before = self.scroll_anchor(p, view);
+            self.fit = fit;
+            self.apply_fit(view);
+            if let Some((page, fy)) = before {
+                let (_, ph) = self.page_size_of(page);
+                let top = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom + page as f32 * SCROLL_GAP;
+                self.scroll_y = view.min.y + top + fy * ph * self.zoom - p.y;
+            }
+            self.clamp_scroll(view);
+            self.slot.note_interaction(ctx);
+            if self.refresh_current_page(view) {
+                self.record_progress();
+            }
+        } else {
+            self.fit = fit;
+            self.apply_fit(view);
+            self.clamp_pan(view);
+            self.slot.note_interaction(ctx);
+        }
+    }
+
+    fn reset_zoom(&mut self, view: egui::Rect, ctx: &egui::Context) {
+        if self.is_multi() {
+            self.reset_all_panes_fit(ctx);
+        } else if self.is_scroll() {
+            self.set_fit(Fit::Width, view, None, ctx);
+        } else {
+            self.set_fit(Fit::Page, view, None, ctx);
+        }
+    }
+
+    fn apply_zoom_field(&mut self, new_zoom: f32, view: egui::Rect, ctx: &egui::Context) {
+        if self.is_multi() {
+            let idx = self.active_pane();
+            self.set_pane_effective_zoom(idx, new_zoom, None, ctx);
+        } else {
+            let old = self.zoom;
+            self.set_zoom(new_zoom, Some(view.center()), view);
+            if (self.zoom - old).abs() > 1e-7 {
+                self.slot.note_interaction(ctx);
+            }
+        }
+    }
+
+    fn scale_zoom(&mut self, factor: f32, view: egui::Rect, ctx: &egui::Context) {
+        if self.is_multi() {
+            let idx = self.active_pane();
+            self.zoom_pane_by(idx, factor, None, ctx);
+        } else {
+            let old = self.zoom;
+            self.zoom_step(factor, Some(view.center()), view);
+            if (self.zoom - old).abs() > 1e-7 {
+                self.slot.note_interaction(ctx);
+            }
+        }
+    }
+
+    fn scroll_total(&self) -> f32 {
+        let n = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
+        if n == 0 {
+            return 0.0;
+        }
+        let (_, last_h) = self.page_size_of(n - 1);
+        let last_top = self.page_tops.get(n - 1).copied().unwrap_or(0.0);
+        (last_top + last_h) * self.zoom + (n - 1) as f32 * SCROLL_GAP
+    }
+
+    fn clamp_scroll(&mut self, view: egui::Rect) {
+        let total = self.scroll_total();
+        let max = (total - view.height()).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, max);
+    }
+
+    fn scroll_to_page(&mut self, page: usize) {
+        if let Some(doc) = &self.doc {
+            let page = page.min(doc.page_count().saturating_sub(1));
+            self.page = page;
+            self.scroll_y = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom + page as f32 * SCROLL_GAP;
+        }
+    }
+
+    fn scroll_page_rect(&self, i: usize, view: egui::Rect, ppp: f32) -> egui::Rect {
+        let (pw, ph) = self.page_size_of(i);
+        let z = self.zoom;
+        let top = view.min.y + self.page_tops[i] * z + i as f32 * SCROLL_GAP - self.scroll_y;
+        let x = view.center().x - pw * z * 0.5 + self.center.x * z;
+        let min = self.snap(egui::pos2(x, top), ppp);
+        egui::Rect::from_min_size(min, egui::vec2(pw * z, ph * z))
+    }
+
+    fn visible_pages(&self, view: egui::Rect, ppp: f32) -> Vec<(usize, egui::Rect)> {
+        let n = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
+        let mut out = Vec::new();
+        for i in 0..n {
+            let rect = self.scroll_page_rect(i, view, ppp);
+            if rect.max.y < view.min.y - 2.0 {
+                continue;
+            }
+            if rect.min.y > view.max.y + 2.0 {
+                break;
+            }
+            out.push((i, rect));
+            if out.len() >= 64 {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Page under a screen position and how far into that page it is (0..1).
+    fn scroll_anchor(&self, pos: egui::Pos2, view: egui::Rect) -> Option<(usize, f32)> {
+        let n = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
+        if n == 0 {
+            return None;
+        }
+        let z = self.zoom;
+        let y = pos.y - view.min.y + self.scroll_y;
+        for i in 0..n {
+            let (_, ph) = self.page_size_of(i);
+            let top = self.page_tops.get(i).copied().unwrap_or(0.0) * z + i as f32 * SCROLL_GAP;
+            let h = ph * z;
+            if y >= top && y < top + h {
+                return Some((i, ((y - top) / h).clamp(0.0, 1.0)));
+            }
+        }
+        let (page, fy) = if y <= 0.0 { (0, 0.0) } else { (n - 1, 1.0) };
+        Some((page, fy))
+    }
+
+    fn refresh_current_page(&mut self, view: egui::Rect) -> bool {
+        if let Some((page, _)) = self.scroll_anchor(view.center(), view) {
+            if page != self.page {
+                self.page = page;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Zoom in scroll view, keeping the page point under the cursor in place.
+    fn scroll_zoom(&mut self, factor: f32, anchor: Option<egui::Pos2>, view: egui::Rect) -> bool {
+        let pos = anchor.unwrap_or_else(|| view.center());
+        let before = self.scroll_anchor(pos, view).map(|a| (pos, a));
+        let old = self.zoom;
+        self.set_zoom(self.zoom * factor, None, view);
+        if (self.zoom - old).abs() < 1e-7 {
+            return false;
+        }
+        if let Some((pos, (page, fy))) = before {
+            let (_, ph) = self.page_size_of(page);
+            let z = self.zoom;
+            let top = self.page_tops.get(page).copied().unwrap_or(0.0) * z + page as f32 * SCROLL_GAP;
+            self.scroll_y = view.min.y + top + fy * ph * z - pos.y;
+        }
+        self.clamp_scroll(view);
+        true
+    }
+
+    fn set_view_mode(&mut self, scroll: bool, ctx: &egui::Context) {
+        let was_multi = self.is_multi();
+        if !was_multi && self.scroll == scroll {
+            return;
+        }
+        if was_multi {
+            self.settings.pages_per_view = 1;
+            self.mark_settings_changed(Instant::now());
+        }
+        self.scroll = scroll;
+        self.pages_mode_reset();
+        if scroll {
+            self.pending_scroll_page = Some(self.page);
+            self.fit = Fit::Width;
+        } else {
+            self.pending_scroll_page = None;
+            self.fit = Fit::Page;
+            let (pw, ph) = self.page_size();
+            self.center = egui::vec2(pw * 0.5, ph * 0.5);
+        }
+        self.center.x = if scroll { 0.0 } else { self.center.x };
+        self.zoom = 1.0;
+        self.view_size = egui::Vec2::ZERO;
+        self.slot.reset();
+        self.multi_drag_pane = None;
+        ctx.request_repaint();
+    }
+
+    fn pages_mode_reset(&mut self) {
+        self.slot.reset();
+        self.pending_scroll_page = None;
+        self.view_size = egui::Vec2::ZERO;
+        self.search_focus = false;
+    }
+
+    fn set_pages_per_view(&mut self, wanted: usize, ctx: &egui::Context) {
+        let new_n = wanted.clamp(1, 8);
+        let old_n = self.settings.pages_per_view;
+        if new_n == old_n {
+            return;
+        }
+        if old_n == 1 && new_n > 1 {
+            self.settings.pages_per_view = new_n;
+            self.reset_panes_for_current_batch();
+            self.multi_drag_pane = None;
+            self.last_grid = None;
+        } else if old_n > 1 && new_n == 1 {
+            self.settings.pages_per_view = 1;
+            self.multi_drag_pane = None;
+            self.last_grid = None;
+            self.slot.reset();
+            self.zoom = 1.0;
+            self.fit = if self.scroll { Fit::Width } else { Fit::Page };
+            if self.scroll {
+                self.pending_scroll_page = Some(self.page);
+            } else {
+                self.pending_scroll_page = None;
+                let (pw, ph) = self.page_size();
+                self.center = egui::vec2(pw * 0.5, ph * 0.5);
+            }
+            self.view_size = egui::Vec2::ZERO;
+        } else {
+            self.settings.pages_per_view = new_n;
+            self.reset_panes_for_current_batch();
+            self.multi_drag_pane = None;
+            self.last_grid = None;
+        }
+        self.mark_settings_changed(Instant::now());
+        ctx.request_repaint();
+    }
+
+    fn goto(&mut self, target: isize) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        let count = doc.page_count() as isize;
+        if count <= 0 {
+            return;
+        }
+        let target = target.clamp(0, count - 1) as usize;
+        if self.is_multi() {
+            let old_batch = self.batch_start(self.page);
+            self.page = target;
+            if self.batch_start(target) != old_batch {
+                self.reset_panes_for_current_batch();
+            }
+            self.multi_drag_pane = None;
+        } else if self.is_scroll() {
+            self.scroll_to_page(target);
+        } else {
+            if target != self.page {
+                self.page = target;
+                let (pw, ph) = self.page_size_of(target);
+                self.center = egui::vec2(pw * 0.5, ph * 0.5);
+            }
+        }
+        self.record_progress();
+    }
+
+    /// Previous/next page in paged modes, or previous/next batch in the grid.
+    fn turn(&mut self, dir: isize) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        let count = doc.page_count() as isize;
+        if count <= 0 {
+            return;
+        }
+        if self.is_multi() {
+            let start = self.batch_start(self.page) as isize;
+            let step = self.per_view() as isize;
+            let target = start + dir * step;
+            if target < 0 || target >= count {
+                return;
+            }
+            let old_batch = start as usize;
+            self.page = target as usize;
+            if self.batch_start(self.page) != old_batch {
+                self.reset_panes_for_current_batch();
+            }
+            self.multi_drag_pane = None;
+            self.record_progress();
+        } else {
+            self.goto(self.page as isize + dir);
+        }
+    }
+
+    fn can_turn(&self, dir: isize) -> bool {
+        let Some(doc) = self.doc.as_ref() else { return false };
+        let count = doc.page_count() as isize;
+        if count <= 0 {
+            return false;
+        }
+        if self.is_multi() {
+            let start = self.batch_start(self.page) as isize;
+            let target = start + dir * self.per_view() as isize;
+            target >= 0 && target < count
+        } else {
+            let target = self.page as isize + dir;
+            target >= 0 && target < count
+        }
+    }
+
+    /// Jump from the contents panel, notes or bookmarks.
+    fn go_to_document_page(&mut self, target: usize, ctx: &egui::Context) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        let count = doc.page_count();
+        if count == 0 {
+            return;
+        }
+        let target = target.min(count - 1);
+        if self.is_multi() {
+            self.page = target;
+            self.reset_panes_for_current_batch();
+        } else if self.is_scroll() {
+            self.page = target;
+            self.scroll_to_page(target);
+            self.clamp_scroll(self.view_rect);
+        } else {
+            self.page = target;
+            self.fit = Fit::Page;
+            let (pw, ph) = self.page_size_of(target);
+            self.center = egui::vec2(pw * 0.5, ph * 0.5);
+            self.apply_fit(self.view_rect);
+            self.slot.note_interaction(ctx);
+            self.clamp_pan(self.view_rect);
+        }
+        self.record_progress();
+    }
+
+    // -- control recognition ------------------------------------------------
+
+    fn view_progress(&self, bounds: egui::Rect) -> f32 {
+        let Some(doc) = self.doc.as_ref() else { return 0.0 };
+        let count = doc.page_count();
+        if count == 0 {
+            return 0.0;
+        }
+        if !self.is_multi() && self.is_scroll() {
+            let total = self.scroll_total();
+            let max = (total - bounds.height()).max(0.0);
+            if max <= 0.01 {
+                0.0
+            } else {
+                (self.scroll_y.clamp(0.0, max) / max).clamp(0.0, 1.0)
+            }
+        } else if count <= 1 {
+            0.0
+        } else {
+            (self.page.min(count - 1) as f32 / (count - 1) as f32).clamp(0.0, 1.0)
+        }
+    }
+
+    fn overlay_hit(&self, view: egui::Rect, pos: egui::Pos2) -> OverlayHit {
+        if self.doc.is_none() {
+            return OverlayHit::None;
+        }
+        let (left, right) = controls::nav_button_rects(view);
+        if left.contains(pos) {
+            return OverlayHit::Prev;
+        }
+        if right.contains(pos) {
+            return OverlayHit::Next;
+        }
+        if self.settings.show_scrubber {
+            let progress = self.scrubber_progress;
+            if self.scrubber.hits_thumb(view, progress, pos) {
+                return OverlayHit::Scrubber;
+            }
+        }
+        OverlayHit::None
+    }
+
+    fn pointer_suppressed(&self, view: egui::Rect, press_origin: Option<egui::Pos2>) -> bool {
+        self.scrubber.is_dragging() || press_origin.is_some_and(|p| self.overlay_hit(view, p) != OverlayHit::None)
+    }
+
+    fn set_overlay_cursor(&self, ctx: &egui::Context, hit: OverlayHit, fallback: egui::CursorIcon) {
+        let icon = match hit {
+            OverlayHit::Prev | OverlayHit::Next => egui::CursorIcon::PointingHand,
+            OverlayHit::Scrubber => {
+                if self.scrubber.is_dragging() {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::Grab
+                }
+            }
+            OverlayHit::None => fallback,
+        };
+        ctx.set_cursor_icon(icon);
+    }
+
+    fn handle_overlay_click(&mut self, view: egui::Rect, pos: egui::Pos2) {
+        match self.overlay_hit(view, pos) {
+            OverlayHit::Prev => self.turn(-1),
+            OverlayHit::Next => self.turn(1),
+            OverlayHit::None | OverlayHit::Scrubber => {}
+        }
+    }
+
+    // -- input ---------------------------------------------------------------
+
+    fn single_input(&mut self, response: &egui::Response, view: egui::Rect, ctx: &egui::Context) {
+        let hovered = response.hovered();
+        let pointer = ctx.input(|i| i.pointer.hover_pos()).filter(|_| hovered);
+        let press_origin = ctx.input(|i| i.pointer.press_origin());
+        let suppress = self.pointer_suppressed(view, press_origin);
+        let hit_hover = pointer.map(|p| self.overlay_hit(view, p)).unwrap_or(OverlayHit::None);
+        let hovers_overlay = hit_hover != OverlayHit::None;
+        let mut wheel = 0.0f32;
+        let mut pinch = 1.0f32;
+        if hovered && !hovers_overlay {
+            ctx.input(|i| {
+                wheel = i.raw_scroll_delta.y;
+                pinch = i.zoom_delta();
+            });
+        }
+        if wheel.abs() > 0.01 || (pinch - 1.0).abs() > 0.001 {
+            let old = self.zoom;
+            let mut target = self.zoom;
+            if wheel.abs() > 0.01 {
+                target *= (wheel * 0.0022).exp();
+            }
+            if (pinch - 1.0).abs() > 0.001 {
+                target *= pinch;
+            }
+            self.set_zoom(target, pointer, view);
+            if (self.zoom - old).abs() > 1e-7 {
+                self.slot.note_interaction(ctx);
+            }
+        }
+        if response.dragged() && !suppress {
+            let delta = response.drag_delta();
+            if delta.length_sq() > 0.0 {
+                self.center -= egui::vec2(delta.x, delta.y) / self.zoom.max(1e-5);
+                self.fit = Fit::Free;
+            }
+        }
+        if response.double_clicked() && !suppress {
+            self.reset_zoom(view, ctx);
+        } else if response.clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                self.handle_overlay_click(view, pos);
+            }
+        }
+        self.clamp_pan(view);
+        let fallback = if response.dragged() && !suppress {
+            egui::CursorIcon::Grabbing
+        } else {
+            egui::CursorIcon::Grab
+        };
+        if let Some(pos) = pointer {
+            self.set_overlay_cursor(ctx, self.overlay_hit(view, pos), fallback);
+        } else if self.scrubber.is_dragging() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+    }
+
+    fn scroll_input(&mut self, response: &egui::Response, view: egui::Rect, ctx: &egui::Context) {
+        let hovered = response.hovered();
+        let pointer = ctx.input(|i| i.pointer.hover_pos()).filter(|_| hovered);
+        let press_origin = ctx.input(|i| i.pointer.press_origin());
+        let suppress = self.pointer_suppressed(view, press_origin);
+        let hit_hover = pointer.map(|p| self.overlay_hit(view, p)).unwrap_or(OverlayHit::None);
+        let hovers_overlay = hit_hover != OverlayHit::None;
+        let mut wheel = 0.0f32;
+        let mut pinch = 1.0f32;
+        if hovered && !hovers_overlay {
+            ctx.input(|i| {
+                wheel = i.raw_scroll_delta.y;
+                pinch = i.zoom_delta();
+            });
+        }
+        if (pinch - 1.0).abs() > 0.001 {
+            if self.scroll_zoom(pinch, pointer, view) {
+                self.slot.note_interaction(ctx);
+            }
+        } else if wheel.abs() > 0.01 {
+            let speed = self.settings.scroll_speed.clamp(0.25, 5.0);
+            self.scroll_y -= wheel * speed;
+        }
+        if response.dragged() && !suppress {
+            let delta = response.drag_delta();
+            if delta.length_sq() > 0.0 {
+                self.scroll_y -= delta.y;
+                self.center.x += delta.x / self.zoom.max(1e-5);
+            }
+        }
+        if response.double_clicked() && !suppress {
+            // Reset the view size (fit width) while keeping the page point
+            // under the cursor exactly where it is. This must never jump to
+            // the start of the book.
+            self.set_fit(Fit::Width, view, pointer, ctx);
+        } else if response.clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                self.handle_overlay_click(view, pos);
+            }
+        }
+        self.clamp_scroll(view);
+        if self.refresh_current_page(view) {
+            self.record_progress();
+        }
+        let fallback = if hit_hover == OverlayHit::None && response.dragged() && !suppress {
+            egui::CursorIcon::Grabbing
+        } else {
+            egui::CursorIcon::Default
+        };
+        if let Some(pos) = pointer {
+            self.set_overlay_cursor(ctx, self.overlay_hit(view, pos), fallback);
+        } else if self.scrubber.is_dragging() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+    }
+
+    fn grid_layout(&self, view: egui::Rect) -> Option<GridLayout> {
+        let doc = self.doc.as_ref()?;
+        let batch_start = self.batch_start(self.page);
+        let n = self.batch_len(batch_start);
+        if n == 0 {
+            return None;
+        }
+        let inner = egui::Rect::from_min_max(
+            egui::pos2(view.min.x + 42.0, view.min.y + 10.0),
+            egui::pos2(view.max.x - 42.0, view.max.y - 10.0),
+        );
+        if inner.width() <= 60.0 || inner.height() <= 60.0 {
+            return None;
+        }
+        let gap = 10.0f32;
+        let mut best_cols = 1usize;
+        let mut best_score = -1.0f32;
+        let sides: Vec<(f32, f32)> = (0..n).map(|i| doc.page_size(batch_start + i)).collect();
+        for cols in 1..=n {
+            let rows = n.div_ceil(cols);
+            let cw = (inner.width() - (cols - 1) as f32 * gap) / cols as f32;
+            let ch = (inner.height() - (rows - 1) as f32 * gap) / rows as f32;
+            if cw <= 2.0 || ch <= 2.0 {
+                continue;
+            }
+            let mut score = 0.0f32;
+            for &(pw, ph) in &sides {
+                let s = ((cw - 10.0) / pw.max(1.0)).min((ch - 10.0) / ph.max(1.0)).max(0.0);
+                score += (pw * s) * (ph * s);
+            }
+            if score > best_score + 0.5 {
+                best_score = score;
+                best_cols = cols;
+            }
+        }
+        let cols = best_cols;
+        let rows = n.div_ceil(cols);
+        let cw = (inner.width() - (cols - 1) as f32 * gap) / cols as f32;
+        let ch = (inner.height() - (rows - 1) as f32 * gap) / rows as f32;
+        let mut cells = Vec::with_capacity(n);
+        let mut base = Vec::with_capacity(n);
+        for row in 0..rows {
+            let row_items = if row == rows - 1 { n - (rows - 1) * cols } else { cols };
+            let row_width = row_items as f32 * cw + (row_items.saturating_sub(1)) as f32 * gap;
+            let row_left = inner.center().x - row_width * 0.5;
+            for col in 0..row_items {
+                let i = row * cols + col;
+                let x = row_left + col as f32 * (cw + gap);
+                let y = inner.min.y + row as f32 * (ch + gap);
+                cells.push(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(cw, ch)));
+                let (pw, ph) = sides[i];
+                let s = ((cw - 10.0) / pw.max(1.0)).min((ch - 10.0) / ph.max(1.0)).max(MIN_ZOOM);
+                base.push(s);
+            }
+        }
+        let _ = cols;
+        Some(GridLayout { batch_start, cells, base })
+    }
+
+    fn pane_at(&self, grid: &GridLayout, pos: egui::Pos2) -> Option<usize> {
+        grid.cells.iter().position(|c| c.contains(pos))
+    }
+
+    fn multi_input(&mut self, response: &egui::Response, view: egui::Rect, ctx: &egui::Context, grid: &GridLayout) {
+        let hovered = response.hovered();
+        let pointer = ctx.input(|i| i.pointer.hover_pos());
+        let press_origin = ctx.input(|i| i.pointer.press_origin());
+        let suppress = self.pointer_suppressed(view, press_origin);
+        let hit_hover = pointer.map(|p| self.overlay_hit(view, p)).unwrap_or(OverlayHit::None);
+        let over_overlay = hit_hover != OverlayHit::None;
+        let hover_pane = pointer.filter(|_| hovered && !over_overlay).and_then(|p| self.pane_at(grid, p));
+        let mut wheel = 0.0f32;
+        let mut pinch = 1.0f32;
+        if hovered && !over_overlay && hover_pane.is_some() {
+            ctx.input(|i| {
+                wheel = i.raw_scroll_delta.y;
+                pinch = i.zoom_delta();
+            });
+        }
+        if let Some(idx) = hover_pane {
+            let mut factor = 1.0f32;
+            if wheel.abs() > 0.01 {
+                factor *= (wheel * 0.0022).exp();
+            }
+            if (pinch - 1.0).abs() > 0.001 {
+                factor *= pinch;
+            }
+            if (factor - 1.0).abs() > 1e-5 {
+                self.zoom_pane_by(idx, factor, pointer, ctx);
+            }
+        }
+        if response.drag_started() && !suppress {
+            if let Some(idx) = press_origin.and_then(|p| self.pane_at(grid, p)).or(hover_pane) {
+                self.multi_drag_pane = Some(idx);
+                if self.page != grid.batch_start + idx {
+                    self.page = grid.batch_start + idx;
+                    self.record_progress();
+                }
+            }
+        }
+        if response.dragged() && !suppress {
+            let delta = response.drag_delta();
+            if delta.length_sq() > 0.0 {
+                let idx = self.multi_drag_pane.or(hover_pane).unwrap_or_else(|| self.active_pane());
+                if idx < grid.cells.len() {
+                    let scale = self.pane_effective_zoom(idx).max(1e-5);
+                    self.pane_center[idx] -= egui::vec2(delta.x, delta.y) / scale;
+                    self.clamp_pane_pan(idx, grid.cells[idx]);
+                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+            }
+        }
+        if response.drag_stopped() {
+            self.multi_drag_pane = None;
+        }
+        if response.double_clicked() && !suppress {
+            if let Some(idx) = pointer.and_then(|p| self.pane_at(grid, p)).or(hover_pane) {
+                self.reset_pane_fit(idx, ctx);
+            }
+        } else if response.clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                match self.overlay_hit(view, pos) {
+                    OverlayHit::Prev => self.turn(-1),
+                    OverlayHit::Next => self.turn(1),
+                    OverlayHit::None if !suppress => {
+                        if let Some(idx) = self.pane_at(grid, pos) {
+                            let page = grid.batch_start + idx;
+                            if page < self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0) && page != self.page {
+                                self.page = page;
+                                self.record_progress();
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let fallback = match pointer {
+            Some(p) if hovered && !over_overlay && self.pane_at(grid, p).is_some() => {
+                if response.dragged() && !suppress {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::Grab
+                }
+            }
+            _ => egui::CursorIcon::Default,
+        };
+        if let Some(pos) = pointer {
+            self.set_overlay_cursor(ctx, self.overlay_hit(view, pos), fallback);
+        } else if self.scrubber.is_dragging() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Viewer: drawing, tile layers, highlights, markers and overlays
+// ---------------------------------------------------------------------------
+
+impl Ketab {
+    fn draw_viewer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let available = ui.available_rect_before_wrap();
+        let (view, response) = ui.allocate_exact_size(available.size(), egui::Sense::click_and_drag());
+        self.view_rect = view;
+        let colors = self.active_colors();
+        let style = self.settings.render_style();
+        let painter = ui.painter_at(view);
+        painter.rect_filled(view, 0.0, ThemeColors::egui_color(colors.app_bg));
+        let ppp = ctx.pixels_per_point().max(0.1);
+
+        if self.doc.is_none() {
+            let text = if let Some(err) = &self.error {
+                format!("Could not open the file\n\n{err}")
+            } else {
+                "Open a PDF, CBZ, EPUB or image\n\nDrag a file here, press O, or use Open above.\nMouse wheel zooms; use the Library button to build an optional catalog.".to_string()
+            };
+            painter.text(
+                view.center(),
+                egui::Align2::CENTER_CENTER,
+                text,
+                egui::FontId::proportional(18.0),
+                ThemeColors::egui_color(colors.muted),
+            );
+            return;
+        }
+        if view.width() < 8.0 || view.height() < 8.0 {
+            return;
+        }
+
+        let resized = (view.width() - self.view_size.x).abs() > 0.5 || (view.height() - self.view_size.y).abs() > 0.5;
+        if resized {
+            self.view_size = egui::vec2(view.width(), view.height());
+            if !self.is_multi() && self.fit != Fit::Free {
+                self.apply_fit(view);
+            }
+        }
+        if !self.is_multi() && self.fit != Fit::Free {
+            self.apply_fit(view);
+        }
+        if self.is_scroll() {
+            if let Some(p) = self.pending_scroll_page.take() {
+                self.scroll_to_page(p);
+                self.clamp_scroll(view);
+            }
+        }
+
+        // Thumb geometry from the state drawn last frame is used for overlay
+        // hit testing before this frame's input is processed.
+        self.scrubber_progress = self.view_progress(view);
+        let grid = if self.is_multi() { self.grid_layout(view) } else { None };
+        if let Some(g) = &grid {
+            self.last_grid = Some(g.clone());
+        } else if self.is_multi() {
+            self.last_grid = None;
+        }
+        if self.is_multi() {
+            let start = self.batch_start(self.page);
+            let len = self.batch_len(start);
+            if len == 0 || self.page < start || self.page >= start + len {
+                self.page = start;
+            }
+        }
+
+        if let Some(g) = &grid {
+            self.multi_input(&response, view, ctx, g);
+        } else if self.is_scroll() {
+            self.scroll_input(&response, view, ctx);
+        } else {
+            self.single_input(&response, view, ctx);
+        }
+
+        let Some(doc) = self.doc.clone() else { return };
+        let now = Instant::now();
+        self.poll_tiles(ctx);
+
+        // Build the panes and settle the tile scale for each zoomable view.
+        let mut draw_panes: Vec<(PagePane, u16, bool)> = Vec::new();
+        if let Some(g) = &grid {
+            let batch_len = g.cells.len();
+            for idx in 0..batch_len.min(8) {
+                let page = g.batch_start + idx;
+                if page >= doc.page_count() {
+                    break;
+                }
+                let (pw, ph) = doc.page_size(page);
+                let base = g.base.get(idx).copied().unwrap_or(0.25).max(MIN_ZOOM);
+                let max_mult = self.pane_max_mult(base);
+                self.pane_zoom[idx] = self.pane_zoom[idx].clamp(1.0, max_mult);
+                if self.pane_center[idx] == egui::Vec2::ZERO {
+                    self.pane_center[idx] = egui::vec2(pw * 0.5, ph * 0.5);
+                }
+                let zoom = base * self.pane_zoom[idx];
+                let cell = g.cells[idx];
+                let min = self.snap(
+                    egui::pos2(
+                        cell.center().x - self.pane_center[idx].x * zoom,
+                        cell.center().y - self.pane_center[idx].y * zoom,
+                    ),
+                    ppp,
+                );
+                let screen = egui::Rect::from_min_size(min, egui::vec2(pw * zoom, ph * zoom));
+                let desired = tiles::quantize((zoom * ppp).max(1e-4));
+                let (q, allow, _) = self.pane_slots[idx].settle(desired, now, ctx);
+                draw_panes.push((
+                    PagePane {
+                        page,
+                        screen,
+                        clip: cell,
+                        zoom,
+                        selected: page == self.page,
+                    },
+                    q,
+                    allow,
+                ));
+            }
+        } else {
+            let desired = tiles::quantize((self.zoom * ppp).max(1e-4));
+            let (q, allow, switched) = self.slot.settle(desired, now, ctx);
+            if switched {
+                self.pool.clear_pending();
+            }
+            if self.is_scroll() {
+                for (i, rect) in self.visible_pages(view, ppp) {
+                    draw_panes.push((
+                        PagePane {
+                            page: i,
+                            screen: rect,
+                            clip: view,
+                            zoom: self.zoom,
+                            selected: false,
+                        },
+                        q,
+                        allow,
+                    ));
+                }
+            } else {
+                draw_panes.push((
+                    PagePane {
+                        page: self.page,
+                        screen: self.page_screen_rect(view, ppp),
+                        clip: view,
+                        zoom: self.zoom,
+                        selected: false,
+                    },
+                    q,
+                    allow,
+                ));
+            }
+        }
+
+        for (pane, _, _) in &draw_panes {
+            self.paint_page_backdrop(&painter, pane, style);
+        }
+        for (pane, q, allow) in &draw_panes {
+            self.paint_page_content(&painter, &doc, pane, *q, *allow, style, ppp);
+            self.paint_highlights(&painter, pane);
+        }
+
+        // Dimmer sits above pages and highlights but below navigation controls
+        // and bookmarks so the chrome always stays usable in a dark room.
+        let dim = self.settings.dim_alpha();
+        if dim > 0.001 {
+            painter.rect_filled(
+                view,
+                0.0,
+                egui::Color32::from_black_alpha((dim.clamp(0.0, 0.75) * 255.0).round() as u8),
+            );
+        }
+
+        for (pane, _, _) in &draw_panes {
+            self.paint_page_markers(&painter, pane, &colors);
+        }
+        if self.is_multi() {
+            let pointer = ctx.input(|i| i.pointer.hover_pos());
+            let hovered = pointer.and_then(|p| draw_panes.iter().find(|(pane, _, _)| pane.clip.contains(p)).map(|(pane, _, _)| pane.page));
+            self.paint_grid_chrome(&painter, &draw_panes, &colors, hovered);
+        }
+
+        // Edge buttons for previous/next page (or batch in the grid).
+        let (left_nav, right_nav) = controls::nav_button_rects(view);
+        let hover_hit = ctx.input(|i| i.pointer.hover_pos()).map(|p| self.overlay_hit(view, p)).unwrap_or(OverlayHit::None);
+        controls::paint_nav_button(&painter, left_nav, false, hover_hit == OverlayHit::Prev, self.can_turn(-1), &colors);
+        controls::paint_nav_button(&painter, right_nav, true, hover_hit == OverlayHit::Next, self.can_turn(1), &colors);
+
+        // Page scrubber (optional, top-bar toggle).
+        self.scrubber_progress = self.view_progress(view);
+        if self.settings.show_scrubber {
+            let count = doc.page_count();
+            let bubble = format!("Page {} / {}", self.page.min(count.saturating_sub(1)) + 1, count.max(1));
+            let output = self.scrubber.show(ui, view, self.scrubber_progress, &bubble, &colors);
+            if output.changed {
+                self.apply_scrubber_progress(output.value, view, ctx);
+                self.scrubber_progress = self.view_progress(view);
+            }
+        }
+
+        // Bound GPU texture memory with a least-recently-used eviction.
+        if self.tiles.len() > self.tile_limit {
+            let mut keys: Vec<(TileKey, u64)> = self.tiles.iter().map(|(k, v)| (*k, v.used)).collect();
+            keys.sort_unstable_by_key(|(_, used)| *used);
+            let drop_n = self.tiles.len().saturating_sub(self.tile_keep);
+            for (key, _) in keys.into_iter().take(drop_n) {
+                self.tiles.remove(&key);
+            }
+        }
+    }
+
+    fn poll_tiles(&mut self, ctx: &egui::Context) {
+        for done in self.pool.poll() {
+            if done.key.epoch != self.epoch {
+                continue;
+            }
+            if let Some(canvas) = done.canvas {
+                if canvas.w == 0 || canvas.h == 0 {
+                    continue;
+                }
+                let img = egui::ColorImage { size: [canvas.w, canvas.h], pixels: canvas.as_color32() };
+                let tex = ctx.load_texture("ketab-tile", img, egui::TextureOptions::LINEAR);
+                self.tick += 1;
+                let entry = TileEntry { tex, used: self.tick };
+                self.tiles.insert(done.key, entry);
+            }
+        }
+    }
+
+    fn paint_page_backdrop(&self, painter: &egui::Painter, pane: &PagePane, style: RenderStyle) {
+        let visible = pane.screen.intersect(pane.clip);
+        if visible.width() <= 0.0 || visible.height() <= 0.0 {
+            return;
+        }
+        let p = painter.with_clip_rect(pane.clip);
+        let shadow = pane.screen.translate(egui::vec2(0.0, 3.0)).expand(2.0);
+        p.rect_filled(shadow, 3.0, egui::Color32::from_black_alpha(110));
+        p.rect_filled(pane.screen, 1.0, ThemeColors::egui_color(style.paper));
+    }
+
+    fn visible_layer_tiles(&self, doc: &Arc<Document>, pane: &PagePane, q: u16, collect_missing: bool) -> Vec<LayerTile> {
+        let (pw, ph) = doc.page_size(pane.page);
+        let zoom = pane.zoom.max(1e-5);
+        let dev = tiles::scale_of(q.max(1));
+        let tile = tiles::TILE_PX as f32;
+        let page_w = (pw * dev).round().max(1.0);
+        let page_h = (ph * dev).round().max(1.0);
+        let clip = pane.screen.intersect(pane.clip);
+        if clip.width() <= 0.0 || clip.height() <= 0.0 {
+            return Vec::new();
+        }
+        let vx0 = ((clip.min.x - pane.screen.min.x) / zoom).clamp(0.0, pw);
+        let vx1 = ((clip.max.x - pane.screen.min.x) / zoom).clamp(0.0, pw);
+        let vy0 = ((clip.min.y - pane.screen.min.y) / zoom).clamp(0.0, ph);
+        let vy1 = ((clip.max.y - pane.screen.min.y) / zoom).clamp(0.0, ph);
+        if vx1 <= vx0 || vy1 <= vy0 {
+            return Vec::new();
+        }
+        let max_tx = ((page_w / tile).ceil() as i64).clamp(1, u16::MAX as i64);
+        let max_ty = ((page_h / tile).ceil() as i64).clamp(1, u16::MAX as i64);
+        let tx0 = ((vx0 * dev) / tile).floor() as i64;
+        let tx1 = (((vx1 * dev) - 0.01) / tile).floor() as i64;
+        let ty0 = ((vy0 * dev) / tile).floor() as i64;
+        let ty1 = (((vy1 * dev) - 0.01) / tile).floor() as i64;
+        let tx0 = tx0.clamp(0, max_tx - 1);
+        let tx1 = tx1.clamp(tx0, max_tx - 1);
+        let ty0 = ty0.clamp(0, max_ty - 1);
+        let ty1 = ty1.clamp(ty0, max_ty - 1);
+        let mut out = Vec::with_capacity(((tx1 - tx0 + 1) * (ty1 - ty0 + 1)).max(0) as usize);
+        for ty in ty0..=ty1 {
+            for tx in tx0..=tx1 {
+                let x0 = tx as f32 * tile;
+                let y0 = ty as f32 * tile;
+                let x1 = (x0 + tile).min(page_w);
+                let y1 = (y0 + tile).min(page_h);
+                let key = TileKey { epoch: self.epoch, page: pane.page as u32, scale_q: q, tx: tx as u16, ty: ty as u16 };
+                let screen = egui::Rect::from_min_max(
+                    egui::pos2(pane.screen.min.x + (x0 / dev) * zoom, pane.screen.min.y + (y0 / dev) * zoom),
+                    egui::pos2(pane.screen.min.x + (x1 / dev) * zoom, pane.screen.min.y + (y1 / dev) * zoom),
+                );
+                let missing = if collect_missing && !self.tiles.contains_key(&key) {
+                    Some(raster::Rect::new(x0 / dev, y0 / dev, x1 / dev, y1 / dev))
+                } else {
+                    None
+                };
+                out.push(LayerTile { key, screen, missing });
+            }
+        }
+        out
+    }
+
+    fn paint_layer_cached(&mut self, painter: &egui::Painter, pane: &PagePane, tiles: &[LayerTile]) {
+        for t in tiles {
+            if let Some(entry) = self.tiles.get_mut(&t.key) {
+                self.tick += 1;
+                entry.used = self.tick;
+                if let Some((screen, uv)) = crop_to_view(t.screen, pane.clip, full_uv()) {
+                    painter.image(entry.tex.id(), screen, uv, egui::Color32::WHITE);
+                }
+            }
+        }
+    }
+
+    fn paint_page_content(
+        &mut self,
+        painter: &egui::Painter,
+        doc: &Arc<Document>,
+        pane: &PagePane,
+        q_layer: u16,
+        allow_requests: bool,
+        style: RenderStyle,
+        _ppp: f32,
+    ) {
+        let mut target_tiles = self.visible_layer_tiles(doc, pane, q_layer, allow_requests);
+        if target_tiles.is_empty() {
+            return;
+        }
+        let missing_any = target_tiles.iter().any(|t| t.missing.is_some());
+        if missing_any {
+            // Keep showing the closest cached scales underneath while sharper
+            // tiles render. They are stretched to the live zoom, so continuous
+            // zooming never blanks or fades.
+            let mut scales: Vec<u16> = self
+                .tiles
+                .keys()
+                .filter(|k| k.epoch == self.epoch && k.page == pane.page as u32 && k.scale_q != q_layer)
+                .map(|k| k.scale_q)
+                .collect();
+            scales.sort_unstable();
+            scales.dedup();
+            let target_scale = tiles::scale_of(q_layer).max(1e-5);
+            scales.sort_by(|a, b| {
+                let da = (tiles::scale_of(*a) / target_scale).log2().abs();
+                let db = (tiles::scale_of(*b) / target_scale).log2().abs();
+                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            scales.truncate(2);
+            for fb_q in scales.into_iter().rev() {
+                let fb_tiles = self.visible_layer_tiles(doc, pane, fb_q, false);
+                self.paint_layer_cached(painter, pane, &fb_tiles);
+            }
+        }
+        if allow_requests {
+            let center = pane.clip.center();
+            let mut requests: Vec<(f32, TileKey, raster::Rect)> = target_tiles
+                .iter()
+                .filter_map(|t| {
+                    t.missing.map(|rect| {
+                        let d = t.screen.center() - center;
+                        (d.x * d.x + d.y * d.y, t.key, rect)
+                    })
+                })
+                .collect();
+            if !requests.is_empty() {
+                // The pool serves the front of its queue first; enqueue the
+                // tiles nearest the viewport centre first for visible progress.
+                requests.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                for (_, key, rect) in requests {
+                    self.pool.request(doc, key, rect, false, style);
+                }
+            }
+            // Missing markers are already handled; cached tiles are painted below.
+            for t in &mut target_tiles {
+                t.missing = None;
+            }
+        }
+        self.paint_layer_cached(painter, pane, &target_tiles);
+    }
+
+    fn paint_highlights(&self, painter: &egui::Painter, pane: &PagePane) {
+        if self.search_hits.is_empty() {
+            return;
+        }
+        let (pw, ph) = self.page_size_of(pane.page);
+        if pw <= 0.0 || ph <= 0.0 {
+            return;
+        }
+        let sx = pane.screen.width() / pw;
+        let sy = pane.screen.height() / ph;
+        let p = painter.with_clip_rect(pane.clip);
+        for (idx, hit) in self.search_hits.iter().enumerate() {
+            if hit.page != pane.page {
+                continue;
+            }
+            let current = idx == self.search_index;
+            let color = if current {
+                egui::Color32::from_rgba_unmultiplied(255, 194, 48, 150)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(255, 220, 110, 68)
+            };
+            for r in &hit.rects {
+                let rect = egui::Rect::from_min_max(
+                    egui::pos2(pane.screen.min.x + r[0] * sx, pane.screen.min.y + r[1] * sy),
+                    egui::pos2(pane.screen.min.x + r[2] * sx, pane.screen.min.y + r[3] * sy),
+                );
+                if rect.width() <= 0.0 || rect.height() <= 0.0 {
+                    continue;
+                }
+                p.rect_filled(rect, 2.0, color);
+                if current {
+                    p.rect_stroke(
+                        rect,
+                        2.0,
+                        egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(214, 129, 20)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+        }
+    }
+
+    fn paint_page_markers(&self, painter: &egui::Painter, pane: &PagePane, colors: &ThemeColors) {
+        let Some(doc) = self.annotations.doc(&self.doc_key) else { return };
+        let bookmarked = doc.bookmarks.contains(&pane.page);
+        let has_note = doc.notes.get(&pane.page).is_some_and(|n| !n.trim().is_empty());
+        if !bookmarked && !has_note {
+            return;
+        }
+        let area = pane.screen.intersect(pane.clip);
+        if area.width() < 14.0 || area.height() < 20.0 {
+            return;
+        }
+        let p = painter.with_clip_rect(pane.clip);
+        let right = area.max.x - 10.0;
+        let top = area.min.y + 10.0;
+        let mut x = right - 16.0;
+        if bookmarked {
+            let pts = vec![
+                egui::pos2(x, top),
+                egui::pos2(x + 16.0, top),
+                egui::pos2(x + 16.0, top + 27.0),
+                egui::pos2(x + 8.0, top + 21.0),
+                egui::pos2(x, top + 27.0),
+            ];
+            p.add(egui::Shape::convex_polygon(
+                pts,
+                ThemeColors::egui_color(colors.accent),
+                egui::Stroke::new(1.0_f32, egui::Color32::from_black_alpha(40)),
+            ));
+            x -= 22.0;
+        }
+        if has_note {
+            let rect = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(17.0, 17.0));
+            p.rect_filled(rect, 4.0, ThemeColors::egui_color(colors.card));
+            p.rect_stroke(rect, 4.0, egui::Stroke::new(1.0_f32, ThemeColors::egui_color(colors.accent)), egui::StrokeKind::Inside);
+            let ink = ThemeColors::egui_color(colors.text);
+            for k in 0..3 {
+                let y = rect.min.y + 5.0 + k as f32 * 3.2;
+                p.line_segment(
+                    [egui::pos2(rect.min.x + 4.0, y), egui::pos2(rect.max.x - 4.0, y)],
+                    egui::Stroke::new(1.0_f32, ink),
+                );
+            }
+        }
+    }
+
+    fn paint_grid_chrome(&self, painter: &egui::Painter, panes: &[(PagePane, u16, bool)], colors: &ThemeColors, hovered_page: Option<usize>) {
+        let border = ThemeColors::with_alpha(colors.muted, 70);
+        let accent = ThemeColors::egui_color(colors.accent);
+        for (pane, _, _) in panes {
+            let cell = pane.clip;
+            let hovered = hovered_page == Some(pane.page);
+            let stroke = if pane.selected {
+                egui::Stroke::new(2.0_f32, accent)
+            } else if hovered {
+                egui::Stroke::new(1.5_f32, ThemeColors::with_alpha(colors.accent, 170))
+            } else {
+                egui::Stroke::new(1.0_f32, border)
+            };
+            painter.rect_stroke(cell.shrink(2.0), 6.0, stroke, egui::StrokeKind::Inside);
+            let label = format!("Page {}  ·  {:.0}%", pane.page + 1, pane.zoom * 100.0);
+            let galley = painter.layout_no_wrap(label, egui::FontId::proportional(11.0), ThemeColors::egui_color(colors.text));
+            let badge = egui::Rect::from_min_size(
+                egui::pos2(cell.min.x + 8.0, cell.max.y - 8.0 - galley.size().y - 6.0),
+                egui::vec2(galley.size().x + 14.0, galley.size().y + 6.0),
+            );
+            painter.rect_filled(badge, 5.0, ThemeColors::with_alpha(colors.card, 225));
+            painter.rect_stroke(badge, 5.0, egui::Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
+            painter.galley(egui::pos2(badge.min.x + 7.0, badge.min.y + 3.0), galley, ThemeColors::egui_color(colors.text));
+        }
+    }
+
+    fn apply_scrubber_progress(&mut self, value: f32, view: egui::Rect, ctx: &egui::Context) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        let count = doc.page_count();
+        if count == 0 {
+            return;
+        }
+        let v = value.clamp(0.0, 1.0);
+        if self.is_multi() {
+            let target = ((count - 1) as f32 * v).round() as usize;
+            let old_batch = self.batch_start(self.page);
+            self.page = target.min(count - 1);
+            if self.batch_start(self.page) != old_batch {
+                self.reset_panes_for_current_batch();
+            }
+            self.record_progress();
+        } else if self.is_scroll() {
+            let total = self.scroll_total();
+            let max = (total - view.height()).max(0.0);
+            self.scroll_y = v * max;
+            self.clamp_scroll(view);
+            if self.refresh_current_page(view) {
+                self.record_progress();
+            }
+        } else {
+            let target = ((count - 1) as f32 * v).round() as usize;
+            let target = target.min(count - 1);
+            if target != self.page {
+                self.page = target;
+                let (pw, ph) = self.page_size_of(target);
+                self.center = egui::vec2(pw * 0.5, ph * 0.5);
+                self.record_progress();
+            }
+        }
+        ctx.request_repaint();
+    }
+}
+
+#[cfg(test)]
+/// Page-space rectangle covered by a tile, clipped to the page edges.
+fn page_tile_rect(q: u16, tx: u16, ty: u16, pw: f32, ph: f32) -> Option<egui::Rect> {
+    let ts = tiles::tile_units(q);
+    let x0 = (tx as f32 * ts).min(pw);
+    let y0 = (ty as f32 * ts).min(ph);
+    let x1 = ((tx as f32 + 1.0) * ts).min(pw);
+    let y1 = ((ty as f32 + 1.0) * ts).min(ph);
+    if !(x1 > x0 && y1 > y0) {
+        return None;
+    }
+    Some(egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1)))
+}
+
+fn full_uv() -> egui::Rect {
+    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0))
+}
+
+/// Crop a textured rectangle to the visible part of the window. The UVs are
+/// cropped by the same fraction as the screen rectangle.
+fn crop_to_view(screen: egui::Rect, view: egui::Rect, uv: egui::Rect) -> Option<(egui::Rect, egui::Rect)> {
+    if screen.width() <= 0.0 || screen.height() <= 0.0 {
+        return None;
+    }
+    let visible = screen.intersect(view);
+    if visible.width() <= 0.0 || visible.height() <= 0.0 {
+        return None;
+    }
+    let fx0 = (visible.min.x - screen.min.x) / screen.width();
+    let fx1 = (visible.max.x - screen.min.x) / screen.width();
+    let fy0 = (visible.min.y - screen.min.y) / screen.height();
+    let fy1 = (visible.max.y - screen.min.y) / screen.height();
+    let uv = egui::Rect::from_min_max(
+        egui::pos2(uv.min.x + fx0 * uv.width(), uv.min.y + fy0 * uv.height()),
+        egui::pos2(uv.min.x + fx1 * uv.width(), uv.min.y + fy1 * uv.height()),
+    );
+    Some((visible, uv))
+}
+
+// ---------------------------------------------------------------------------
+// Chrome: toolbar, search bar, status bar, browser, help, library onboarding
+// ---------------------------------------------------------------------------
+
+fn pill_button(ui: &mut egui::Ui, label: &str, active: bool, enabled: bool, colors: &ThemeColors) -> egui::Response {
+    let accent = ThemeColors::egui_color(colors.accent);
+    let card = ThemeColors::egui_color(colors.card);
+    let text = ThemeColors::egui_color(colors.text);
+    let muted = ThemeColors::egui_color(colors.muted);
+    let on_accent = contrast_color(colors.accent);
+    let (fill, fg, border) = if !enabled {
+        (ThemeColors::egui_color(mix_rgb(colors.card, colors.chrome, 0.5)), muted, ThemeColors::with_alpha(colors.muted, 45))
+    } else if active {
+        (accent, on_accent, accent)
+    } else {
+        (card, text, ThemeColors::with_alpha(colors.muted, 70))
+    };
+    let button = egui::Button::new(egui::RichText::new(label).color(fg)).fill(fill).stroke(egui::Stroke::new(1.0_f32, border));
+    ui.add_enabled(enabled, button)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchAct {
+    None,
+    Fresh,
+    Next,
+    Prev,
+    Close,
+}
+
+impl Ketab {
+    fn top_bar(&mut self, ctx: &egui::Context) {
+        let colors = self.active_colors();
+        let now = Instant::now();
+        let has_doc = self.doc.is_some();
+        let in_reader = self.mode == AppMode::Reader;
+        let can_search = self.doc.as_ref().is_some_and(|d| d.supports_search());
+        egui::TopBottomPanel::top("ketab-top")
+            .frame(egui::Frame::NONE.fill(ThemeColors::egui_color(colors.chrome)).inner_margin(egui::Margin::symmetric(10, 6)))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.horizontal_wrapped(|ui| {
+                    let (mark, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
+                    crate::logo::paint(ui.painter(), mark);
+                    if ui.button("Open").on_hover_text("Open a file or folder (O)").clicked() {
+                        self.show_browser = true;
+                        self.browser.needs_refresh = true;
+                    }
+                    ui.separator();
+                    let doc_pages = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
+                    if ui
+                        .add_enabled(in_reader && self.can_turn(-1), egui::Button::new("Prev"))
+                        .on_hover_text("Previous page (or previous set of pages) - Left arrow")
+                        .clicked()
+                    {
+                        self.turn(-1);
+                    }
+                    if doc_pages > 0 {
+                        let mut page = self.page.min(doc_pages - 1) + 1;
+                        let resp = ui.add(egui::DragValue::new(&mut page).range(1..=doc_pages).speed(0.35));
+                        if resp.changed() && in_reader {
+                            self.goto(page as isize - 1);
+                        }
+                        ui.label(format!("/ {doc_pages}"));
+                    } else {
+                        ui.label("- / -");
+                    }
+                    if ui
+                        .add_enabled(in_reader && self.can_turn(1), egui::Button::new("Next"))
+                        .on_hover_text("Next page (or next set of pages) - Right arrow")
+                        .clicked()
+                    {
+                        self.turn(1);
+                    }
+                    ui.separator();
+                    if ui
+                        .add_enabled(in_reader && has_doc, egui::Button::new("−"))
+                        .on_hover_text("Zoom out (-)")
+                        .clicked()
+                    {
+                        self.scale_zoom(1.0 / 1.25, self.view_rect, ctx);
+                    }
+                    // `controls::zoom_field` edits a zoom *factor* (0.01..=512)
+                    // and renders it itself as a percentage.
+                    let mut zoom_value = if in_reader && has_doc { self.current_zoom_display() } else { 1.0 };
+                    let zoomed = controls::zoom_field(ui, &mut zoom_value) && in_reader && has_doc;
+                    if zoomed {
+                        self.apply_zoom_field(zoom_value, self.view_rect, ctx);
+                    }
+                    if ui
+                        .add_enabled(in_reader && has_doc, egui::Button::new("+"))
+                        .on_hover_text("Zoom in (+)")
+                        .clicked()
+                    {
+                        self.scale_zoom(1.25, self.view_rect, ctx);
+                    }
+                    if ui
+                        .add_enabled(in_reader && has_doc, egui::Button::new("Reset"))
+                        .on_hover_text("Reset zoom to fit (0 or R). In the multi-page view this fits all pages again.")
+                        .clicked()
+                    {
+                        self.reset_zoom(self.view_rect, ctx);
+                    }
+                    if ui
+                        .add_enabled(in_reader && has_doc, egui::Button::new("1:1"))
+                        .on_hover_text("Zoom to 100% (1)")
+                        .clicked()
+                    {
+                        self.apply_zoom_field(1.0, self.view_rect, ctx);
+                    }
+                    ui.separator();
+                    let search_on = self.show_search && in_reader;
+                    if pill_button(ui, "Search", search_on, in_reader && can_search, &colors)
+                        .on_hover_text(if can_search { "Find text in this document (Ctrl+F). Enter jumps to the next match." } else { "Text search is available for EPUB and PDF documents." })
+                        .clicked()
+                    {
+                        self.toggle_search(ctx);
+                    }
+                    if pill_button(ui, "Scrubber", self.settings.show_scrubber, has_doc && in_reader, &colors)
+                        .on_hover_text("Show or hide the accurate page scrubber. Drag its thumb only.")
+                        .clicked()
+                    {
+                        self.settings.show_scrubber = !self.settings.show_scrubber;
+                        self.mark_settings_changed(now);
+                    }
+                    let fullscreen = Self::is_fullscreen(ctx);
+                    if pill_button(
+                        ui,
+                        if fullscreen { "Exit fullscreen" } else { "Fullscreen" },
+                        fullscreen,
+                        true,
+                        &colors,
+                    )
+                    .on_hover_text("Turn fullscreen mode on or off (F11). Press Esc to leave fullscreen.")
+                    .clicked()
+                    {
+                        self.toggle_fullscreen(ctx);
+                    }
+                    ui.separator();
+                    if pill_button(ui, "Library", self.mode == AppMode::Library, true, &colors)
+                        .on_hover_text("Open the optional local library")
+                        .clicked()
+                    {
+                        self.toggle_library_mode(ctx);
+                    }
+                    if pill_button(ui, "Settings", self.show_settings, true, &colors)
+                        .on_hover_text("Appearance, reading, typography, library and performance")
+                        .clicked()
+                    {
+                        self.show_settings = !self.show_settings;
+                    }
+                    if ui.button("?").on_hover_text("Keyboard shortcuts and help").clicked() {
+                        self.show_help = !self.show_help;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if let Some(doc) = &self.doc {
+                            if ui.available_width() > 120.0 {
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(crate::util::file_name(&doc.path)).color(ThemeColors::egui_color(colors.muted)),
+                                    )
+                                    .truncate(),
+                                );
+                            }
+                        }
+                    });
+                });
+                if in_reader && has_doc {
+                    ui.add_space(2.0);
+                    ui.horizontal_wrapped(|ui| {
+                        let single_on = !self.is_multi() && !self.scroll;
+                        let scroll_on = self.is_scroll();
+                        if pill_button(ui, "Single", single_on, true, &colors)
+                            .on_hover_text("One page at a time (C toggles scroll mode)")
+                            .clicked()
+                        {
+                            self.set_view_mode(false, ctx);
+                        }
+                        if pill_button(ui, "Scroll", scroll_on, true, &colors)
+                            .on_hover_text("Continuous column: wheel scrolls, Ctrl+wheel or pinch zooms")
+                            .clicked()
+                        {
+                            self.set_view_mode(true, ctx);
+                        }
+                        ui.separator();
+                        if ui.button("Fit width").on_hover_text("Fit page width (W)").clicked() {
+                            self.set_fit(Fit::Width, self.view_rect, None, ctx);
+                        }
+                        if ui.button("Fit page").on_hover_text("Fit whole page (F)").clicked() {
+                            self.set_fit(Fit::Page, self.view_rect, None, ctx);
+                        }
+                        ui.separator();
+                        for (tab, label, hint) in [
+                            (PanelTab::Contents, "Contents", "Table of contents (when available)"),
+                            (PanelTab::Notes, "Notes", "Notes saved to each page"),
+                            (PanelTab::Bookmarks, "Bookmarks", "Bookmarked pages"),
+                        ] {
+                            let on = self.doc_panel.open && self.doc_panel.active == tab;
+                            if pill_button(ui, label, on, true, &colors).on_hover_text(hint).clicked() {
+                                self.toggle_panel(tab, ctx);
+                            }
+                        }
+                    });
+                }
+            });
+    }
+
+    fn toggle_panel(&mut self, tab: PanelTab, ctx: &egui::Context) {
+        if self.doc.is_none() {
+            return;
+        }
+        let was_open = self.doc_panel.open;
+        self.doc_panel.toggle_tab(tab);
+        if was_open && !self.doc_panel.open {
+            self.flush_notes();
+        }
+        ctx.request_repaint();
+    }
+
+    fn toggle_library_mode(&mut self, ctx: &egui::Context) {
+        if self.mode == AppMode::Library {
+            if self.doc.is_some() {
+                self.mode = AppMode::Reader;
+            }
+        } else {
+            if self.settings.library_enabled {
+                self.ensure_library_loaded();
+            }
+            self.mode = AppMode::Library;
+        }
+        ctx.request_repaint();
+    }
+
+    fn is_fullscreen(ctx: &egui::Context) -> bool {
+        ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
+    }
+
+    fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        let target = !Self::is_fullscreen(ctx);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(target));
+        ctx.request_repaint();
+    }
+
+    fn search_bar(&mut self, ctx: &egui::Context) {
+        if !self.show_search || self.mode != AppMode::Reader || self.doc.is_none() {
+            return;
+        }
+        let colors = self.active_colors();
+        let mut act = SearchAct::None;
+        egui::TopBottomPanel::top("ketab-search")
+            .frame(egui::Frame::NONE.fill(ThemeColors::egui_color(colors.chrome)).inner_margin(egui::Margin::symmetric(10, 5)))
+            .show(ctx, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("Find in document").color(ThemeColors::egui_color(colors.muted)).small());
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut self.search_query)
+                            .hint_text("Search text...")
+                            .desired_width(240.0),
+                    );
+                    if self.search_focus {
+                        resp.request_focus();
+                        self.search_focus = false;
+                    }
+                    if resp.changed() {
+                        self.search_hits.clear();
+                        self.search_for.clear();
+                        self.search_index = 0;
+                    }
+                    // A single-line TextEdit surrenders focus on Enter, so
+                    // accept the key on either side of that transition.
+                    let enter_key = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let enter = enter_key && (resp.has_focus() || resp.lost_focus());
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    if enter {
+                        let q = self.search_query.trim();
+                        act = if q.is_empty() {
+                            SearchAct::None
+                        } else if self.search_for == q && !self.search_hits.is_empty() {
+                            if shift { SearchAct::Prev } else { SearchAct::Next }
+                        } else {
+                            SearchAct::Fresh
+                        };
+                    }
+                    if ui.button("Find").on_hover_text("Find all occurrences (Enter)").clicked() {
+                        act = SearchAct::Fresh;
+                    }
+                    if ui.button("Next").on_hover_text("Jump to the next match (Enter / F3)").clicked() {
+                        act = SearchAct::Next;
+                    }
+                    if ui.button("Previous").on_hover_text("Jump to the previous match (Shift+Enter / Shift+F3)").clicked() {
+                        act = SearchAct::Prev;
+                    }
+                    if ui.button("Close").on_hover_text("Close search (Esc)").clicked() {
+                        act = SearchAct::Close;
+                    }
+                    if !self.search_for.is_empty() {
+                        if self.search_hits.is_empty() {
+                            ui.label(egui::RichText::new("No matches").color(ThemeColors::egui_color(colors.muted)));
+                        } else {
+                            ui.label(format!("{} of {}", self.search_index.min(self.search_hits.len() - 1) + 1, self.search_hits.len()));
+                        }
+                    } else {
+                        ui.label(egui::RichText::new("Type a word or phrase, then press Enter").color(ThemeColors::egui_color(colors.muted)).small());
+                    }
+                });
+            });
+        match act {
+            SearchAct::Fresh => {
+                if self.run_search(ctx) && !self.search_hits.is_empty() {
+                    self.jump_to_current_hit(ctx);
+                }
+            }
+            SearchAct::Next => self.step_search(1, ctx),
+            SearchAct::Prev => self.step_search(-1, ctx),
+            SearchAct::Close => self.close_search(ctx),
+            SearchAct::None => {}
+        }
+    }
+
+    fn open_search(&mut self, ctx: &egui::Context) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        if !doc.supports_search() {
+            self.notify("Text search is available for EPUB and PDF documents.");
+            return;
+        }
+        self.show_search = true;
+        self.search_focus = true;
+        ctx.request_repaint();
+    }
+
+    fn toggle_search(&mut self, ctx: &egui::Context) {
+        if self.show_search {
+            self.close_search(ctx);
+        } else {
+            self.open_search(ctx);
+        }
+    }
+
+    fn close_search(&mut self, ctx: &egui::Context) {
+        self.show_search = false;
+        self.search_focus = false;
+        self.search_hits.clear();
+        self.search_for.clear();
+        self.search_index = 0;
+        ctx.memory_mut(|m| m.stop_text_input());
+        ctx.request_repaint();
+    }
+
+    fn run_search(&mut self, ctx: &egui::Context) -> bool {
+        let q = self.search_query.trim().to_string();
+        self.search_hits.clear();
+        self.search_for.clear();
+        self.search_index = 0;
+        if q.is_empty() {
+            return false;
+        }
+        let Some(doc) = self.doc.clone() else { return false };
+        if !doc.supports_search() {
+            self.notify("Text search is available for EPUB and PDF documents.");
+            return false;
+        }
+        let hits = doc.search(&q);
+        self.search_for = q;
+        if hits.is_empty() {
+            self.search_hits.clear();
+            ctx.request_repaint();
+            return false;
+        }
+        self.search_hits = hits;
+        self.search_index = 0;
+        ctx.request_repaint();
+        true
+    }
+
+    fn step_search(&mut self, dir: isize, ctx: &egui::Context) {
+        let q = self.search_query.trim().to_string();
+        if q.is_empty() {
+            return;
+        }
+        if self.search_for != q || self.search_hits.is_empty() {
+            let found = self.run_search(ctx);
+            if !found {
+                return;
+            }
+            if dir < 0 {
+                self.search_index = self.search_hits.len() - 1;
+            }
+            self.jump_to_current_hit(ctx);
+            return;
+        }
+        let len = self.search_hits.len();
+        self.search_index = (self.search_index + len + if dir >= 0 { 1 } else { len - 1 }) % len;
+        self.jump_to_current_hit(ctx);
+    }
+
+    fn jump_to_current_hit(&mut self, ctx: &egui::Context) {
+        if self.search_hits.is_empty() {
+            return;
+        }
+        let idx = self.search_index.min(self.search_hits.len() - 1);
+        let hit = self.search_hits[idx].clone();
+        self.search_index = idx;
+        let Some(doc) = self.doc.clone() else { return };
+        let count = doc.page_count();
+        if count == 0 {
+            return;
+        }
+        let page = hit.page.min(count - 1);
+        if self.is_multi() {
+            self.page = page;
+            self.reset_panes_for_current_batch();
+        } else if self.is_scroll() {
+            let view = self.view_rect;
+            let (_, ph) = self.page_size_of(page);
+            let cy = hit.rects.first().map(|r| (r[1] + r[3]) * 0.5).unwrap_or(ph * 0.5);
+            let top = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom + page as f32 * SCROLL_GAP;
+            let max = (self.scroll_total() - view.height()).max(0.0);
+            self.scroll_y = (top + cy * self.zoom - view.height() * 0.5).clamp(0.0, max);
+            self.clamp_scroll(view);
+            self.refresh_current_page(view);
+        } else {
+            self.page = page;
+            self.fit = Fit::Page;
+            let (pw, ph) = self.page_size_of(page);
+            self.center = egui::vec2(pw * 0.5, ph * 0.5);
+            self.apply_fit(self.view_rect);
+            self.slot.note_interaction(ctx);
+        }
+        self.record_progress();
+        ctx.request_repaint();
+    }
+
+    fn refresh_search_after_reflow(&mut self, old_page: usize, ctx: &egui::Context) {
+        let q = self.search_query.trim().to_string();
+        self.search_hits.clear();
+        self.search_for.clear();
+        self.search_index = 0;
+        if q.is_empty() || !self.show_search {
+            return;
+        }
+        let Some(doc) = self.doc.clone() else { return };
+        if !doc.supports_search() {
+            return;
+        }
+        let hits = doc.search(&q);
+        self.search_for = q;
+        if hits.is_empty() {
+            return;
+        }
+        let idx = hits.iter().enumerate().min_by_key(|(_, h)| h.page.abs_diff(old_page)).map(|(i, _)| i).unwrap_or(0);
+        self.search_hits = hits;
+        self.search_index = idx;
+        self.jump_to_current_hit(ctx);
+    }
+
+    fn status_bar(&mut self, ctx: &egui::Context) {
+        let colors = self.active_colors();
+        let mut pages_change: Option<usize> = None;
+        egui::TopBottomPanel::bottom("ketab-status")
+            .frame(egui::Frame::NONE.fill(ThemeColors::egui_color(colors.chrome)).inner_margin(egui::Margin::symmetric(10, 4)))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if self.mode == AppMode::Library {
+                        ui.label(egui::RichText::new("Library").color(ThemeColors::egui_color(colors.muted)).small());
+                    } else if let Some(doc) = &self.doc {
+                        let (pw, ph) = doc.page_size(self.page);
+                        let size = std::fs::metadata(&doc.path).map(|m| crate::util::human_bytes(m.len())).unwrap_or_default();
+                        let text = format!("{}  ·  page {}/{}  ·  {:.0}×{:.0}  ·  {}", doc.kind.label(), self.page + 1, doc.page_count(), pw, ph, size);
+                        let resp = ui.add(
+                            egui::Label::new(egui::RichText::new(text).color(ThemeColors::egui_color(colors.muted)).small())
+                                .truncate(),
+                        );
+                        if let Some((w, h)) = doc.raster_size(self.page) {
+                            resp.on_hover_text(format!("Decoded image: {w}×{h} px"));
+                        }
+                    } else {
+                        ui.label(egui::RichText::new("Ready").color(ThemeColors::egui_color(colors.muted)).small());
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let mut pages = self.per_view();
+                        if controls::pages_dial(ui, &mut pages) {
+                            pages_change = Some(pages);
+                        }
+                        ui.separator();
+                        if !self.message.is_empty() {
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&self.message).color(ThemeColors::egui_color(colors.text)).small())
+                                    .truncate(),
+                            );
+                        }
+                        let pending = self.pool.pending();
+                        if pending > 0 {
+                            ui.label(egui::RichText::new(format!("rendering {pending} tiles")).color(ThemeColors::egui_color(colors.muted)).small());
+                        }
+                        if ui.available_width() > 60.0 {
+                            ui.label(egui::RichText::new(format!("{:.0} fps", self.fps)).color(ThemeColors::egui_color(colors.muted)).small());
+                        }
+                    });
+                });
+            });
+        if let Some(n) = pages_change {
+            self.set_pages_per_view(n, ctx);
+        }
+    }
+
+    fn library_onboarding(&mut self, ui: &mut egui::Ui, colors: &ThemeColors) {
+        let total_w = ui.available_width();
+        let total_h = ui.available_height();
+        let content_w = 520.0f32.min((total_w - 32.0).max(240.0));
+        ui.horizontal(|ui| {
+            ui.add_space(((total_w - content_w) * 0.5).max(0.0));
+            ui.allocate_ui_with_layout(
+                egui::vec2(content_w, total_h),
+                egui::Layout::top_down(egui::Align::Center),
+                |ui| {
+                    ui.set_width(content_w);
+                    ui.add_space((total_h * 0.12).clamp(24.0, 110.0));
+                    let (mark, _) = ui.allocate_exact_size(egui::vec2(64.0, 64.0), egui::Sense::hover());
+                    crate::logo::paint(ui.painter(), mark);
+                    ui.add_space(12.0);
+                    ui.heading(egui::RichText::new("Your library is off").color(ThemeColors::egui_color(colors.text)));
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "Ketab stays lightweight unless you turn the library on. When enabled, you can add books and documents, browse covers, favourite and categorise them, track reading, and import or export the whole catalogue. Everything is stored only on this computer.",
+                        )
+                        .color(ThemeColors::egui_color(colors.muted)),
+                    );
+                    ui.add_space(14.0);
+                    let accent = ThemeColors::egui_color(colors.accent);
+                    let on_accent = contrast_color(colors.accent);
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new("Enable library").color(on_accent).strong()).fill(accent))
+                        .on_hover_text("Turn on the optional local library")
+                        .clicked()
+                    {
+                        self.enable_library();
+                    }
+                    if ui.button("Open settings").clicked() {
+                        self.show_settings = true;
+                    }
+                    ui.add_space(8.0);
+                    ui.label(
+                        egui::RichText::new("The reader itself never requires the library: open any file directly with Open.")
+                            .small()
+                            .color(ThemeColors::egui_color(colors.muted)),
+                    );
+                },
+            );
+        });
+    }
+
+    fn browser_window(&mut self, ctx: &egui::Context) {
+        if !self.show_browser {
+            return;
+        }
+        let colors = self.active_colors();
+        let mut open = true;
+        let mut chosen: Option<PathBuf> = None;
+        egui::Window::new("Open")
+            .open(&mut open)
+            .default_size([640.0, 480.0])
+            .min_size([380.0, 280.0])
+            .resizable(true)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Up").clicked() {
+                        if let Some(parent) = self.browser.dir.parent().map(|p| p.to_path_buf()) {
+                            self.browser.dir = parent;
+                            self.browser.path_text = self.browser.dir.display().to_string();
+                            self.browser.needs_refresh = true;
+                        }
+                    }
+                    let resp = ui.add(egui::TextEdit::singleline(&mut self.browser.path_text).desired_width(f32::INFINITY));
+                    if ui.button("Go").clicked() || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                        let p = PathBuf::from(self.browser.path_text.trim());
+                        if p.is_dir() {
+                            self.browser.dir = p;
+                            self.browser.needs_refresh = true;
+                        } else if p.is_file() {
+                            chosen = Some(p);
+                        } else {
+                            self.browser.error = Some("No such file or folder.".into());
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.checkbox(&mut self.browser.show_all, "Show all files").changed() {
+                        self.browser.needs_refresh = true;
+                    }
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(self.browser.dir.display().to_string()).color(ThemeColors::egui_color(colors.muted)).small())
+                            .truncate(),
+                    );
+                });
+                ui.separator();
+                if self.browser.needs_refresh {
+                    self.browser.refresh();
+                }
+                if let Some(err) = &self.browser.error {
+                    ui.colored_label(ui.visuals().error_fg_color, err);
+                }
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    let entries = self.browser.entries.clone();
+                    for (path, is_dir, size) in entries {
+                        let name = crate::util::file_name(&path);
+                        let label = if is_dir { format!("[DIR]  {name}") } else { format!("{name}    {}", crate::util::human_bytes(size)) };
+                        let resp = ui.selectable_label(false, label);
+                        if resp.clicked() && is_dir {
+                            self.browser.dir = path.clone();
+                            self.browser.path_text = path.display().to_string();
+                            self.browser.needs_refresh = true;
+                        }
+                        if resp.double_clicked() && !is_dir {
+                            chosen = Some(path.clone());
+                        }
+                        if resp.clicked() && !is_dir {
+                            self.browser.path_text = path.display().to_string();
+                        }
+                    }
+                });
+            });
+        if !open {
+            self.show_browser = false;
+        }
+        if let Some(path) = chosen {
+            self.open_path(&path);
+        }
+    }
+
+    fn help_window(&mut self, ctx: &egui::Context) {
+        if !self.show_help {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Shortcuts and help").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+            for line in [
+                "Mouse wheel - zoom at the cursor (single & multi-page)",
+                "Scroll mode - wheel scrolls (speed is adjustable in Settings), Ctrl+wheel or pinch zooms",
+                "Drag - pan; in scroll mode drag moves the column and pans horizontally when zoomed",
+                "Double-click - reset zoom to fit. In scroll mode the page under the cursor stays put.",
+                "Double-click in multi-page view - fit that page again",
+                "Left / Right, Prev / Next buttons - previous / next page or batch of pages",
+                "Up / Down, PgUp / PgDn, Space - scroll in scroll mode; turn pages otherwise",
+                "Home / End - first / last page",
+                "+ / - - zoom in / out (editable percentage is in the top bar)",
+                "0 or R - reset zoom     1 - 100%     F - fit page     W - fit width",
+                "C - toggle single page / continuous scroll",
+                "Ctrl+F - find in document; Enter/F3 next match, Shift+Enter/Shift+F3 previous",
+                "Contents / Notes / Bookmarks - open the document sidebar (notes and bookmarks save automatically)",
+                "Scrubber button - show or hide the page scrubber; drag its thumb to jump accurately",
+                "O or Ctrl+O - open a file     F11 - fullscreen     Esc - close dialog / search",
+                "Fullscreen toolbar button - turns fullscreen on and off; Esc also leaves fullscreen",
+            ] {
+                ui.label(line);
+            }
+            ui.separator();
+            ui.label(egui::RichText::new("Every window has the same Ketab icon, and settings, library, notes and bookmarks live only on this computer.").small());
+        });
+        if !open {
+            self.show_help = false;
+        }
+    }
+
+    fn apply_settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_settings {
+            return;
+        }
+        let colors = self.active_colors();
+        let outcome = self.prefs_ui.show(
+            ctx,
+            &mut self.show_settings,
+            &mut self.settings,
+            &colors,
+            &self.font_label,
+            &self.data_dir,
+            self.font_status.as_deref(),
+        );
+        self.handle_prefs_actions(&outcome, ctx);
+        if !self.show_settings {
+            self.flush_settings();
+        }
+    }
+
+    fn handle_keys(&mut self, ctx: &egui::Context, view: egui::Rect) {
+        let k = |key: egui::Key| ctx.input(|i| i.key_pressed(key));
+        if k(egui::Key::F11) {
+            self.toggle_fullscreen(ctx);
+        }
+        if k(egui::Key::Escape) {
+            let full = Self::is_fullscreen(ctx);
+            if full {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
+            if self.show_browser {
+                self.show_browser = false;
+            } else if self.show_help {
+                self.show_help = false;
+            } else if self.show_settings {
+                self.show_settings = false;
+                self.flush_settings();
+            } else if self.show_search {
+                self.close_search(ctx);
+            }
+            ctx.memory_mut(|m| m.stop_text_input());
+            return;
+        }
+        if self.show_browser || self.show_help || self.show_settings {
+            return;
+        }
+        let ctrl = ctx.input(|i| i.modifiers.command && !i.modifiers.alt);
+        if ctx.wants_keyboard_input() {
+            return;
+        }
+        if ctrl && k(egui::Key::F) {
+            self.open_search(ctx);
+            return;
+        }
+        if ctrl && k(egui::Key::O) {
+            self.show_browser = true;
+            self.browser.needs_refresh = true;
+            return;
+        }
+        if ctrl && k(egui::Key::Comma) {
+            self.show_settings = true;
+            return;
+        }
+        if self.mode != AppMode::Reader {
+            return;
+        }
+        if k(egui::Key::F3) {
+            let shift = ctx.input(|i| i.modifiers.shift);
+            self.step_search(if shift { -1 } else { 1 }, ctx);
+            return;
+        }
+        if ctrl {
+            return;
+        }
+        let Some(count) = self.doc.as_ref().map(|d| d.page_count()) else {
+            if k(egui::Key::O) {
+                self.show_browser = true;
+                self.browser.needs_refresh = true;
+            }
+            return;
+        };
+        if count == 0 {
+            return;
+        }
+        if k(egui::Key::C) {
+            let to_scroll = if self.is_multi() { true } else { !self.scroll };
+            self.set_view_mode(to_scroll, ctx);
+        }
+        if self.is_scroll() {
+            let step = view.height() * 0.9;
+            if k(egui::Key::ArrowDown) || k(egui::Key::Space) || k(egui::Key::PageDown) {
+                self.scroll_y += step;
+            }
+            if k(egui::Key::ArrowUp) || k(egui::Key::PageUp) {
+                self.scroll_y -= step;
+            }
+            if k(egui::Key::ArrowRight) {
+                self.goto(self.page as isize + 1);
+            }
+            if k(egui::Key::ArrowLeft) {
+                self.goto(self.page as isize - 1);
+            }
+            if k(egui::Key::Home) {
+                self.goto(0);
+            }
+            if k(egui::Key::End) {
+                self.goto(count as isize - 1);
+            }
+            self.clamp_scroll(view);
+            if self.refresh_current_page(view) {
+                self.record_progress();
+            }
+        } else {
+            if k(egui::Key::ArrowRight) || k(egui::Key::PageDown) || k(egui::Key::Space) {
+                self.turn(1);
+            }
+            if k(egui::Key::ArrowLeft) || k(egui::Key::PageUp) {
+                self.turn(-1);
+            }
+            if k(egui::Key::Home) {
+                self.goto(0);
+            }
+            if k(egui::Key::End) {
+                self.goto(count as isize - 1);
+            }
+        }
+        if k(egui::Key::Plus) || k(egui::Key::Equals) {
+            self.scale_zoom(1.25, view, ctx);
+        }
+        if k(egui::Key::Minus) {
+            self.scale_zoom(1.0 / 1.25, view, ctx);
+        }
+        if k(egui::Key::Num0) || k(egui::Key::R) {
+            self.reset_zoom(view, ctx);
+        }
+        if k(egui::Key::Num1) {
+            self.apply_zoom_field(1.0, view, ctx);
+        }
+        if k(egui::Key::F) {
+            self.set_fit(Fit::Page, view, None, ctx);
+        }
+        if k(egui::Key::W) {
+            self.set_fit(Fit::Width, view, None, ctx);
+        }
+        if k(egui::Key::O) {
+            self.show_browser = true;
+            self.browser.needs_refresh = true;
+        }
+    }
+}
+
+impl eframe::App for Ketab {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let now = Instant::now();
+        self.sync_theme(ctx);
+
+        // Size a default window down once so it fits old/small monitors.
+        if self.fit_window {
+            self.fit_window = false;
+            if let Some(monitor) = ctx.input(|i| i.viewport().monitor_size) {
+                let monitor = monitor / ctx.pixels_per_point().max(0.1);
+                let want = egui::vec2(1150.0, 880.0).min(monitor - egui::vec2(24.0, 80.0));
+                let have = ctx.screen_rect().size();
+                if want.x > 480.0 && want.y > 380.0 && (have.x > want.x || have.y > want.y) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
+                }
+            }
+        }
+
+        // Drag and drop anywhere in the window opens the first dropped file.
+        let dropped: Option<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()));
+        if let Some(path) = dropped {
+            self.open_path(&path);
+        }
+
+        self.frames += 1;
+        let elapsed = self.started.elapsed().as_secs_f32();
+        if elapsed > 0.5 {
+            self.fps = self.frames as f32 / elapsed;
+        }
+        if elapsed > 3.0 {
+            self.started = Instant::now();
+            self.frames = 0;
+        }
+
+        // Typography edits reflow once the user pauses or releases the slider.
+        if let Some(ts) = self.typography_dirty_since {
+            let since = now.saturating_duration_since(ts);
+            let min_wait = Duration::from_millis(350);
+            if since >= min_wait && !ctx.input(|i| i.pointer.any_down()) {
+                self.apply_typography(ctx);
+            } else {
+                let wait = min_wait.saturating_sub(since).max(Duration::from_millis(60));
+                ctx.request_repaint_after(wait);
+            }
+        }
+
+        self.top_bar(ctx);
+        if self.mode == AppMode::Reader && self.show_search && self.doc.is_some() {
+            self.search_bar(ctx);
+        }
+        self.status_bar(ctx);
+
+        // Left document sidebar (contents / notes / bookmarks), before the
+        // central panel reserves the remaining viewport.
+        if self.mode == AppMode::Reader && self.doc.is_some() && self.doc_panel.open {
+            let colors = self.active_colors();
+            let count = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
+            let output = self.doc_panel.show(
+                ctx,
+                &mut self.annotations,
+                &self.doc_key,
+                &self.toc,
+                self.page,
+                count,
+                &colors,
+            );
+            if let Some(page) = output.jump_to {
+                self.go_to_document_page(page, ctx);
+            }
+        }
+
+        let colors = self.active_colors();
+        let mut library_actions: Vec<LibraryAction> = Vec::new();
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(ThemeColors::egui_color(colors.app_bg)))
+            .show(ctx, |ui| {
+                match self.mode {
+                    AppMode::Reader => self.draw_viewer(ui, ctx),
+                    AppMode::Library => {
+                        if self.settings.library_enabled {
+                            if self.library.is_none() {
+                                self.library = Some(Library::load_from(&self.data_dir));
+                            }
+                            if self.library.is_some() {
+                                let can_return = self.doc.is_some();
+                                library_actions = self
+                                    .library_ui
+                                    .show(ui, self.library.as_mut().unwrap(), &colors, can_return);
+                            } else {
+                                self.library_onboarding(ui, &colors);
+                            }
+                        } else {
+                            self.library_onboarding(ui, &colors);
+                        }
+                    }
+                }
+            });
+        for action in library_actions {
+            self.handle_library_action(action);
+        }
+
+        self.handle_keys(ctx, self.view_rect);
+        self.apply_settings_window(ctx);
+        self.browser_window(ctx);
+        self.help_window(ctx);
+
+        // Expire transient status messages.
+        if self.message_until.is_some_and(|t| Instant::now() >= t) {
+            self.message.clear();
+            self.message_until = None;
+        }
+
+        // Update the OS title only when it changes.
+        let wanted_title = if self.mode == AppMode::Library {
+            "Library - Ketab".to_string()
+        } else {
+            match &self.doc {
+                Some(doc) => format!("{} - Ketab", crate::util::file_name(&doc.path)),
+                None => "Ketab".to_string(),
+            }
+        };
+        if wanted_title != self.title_shown {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(wanted_title.clone()));
+            self.title_shown = wanted_title;
+        }
+
+        self.maybe_flush_debounced(now);
+        if self.settings_dirty {
+            ctx.request_repaint_after(Duration::from_millis(360));
+        }
+        if self.progress_dirty {
+            ctx.request_repaint_after(Duration::from_millis(450));
+        }
+        if self.pool.pending() > 0 {
+            ctx.request_repaint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_data_dir(tag: &str) -> PathBuf {
+        let id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("ketab-app-{tag}-{}-{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn app_with(path: Option<PathBuf>, tag: &str) -> Ketab {
+        // Never read or write the real user profile from unit tests.
+        Ketab::with_settings_and_dir(path, AppSettings::default(), temp_data_dir(tag))
+    }
+
+    fn sample_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample.pdf")
+    }
+
+    fn book_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample.epub")
+    }
+
+    #[test]
+    fn full_tile_is_not_squeezed() {
+        let screen = egui::Rect::from_min_size(egui::pos2(10.0, 20.0), egui::vec2(256.0, 256.0));
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let (visible, uv) = crop_to_view(screen, view, full_uv()).unwrap();
+        assert_eq!(visible, screen);
+        assert!((uv.width() - 1.0).abs() < 1e-6);
+        assert!((uv.height() - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cropping_a_tile_crops_its_uvs_by_the_same_fraction() {
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let view = egui::Rect::from_min_size(egui::pos2(50.0, 25.0), egui::vec2(400.0, 400.0));
+        let visible = screen.intersect(view);
+        let (cropped, uv) = crop_to_view(screen, view, full_uv()).unwrap();
+        assert_eq!(cropped, visible);
+        assert!((uv.min.x - 0.5).abs() < 1e-6);
+        assert!((uv.max.x - 1.0).abs() < 1e-6);
+        assert!((uv.min.y - 0.25).abs() < 1e-6);
+        assert!((uv.max.y - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn offscreen_tile_is_culled() {
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(100.0, 100.0));
+        let view = egui::Rect::from_min_size(egui::pos2(200.0, 200.0), egui::vec2(100.0, 100.0));
+        assert!(crop_to_view(screen, view, full_uv()).is_none());
+    }
+
+    #[test]
+    fn page_edge_tile_stops_at_the_page() {
+        let q = tiles::quantize(1.0);
+        let r = page_tile_rect(q, 2, 0, 595.0, 842.0).unwrap();
+        assert!((r.min.x - 512.0).abs() < 1e-6);
+        assert!((r.max.x - 595.0).abs() < 1e-6);
+        assert!(page_tile_rect(q, 3, 0, 595.0, 842.0).is_none());
+    }
+
+    #[test]
+    fn device_scale_quantization_is_exact_enough() {
+        for d in [0.37f32, 1.0, 1.0694, 1.25, 2.0, 7.9] {
+            let back = tiles::scale_of(tiles::quantize(d));
+            assert!((back - d).abs() / d < 0.001, "scale {d} -> {back}");
+        }
+    }
+
+    #[test]
+    fn zoom_keeps_old_layer_until_settled_then_switches_once() {
+        let ctx = egui::Context::default();
+        let t0 = Instant::now();
+        let mut slot = ScaleSlot::default();
+        // First use settles immediately at the desired scale.
+        assert_eq!(slot.settle(1024, t0, &ctx), (1024, true, true));
+        // A new zoom keeps painting the old scale and does not request tiles.
+        slot.pending_since = Some(t0);
+        let (q, allow, switched) = slot.settle(2048, t0 + Duration::from_millis(20), &ctx);
+        assert_eq!((q, allow, switched), (1024, false, false));
+        // After the quiet period it switches to the sharp target scale once.
+        let (q, allow, switched) = slot.settle(2048, t0 + Duration::from_millis(200), &ctx);
+        assert_eq!((q, allow, switched), (2048, true, true));
+        // Staying at the target is stable.
+        assert_eq!(slot.settle(2048, t0 + Duration::from_millis(220), &ctx), (2048, true, false));
+    }
+
+    #[test]
+    fn zoom_percentage_is_directly_editable_and_clamped() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(sample_path()), "zoom");
+        assert!(app.doc.is_some());
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 700.0));
+        app.view_rect = view;
+        app.apply_zoom_field(1.37, view, &ctx);
+        assert!((app.current_zoom_display() - 1.37).abs() < 1e-5, "edited zoom should be exact");
+        assert_eq!(app.fit, Fit::Free);
+        app.apply_zoom_field(0.001, view, &ctx);
+        assert!((app.current_zoom_display() - MIN_ZOOM).abs() < 1e-6);
+        app.apply_zoom_field(99999.0, view, &ctx);
+        assert!((app.current_zoom_display() - MAX_ZOOM).abs() < 1e-3);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    fn scroll_app() -> Ketab {
+        let mut app = app_with(Some(sample_path()), "scroll");
+        assert!(app.doc.is_some(), "fixture PDF must open");
+        app.scroll = true;
+        app.rebuild_layout();
+        app
+    }
+
+    #[test]
+    fn scroll_layout_stacks_pages_in_order() {
+        let app = scroll_app();
+        let n = app.doc.as_ref().unwrap().page_count();
+        assert!(n >= 2);
+        assert_eq!(app.page_tops.len(), n);
+        assert_eq!(app.page_tops[0], 0.0);
+        let h0 = app.page_size_of(0).1;
+        assert!((app.page_tops[1] - h0).abs() < 0.01);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn scroll_total_is_the_whole_column() {
+        let app = scroll_app();
+        let n = app.doc.as_ref().unwrap().page_count();
+        let mut want = 0.0;
+        for i in 0..n {
+            want += app.page_size_of(i).1 * app.zoom;
+        }
+        want += (n - 1) as f32 * SCROLL_GAP;
+        assert!((app.scroll_total() - want).abs() < 0.5);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn every_page_can_be_scrolled_to() {
+        let mut app = scroll_app();
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 700.0));
+        app.view_rect = view;
+        app.fit = Fit::Width;
+        app.apply_fit(view);
+        let n = app.doc.as_ref().unwrap().page_count();
+        for i in 0..n {
+            app.scroll_to_page(i);
+            app.clamp_scroll(view);
+            let under_centre = app.scroll_anchor(view.center(), view).map(|(p, _)| p);
+            assert_eq!(under_centre, Some(i), "page {i} should sit under the viewport centre");
+        }
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn double_click_scroll_reset_keeps_reading_position() {
+        let ctx = egui::Context::default();
+        let mut app = scroll_app();
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 700.0));
+        app.view_rect = view;
+        app.zoom = 0.7;
+        app.fit = Fit::Free;
+        app.center.x = 0.0;
+        app.scroll_to_page(1);
+        app.clamp_scroll(view);
+        let anchor = view.center();
+        let before = app.scroll_anchor(anchor, view).expect("anchor before reset");
+        assert_eq!(before.0, 1, "test must start on page 2, not the first page");
+        // Equivalent to a double-click in scroll mode.
+        app.set_fit(Fit::Width, view, Some(anchor), &ctx);
+        let after = app.scroll_anchor(anchor, view).expect("anchor after reset");
+        assert_eq!(after.0, before.0, "reset must not jump to another page");
+        assert!((after.1 - before.1).abs() < 0.01, "page point under cursor should stay put: {before:?} -> {after:?}");
+        assert!(app.scroll_y > 0.0, "view must not jump back to the top");
+        assert!((app.zoom - ((view.width() - 8.0) / app.page_size().0)).abs() < 1e-4);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn grid_shows_requested_pages_and_steps_by_that_number() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(book_path()), "grid");
+        assert!(app.doc.is_some(), "test EPUB must open");
+        assert!(app.doc.as_ref().unwrap().page_count() >= 12);
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1100.0, 760.0));
+        app.view_rect = view;
+        app.set_pages_per_view(3, &ctx);
+        assert!(app.is_multi());
+        let grid = app.grid_layout(view).expect("grid layout");
+        assert_eq!(grid.cells.len(), 3, "three pages should be open together");
+        app.last_grid = Some(grid);
+        app.page = 0;
+        app.turn(1);
+        assert_eq!(app.page, 3, "next should open the next three pages");
+        app.turn(1);
+        assert_eq!(app.page, 6);
+        app.turn(-1);
+        assert_eq!(app.page, 3);
+        app.goto(7);
+        assert_eq!(app.batch_start(7), 6);
+        app.turn(1);
+        assert_eq!(app.page, 9);
+        app.turn(-1);
+        assert_eq!(app.page, 6);
+        // Changing the dial re-batches around the current page.
+        app.set_pages_per_view(2, &ctx);
+        assert_eq!(app.batch_start(6), 6);
+        let grid = app.grid_layout(view).unwrap();
+        assert_eq!(grid.cells.len(), 2);
+        app.last_grid = Some(grid);
+        app.turn(1);
+        assert_eq!(app.page, 8);
+        // Back to single page: the grid disappears, current page is kept.
+        app.set_pages_per_view(1, &ctx);
+        assert!(!app.is_multi());
+        assert_eq!(app.page, 8);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn grid_panes_zoom_independently_and_reset_all() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(book_path()), "panezoom");
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1100.0, 760.0));
+        app.view_rect = view;
+        app.page = 0;
+        app.set_pages_per_view(3, &ctx);
+        let grid = app.grid_layout(view).unwrap();
+        app.last_grid = Some(grid);
+        let base0 = app.pane_base_zoom(0);
+        let base1 = app.pane_base_zoom(1);
+        app.zoom_pane_by(0, 2.0, Some(app.pane_cell(0).center()), &ctx);
+        assert!((app.pane_zoom[0] - 2.0).abs() < 1e-5);
+        assert!((app.pane_zoom[1] - 1.0).abs() < 1e-5, "other panes must keep their own zoom");
+        assert!((app.pane_effective_zoom(0) - base0 * 2.0).abs() < 1e-4);
+        app.zoom_pane_by(1, 1.5, None, &ctx);
+        assert!((app.pane_zoom[1] - 1.5).abs() < 1e-5);
+        assert!((app.pane_effective_zoom(1) - base1 * 1.5).abs() < 1e-4);
+        // Zooming out below fit-all is clamped so every page stays visible.
+        app.zoom_pane_by(0, 0.1, None, &ctx);
+        assert!((app.pane_zoom[0] - 1.0).abs() < 1e-6);
+        app.reset_all_panes_fit(&ctx);
+        assert!((app.pane_zoom[1] - 1.0).abs() < 1e-6);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn search_has_next_and_previous_matches() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(book_path()), "search");
+        app.show_search = true;
+        app.search_query = "amber".into();
+        let found = app.run_search(&ctx);
+        assert!(found, "test EPUB should contain the search phrase");
+        let total = app.search_hits.len();
+        assert!(total >= 2);
+        app.jump_to_current_hit(&ctx);
+        assert_eq!(app.search_index, 0);
+        assert_eq!(app.page, app.search_hits[0].page.min(app.doc.as_ref().unwrap().page_count() - 1));
+        app.step_search(1, &ctx);
+        assert_eq!(app.search_index, 1);
+        app.step_search(-1, &ctx);
+        assert_eq!(app.search_index, 0);
+        app.step_search(-1, &ctx);
+        assert_eq!(app.search_index, total - 1);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn repaired_batch_start_and_tile_geometry() {
+        // Whole-pixel bounds with no gaps are what make a texture land 1:1.
+        let (page_w, page_h, tile) = (1043.0f32, 813.0f32, tiles::TILE_PX as f32);
+        let cols = (page_w / tile).ceil() as u16;
+        let mut x = 0.0f32;
+        for tx in 0..cols {
+            let b = page_tile_rect(tiles::quantize(1.0), tx, 0, page_w, page_h).unwrap();
+            assert!((b.min.x - x).abs() < 0.01, "tile {tx} must start where the previous ended");
+            assert!(b.min.y == 0.0 && b.max.y > 0.0 && b.max.y <= page_h + 0.01);
+            x = b.max.x;
+        }
+        assert!((x - page_w).abs() < 0.01, "last tile must reach the page edge");
+    }
+
+    #[test]
+    fn double_click_in_scroll_view_resets_size_without_jumping_to_page_one() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(book_path()), "doubleclick");
+        app.scroll = true;
+        app.rebuild_layout();
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 700.0));
+        app.view_rect = view;
+        app.zoom = 1.8;
+        app.fit = Fit::Free;
+        app.center.x = 0.0;
+        // Put the viewport well inside the book, then zoomed in.
+        app.scroll_to_page(5);
+        app.scroll_y += 600.0;
+        app.clamp_scroll(view);
+        app.refresh_current_page(view);
+        let pointer = egui::pos2(450.0, 350.0);
+        let before = app.scroll_anchor(pointer, view).expect("anchor deep in the book");
+        assert!(before.0 >= 4, "test must not start near page one: {:?}", before);
+
+        let press = egui::Event::PointerButton {
+            pos: pointer,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        };
+        let release = egui::Event::PointerButton {
+            pos: pointer,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        let mut run = |events: Vec<egui::Event>, time: f64| {
+            let raw = egui::RawInput {
+                screen_rect: Some(view),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let (rect, response) = ui.allocate_exact_size(view.size(), egui::Sense::click_and_drag());
+                    app.scroll_input(&response, rect, ctx);
+                });
+            });
+        };
+        run(vec![egui::Event::PointerMoved(pointer)], 1.00);
+        run(vec![], 1.04);
+        run(vec![press.clone()], 1.10);
+        run(vec![release.clone()], 1.12);
+        run(vec![], 1.15);
+        run(vec![press], 1.22);
+        run(vec![release], 1.24);
+        run(vec![], 1.30);
+
+        assert_eq!(app.fit, Fit::Width, "rapid clicks must trigger the fit-width reset");
+        let fitted = (view.width() - 8.0) / app.page_size().0;
+        assert!((app.zoom - fitted).abs() < 0.01, "zoom should reset to fit width: {} vs {}", app.zoom, fitted);
+        assert!(app.scroll_y > 0.0, "scroll offset must never reset to the top");
+        let after = app.scroll_anchor(pointer, view).expect("anchor after reset");
+        assert_eq!(after.0, before.0, "the page under the cursor must stay put");
+        assert!((after.1 - before.1).abs() < 0.02, "reading point must stay put: {before:?} -> {after:?}");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn old_pc_profile_is_lighter_than_balanced_and_quality() {
+        let (low_tiles, low_keep) = tile_caps(EffPerf::Low);
+        let (bal_tiles, bal_keep) = tile_caps(EffPerf::Balanced);
+        let (high_tiles, _) = tile_caps(EffPerf::High);
+        assert!(low_tiles < bal_tiles && bal_tiles < high_tiles);
+        assert!(low_keep < bal_keep);
+        assert_eq!(low_tiles, 96, "low-memory tile budget stays around 25 MB");
+        assert_eq!(worker_count(EffPerf::Low), 1, "low-memory mode leaves CPU for the UI");
+    }
+
+    #[test]
+    fn typography_changes_reflow_epub_and_keep_relative_position() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(book_path()), "reflow");
+        let old_count = app.doc.as_ref().unwrap().page_count();
+        app.page = old_count / 2;
+        app.fit = Fit::Page;
+        app.settings.font.size = 40.0;
+        app.settings.font.line_spacing = 1.8;
+        app.settings.font.letter_spacing = 0.4;
+        app.settings.font.paragraph_spacing = 10.0;
+        app.apply_typography(&ctx);
+        let new_count = app.doc.as_ref().unwrap().page_count();
+        assert!(new_count > old_count, "larger text should need more pages: {old_count} -> {new_count}");
+        assert!((app.epub_style.font_size - 40.0).abs() < 1e-6);
+        assert!((app.epub_style.line_spacing - 1.8).abs() < 1e-6);
+        assert!((app.epub_style.letter_spacing - 0.4).abs() < 1e-6);
+        let ratio = app.page as f32 / (new_count.saturating_sub(1)) as f32;
+        assert!((ratio - 0.5).abs() < 0.04, "reading position should stay near the middle, got {ratio}");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn switching_theme_invalidates_only_when_render_palette_changes() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(sample_path()), "theme");
+        app.sync_theme(&ctx);
+        let before = app.epoch;
+        // Night -> Dark sepia changes paper/ink, so cached tiles must refresh.
+        app.settings.theme = crate::theme::ThemePreset::Night;
+        app.sync_theme(&ctx);
+        let night_epoch = app.epoch;
+        assert!(night_epoch > before);
+        assert_eq!(app.applied_style, app.settings.render_style());
+        app.settings.theme = crate::theme::ThemePreset::DarkSepia;
+        app.sync_theme(&ctx);
+        assert!(app.epoch > night_epoch);
+        let stable = app.epoch;
+        // A second sync with no change must not throw away cached tiles.
+        app.sync_theme(&ctx);
+        assert_eq!(app.epoch, stable);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+}
