@@ -48,28 +48,31 @@ pub struct TileKey {
     /// new one.
     pub epoch: u64,
     pub page: u32,
-    /// Device pixels per page unit, in 1/1024 steps. Tiles are rendered at
-    /// exactly this scale, so a texture maps 1:1 onto the screen.
-    pub scale_q: u16,
+    /// Device pixels per page unit in Q16.16 fixed point. Tiles are rendered
+    /// at effectively this exact scale so a texture maps 1:1 onto the screen;
+    /// the high precision prevents later tiles drifting off the pixel grid.
+    pub scale_q: u32,
     pub tx: u16,
     pub ty: u16,
 }
 
-/// Quantize a device scale for the tile key: 1/1024 steps are ~0.1%, far below
-/// what a bilinear sample of the same position can reveal.
-pub fn quantize(device: f32) -> u16 {
-    (device * 1024.0).round().clamp(1.0, 65535.0) as u16
+/// Quantize a device scale for the tile key to Q16.16 (1/65536 steps). The
+/// residual relative error is below 2e-5, so even the far edge of a column or
+/// page stays within a few thousandths of a pixel of exact 1:1 sampling.
+pub fn quantize(device: f32) -> u32 {
+    let device = if device.is_finite() { device } else { 1.0 };
+    (device * 65536.0).round().clamp(1.0, (u32::MAX - 1) as f32) as u32
 }
 
 #[inline]
-pub fn scale_of(q: u16) -> f32 {
-    q as f32 / 1024.0
+pub fn scale_of(q: u32) -> f32 {
+    q as f32 / 65536.0
 }
 
 /// Tile size in page units for a given device scale.
 #[inline]
 #[allow(dead_code)]
-pub fn tile_units(q: u16) -> f32 {
+pub fn tile_units(q: u32) -> f32 {
     TILE_PX as f32 / scale_of(q)
 }
 
@@ -393,7 +396,7 @@ mod tests {
     use super::*;
 
     fn key(page: u32, tx: u16) -> TileKey {
-        TileKey { epoch: 1, page, scale_q: 1024, tx, ty: 0 }
+        TileKey { epoch: 1, page, scale_q: quantize(1.0), tx, ty: 0 }
     }
 
     /// Reserve and queue in one step, mirroring `Pool::request`.
