@@ -1,4 +1,4 @@
-Ketab 1.0.0 - a light, fast reader for PDF, CBZ/ZIP, EPUB and images
+Ketab 1.1.0 - a light, fast reader for PDF, CBZ/ZIP, EPUB and images
 =====================================================================
 
 Packaging notes for a locally built executable
@@ -26,19 +26,31 @@ Run
 
 Reading controls
 ----------------
-  Mouse wheel        Zoom at the cursor (in Scroll view: scroll the page column)
-  Ctrl + wheel/pinch Zoom in Scroll view
-  Drag               Pan (Scroll view: move the column; drag sideways when zoomed)
+  Mouse wheel        Zoom at the cursor (in Scroll/Flow view: scroll the text)
+  Ctrl + wheel/pinch Zoom (in Scroll view the passage under the cursor stays put)
+  Drag               Pan (Scroll/Flow view: move the column; sideways when zoomed)
   Double-click       Reset view size. In Scroll view it keeps your place!
   Zoom field         Click the percentage, type a number (e.g. 137), press Enter
   + / -              Zoom in / out       0 or R: reset     1: 100%
   F / W              Fit page / fit width
-  C                  Toggle Single page <-> continuous Scroll
+  C                  Toggle Single page <-> continuous Scroll (leaves Flow)
   Prev / Next or side buttons or Left/Right
-                     Previous / next page (or previous / next set of pages)
+                     Previous / next page, batch or screenful. Side buttons
+                     appear only when the mouse is near or over them.
   Pages dial         Bottom-right: 1 to 8 pages shown at once.
                      With 3 pages open, Next opens the next 3 pages together.
                      Each pane zooms/pans on its own; Reset fits them all again.
+  Flow mode          Whole-screen reading: the background is the page and
+                     there are no page cards. In this mode the bottom-right
+                     dial creates 1-8 parallel text columns ("columns") that
+                     fill the screen. Wheel/drag scrolls; zoom reflows around
+                     the passage you are reading. EPUB books only.
+  Text settings      Compact window near Settings: font, size, line spacing,
+                     letter spacing, paragraph spacing and a Fade window
+                     slider (45-100%) so you can see the book behind it.
+  Collapse (top-right chevron button)
+                     Hides the top toolbar for a bigger reading view; click
+                     the same small floating button or press Esc to restore.
   Scrubber button    Shows/hides the accurate page scrubber (drag its thumb only)
   Search             Ctrl+F: find text in EPUB/PDF. Enter or F3 = next match,
                      Shift+Enter / Shift+F3 = previous match.
@@ -58,7 +70,11 @@ EPUB, themes and typography
   * Five themes: Day, Night, Light sepia, Dark sepia, Custom. Custom exposes
     eight colour pickers. A reading dimmer (0-75%) helps in dark rooms.
   * EPUB font family, font size, line spacing, letter spacing and paragraph
-    spacing are editable in Settings. You can add .ttf/.otf fonts.
+    spacing are editable in Settings and in the dedicated Text settings
+    popup. Changes reflow the current book live after a short pause.
+  * Zooming in/out in Scroll view keeps the same passage and page under the
+    viewport centre - you never lose your place when zooming out.
+  * You can add .ttf/.otf fonts in Settings.
   * PDFs keep their original embedded layout.
 
 Optional library
@@ -68,7 +84,9 @@ Optional library
   It has All, Recently Read, Favorites, your own categories (+ Add new
   category), Read and Deleted views; covers, titles and lighter author names;
   search by title or author; favorites, read status, progress, soft delete and
-  restore. Import/Export uses a portable .ketablib.json file. Removing a book
+  restore. A book is added to Read only when you right-click it and choose
+  "Add to Read"; opening it or finishing it never does that automatically.
+  Import/Export uses a portable .ketablib.json file. Removing a book
   from the library never deletes the book file. Everything stays on this PC.
 
 Where your data lives

@@ -1,6 +1,6 @@
 [package]
 name = "ketab"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Ketab - a fast, lightweight, local-first reader for PDF, EPUB, CBZ/ZIP comics and images"
 authors = ["SmileM8"]
