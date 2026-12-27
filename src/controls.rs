@@ -147,16 +147,29 @@ fn parse_pages(text: &str) -> Option<f64> {
 /// Returns `true` when the value changed.
 ///
 /// Drawn as `−  [ 3 ]  +  pages` in a 24 pt tall row starting at the current
-/// layout cursor (about 125–136 pt wide). `−` and `+` stop at the bounds and
-/// dim when unavailable. The number can be dragged (10 pt per page) or clicked
-/// to type an exact value; typed values clamp to `1..=8`, invalid input keeps
-/// the old value. If `pages` arrives outside `1..=8` it is clamped in place and
-/// the clamp is reported as a change.
+/// layout cursor. `−` and `+` stop at the bounds and dim when unavailable.
+/// The number can be dragged (10 pt per unit) or clicked to type an exact
+/// value; typed values clamp to `1..=8`, invalid input keeps the old value.
+/// If `pages` arrives outside `1..=8` it is clamped in place and the clamp is
+/// reported as a change.
 pub fn pages_dial(ui: &mut Ui, pages: &mut usize) -> bool {
+    pages_dial_labeled(ui, pages, "pages")
+}
+
+/// Like [`pages_dial`], with an editable trailing noun. The reader uses
+/// `"columns"` in whole-screen Flow mode so the same bottom-right control
+/// creates parallel text columns instead of pages there.
+pub fn pages_dial_labeled(ui: &mut Ui, pages: &mut usize, noun: &str) -> bool {
     let before = *pages;
     let mut value = before.clamp(PAGES_MIN, PAGES_MAX);
+    let noun_width = ui
+        .painter()
+        .layout_no_wrap(noun.to_owned(), FontId::proportional(11.0), ui.visuals().weak_text_color())
+        .size()
+        .x;
+    let dial_size = vec2(PAGES_DIAL_SIZE.x - 36.0 + noun_width, PAGES_DIAL_SIZE.y);
 
-    ui.allocate_ui_with_layout(PAGES_DIAL_SIZE, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+    ui.allocate_ui_with_layout(dial_size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         ui.spacing_mut().button_padding = vec2(6.0, 3.0);
 
@@ -165,8 +178,8 @@ pub fn pages_dial(ui: &mut Ui, pages: &mut usize) -> bool {
                 value > PAGES_MIN,
                 egui::Button::new(egui::RichText::new("−").size(15.0)).min_size(PAGES_BUTTON_SIZE),
             )
-            .on_hover_text("Show one fewer page at a time")
-            .on_disabled_hover_text("At least one page is always shown");
+            .on_hover_text("Show one fewer at a time")
+            .on_disabled_hover_text("At least one is always shown");
         if minus.clicked() && value > PAGES_MIN {
             value -= 1;
         }
@@ -182,20 +195,20 @@ pub fn pages_dial(ui: &mut Ui, pages: &mut usize) -> bool {
                 .custom_formatter(format_percent)
                 .custom_parser(parse_pages),
         );
-        let _ = number.on_hover_text("Pages shown at once (1–8). Click to type a number, drag to adjust.");
+        let _ = number.on_hover_text("Amount shown at once (1–8). Click to type a number, drag to adjust.");
 
         let plus = ui
             .add_enabled(
                 value < PAGES_MAX,
                 egui::Button::new(egui::RichText::new("+").size(15.0)).min_size(PAGES_BUTTON_SIZE),
             )
-            .on_hover_text("Show one more page at a time")
-            .on_disabled_hover_text("At most eight pages can be shown at once");
+            .on_hover_text("Show one more at a time")
+            .on_disabled_hover_text("At most eight can be shown at once");
         if plus.clicked() && value < PAGES_MAX {
             value += 1;
         }
 
-        ui.label(egui::RichText::new("pages").size(11.0).color(ui.visuals().weak_text_color()));
+        ui.label(egui::RichText::new(noun).size(11.0).color(ui.visuals().weak_text_color()));
     });
 
     let value = value.clamp(PAGES_MIN, PAGES_MAX);

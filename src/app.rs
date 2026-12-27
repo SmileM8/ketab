@@ -11,7 +11,7 @@ use crate::annotations::{doc_key as annotations_key, AnnotationStore};
 use crate::book::{is_book_ext, Document};
 use crate::controls::{self, Scrubber};
 use crate::doc_panel::{DocPanelUi, PanelTab};
-use crate::epub::EpubStyle;
+use crate::epub::{EpubStyle, FlowLayout, FLOW_PAGE_BIT};
 use crate::fonts::{self, ResolvedFonts};
 use crate::library::Library;
 use crate::library_ui::{LibraryAction, LibraryUi};
@@ -19,9 +19,11 @@ use crate::prefs_ui::{PrefsAction, PrefsUi};
 use crate::raster;
 use crate::search::SearchHit;
 use crate::settings::{self, AppSettings, FontSettings, PerformanceMode};
+use crate::text_settings::{TextSettingsOutcome, TextSettingsUi};
 use crate::theme::{self, mix_rgb, RenderStyle, ThemeColors};
 use crate::tiles::{self, Pool, TileKey};
 use crate::toc::TocEntry;
+use crate::ui_kit::{self, Icon};
 use eframe::egui;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -35,6 +37,16 @@ const MAX_PANE_MULT: f32 = 32.0;
 const ZOOM_SETTLE_MS: u64 = 110;
 const TILE_SETTLE: Duration = Duration::from_millis(ZOOM_SETTLE_MS);
 const MESSAGE_SECONDS: u64 = 6;
+// Whole-screen Flow mode geometry, in screen points where noted.
+const FLOW_DEFAULT_ZOOM: f32 = 0.8;
+const FLOW_MIN_ZOOM: f32 = 0.15;
+const FLOW_SIDE_PAD: f32 = 26.0;
+const FLOW_TOP_PAD: f32 = 20.0;
+const FLOW_GUTTER: f32 = 28.0;
+const FLOW_ROW_GAP: f32 = 24.0;
+const FLOW_MIN_COL_W: f32 = 160.0;
+const FLOW_MAX_COL_W: f32 = 1100.0;
+const FLOW_ANCHOR_FRAC: f32 = 0.32;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Fit {
@@ -184,6 +196,27 @@ struct GridLayout {
     base: Vec<f32>,
 }
 
+/// Geometry a Flow layout was last reflowed for. Kept next to the layout so
+/// zoom changes can preview the old columns smoothly and then restore the
+/// exact reading anchor when the new layout is ready.
+struct FlowState {
+    layout: Arc<FlowLayout>,
+    zoom: f32,
+    columns: usize,
+    view_width: f32,
+    view_height: f32,
+    /// Scrolled distance in screen points from the top of the Flow content.
+    scroll_y: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FlowAnchor {
+    /// Global word ordinal of the line under the reading focus point.
+    word: u32,
+    /// Screen y (points) of that line's top, kept fixed across a reflow.
+    screen_y: f32,
+}
+
 #[derive(Clone)]
 struct PagePane {
     page: usize,
@@ -243,6 +276,16 @@ pub struct Ketab {
     scroll_y: f32,
     page_tops: Vec<f32>,
     pending_scroll_page: Option<usize>,
+    // Whole-screen Flow reading mode (reflowable EPUB only).
+    flow: bool,
+    flow_state: Option<FlowState>,
+    flow_pending_since: Option<Instant>,
+    flow_pending_anchor: Option<FlowAnchor>,
+    // Compact chrome / floating panels.
+    top_collapsed: bool,
+    show_text_settings: bool,
+    text_settings_ui: TextSettingsUi,
+    text_status: Option<String>,
     // Settings and services.
     settings: AppSettings,
     settings_dirty: bool,
@@ -348,6 +391,14 @@ impl Ketab {
             scroll_y: 0.0,
             page_tops: Vec::new(),
             pending_scroll_page: None,
+            flow: false,
+            flow_state: None,
+            flow_pending_since: None,
+            flow_pending_anchor: None,
+            top_collapsed: false,
+            show_text_settings: false,
+            text_settings_ui: TextSettingsUi::new(),
+            text_status: None,
             settings,
             settings_dirty: false,
             settings_changed_at: None,
@@ -452,11 +503,15 @@ impl Ketab {
     }
 
     fn is_multi(&self) -> bool {
-        self.settings.pages_per_view > 1
+        !self.flow && self.settings.pages_per_view > 1
     }
 
     fn is_scroll(&self) -> bool {
         !self.is_multi() && self.scroll
+    }
+
+    fn is_flow(&self) -> bool {
+        self.flow
     }
 
     fn per_view(&self) -> usize {
@@ -703,6 +758,18 @@ impl Ketab {
         let _ = self.annotations.save();
 
         let count = doc.page_count();
+        let can_flow = doc.supports_flow();
+        if self.flow && !can_flow {
+            self.flow = false;
+            self.scroll = false;
+            self.settings.pages_per_view = 1;
+        }
+        if let Some(old_doc) = self.doc.as_ref() {
+            old_doc.set_flow_layout(None);
+        }
+        self.flow_state = None;
+        self.flow_pending_since = None;
+        self.flow_pending_anchor = None;
         let old_multi = self.is_multi();
         let prev_scroll = self.scroll;
         self.epoch = self.epoch.wrapping_add(1);
@@ -711,10 +778,17 @@ impl Ketab {
         self.slot.reset();
         self.page_tops.clear();
         self.scroll_y = 0.0;
-        self.zoom = 1.0;
+        let flow_kept = self.flow && can_flow;
+        self.zoom = if flow_kept { self.flow_clamp_zoom_for(FLOW_DEFAULT_ZOOM, self.view_rect, None) } else { 1.0 };
         self.center = egui::Vec2::ZERO;
         self.view_size = egui::Vec2::ZERO;
-        self.fit = if !old_multi && prev_scroll { Fit::Width } else { Fit::Page };
+        self.fit = if flow_kept {
+            Fit::Free
+        } else if !old_multi && prev_scroll {
+            Fit::Width
+        } else {
+            Fit::Page
+        };
         self.search_hits.clear();
         self.search_for.clear();
         self.search_index = 0;
@@ -776,6 +850,18 @@ impl Ketab {
             }
         };
         self.flush_notes();
+        if let Some(old_doc) = self.doc.as_ref() {
+            old_doc.set_flow_layout(None);
+        }
+        let flow_kept = self.flow && doc.supports_flow();
+        self.flow_state = None;
+        self.flow_pending_since = None;
+        self.flow_pending_anchor = None;
+        if self.flow && !flow_kept {
+            self.flow = false;
+            self.scroll = false;
+            self.settings.pages_per_view = 1;
+        }
         self.epoch = self.epoch.wrapping_add(1);
         self.pool.clear();
         self.tiles.clear();
@@ -789,7 +875,12 @@ impl Ketab {
         self.search_for.clear();
         self.search_index = 0;
         self.doc_panel.reset_for_document();
-        if old_multi {
+        if flow_kept {
+            self.zoom = self.flow_clamp_zoom_for(FLOW_DEFAULT_ZOOM, self.view_rect, None);
+            self.fit = Fit::Free;
+            self.view_size = egui::Vec2::ZERO;
+            self.slot.reset();
+        } else if old_multi {
             self.reset_panes_for_current_batch();
         } else if prev_scroll {
             self.pending_scroll_page = Some(self.page);
@@ -843,6 +934,13 @@ impl Ketab {
             }
         };
         self.flush_notes();
+        if let Some(old_doc) = self.doc.as_ref() {
+            old_doc.set_flow_layout(None);
+        }
+        let flow_kept = self.flow;
+        self.flow_state = None;
+        self.flow_pending_since = None;
+        self.flow_pending_anchor = None;
         let new_count = new_doc.page_count();
         self.epoch = self.epoch.wrapping_add(1);
         self.pool.clear();
@@ -859,7 +957,11 @@ impl Ketab {
         let target = ((new_count.saturating_sub(1) as f32) * ratio).round() as usize;
         self.page = target.min(new_count.saturating_sub(1));
         self.doc_panel.reset_for_document();
-        if self.is_multi() {
+        if flow_kept {
+            self.fit = Fit::Free;
+            self.view_size = egui::Vec2::ZERO;
+            self.slot.reset();
+        } else if self.is_multi() {
             self.reset_panes_for_current_batch();
         } else if self.is_scroll() {
             self.pending_scroll_page = Some(self.page);
@@ -1368,6 +1470,14 @@ impl Ketab {
     /// `fit` applied to the whole viewer. In the grid, Fit page resets all
     /// panes to fit-all and Fit width zooms the active pane to its cell width.
     fn set_fit(&mut self, fit: Fit, view: egui::Rect, anchor: Option<egui::Pos2>, ctx: &egui::Context) {
+        if self.is_flow() {
+            // Flow has no fixed page to fit; both fit actions return to the
+            // comfortable default whole-screen zoom for the current columns.
+            if fit != Fit::Free {
+                self.flow_set_zoom(FLOW_DEFAULT_ZOOM, view, ctx);
+            }
+            return;
+        }
         if self.is_multi() {
             match fit {
                 Fit::Page => self.reset_all_panes_fit(ctx),
@@ -1400,7 +1510,9 @@ impl Ketab {
     }
 
     fn reset_zoom(&mut self, view: egui::Rect, ctx: &egui::Context) {
-        if self.is_multi() {
+        if self.is_flow() {
+            self.flow_set_zoom(FLOW_DEFAULT_ZOOM, view, ctx);
+        } else if self.is_multi() {
             self.reset_all_panes_fit(ctx);
         } else if self.is_scroll() {
             self.set_fit(Fit::Width, view, None, ctx);
@@ -1410,7 +1522,9 @@ impl Ketab {
     }
 
     fn apply_zoom_field(&mut self, new_zoom: f32, view: egui::Rect, ctx: &egui::Context) {
-        if self.is_multi() {
+        if self.is_flow() {
+            self.flow_set_zoom(new_zoom, view, ctx);
+        } else if self.is_multi() {
             let idx = self.active_pane();
             self.set_pane_effective_zoom(idx, new_zoom, None, ctx);
         } else if self.is_scroll() {
@@ -1431,7 +1545,11 @@ impl Ketab {
     }
 
     fn scale_zoom(&mut self, factor: f32, view: egui::Rect, ctx: &egui::Context) {
-        if self.is_multi() {
+        if self.is_flow() {
+            if factor.is_finite() && factor > 0.0 {
+                self.flow_set_zoom(self.zoom * factor, view, ctx);
+            }
+        } else if self.is_multi() {
             let idx = self.active_pane();
             self.zoom_pane_by(idx, factor, None, ctx);
         } else if self.is_scroll() {
@@ -1567,12 +1685,417 @@ impl Ketab {
         (self.zoom - before).abs() > 1e-7 || self.page != before_page
     }
 
-    fn set_view_mode(&mut self, scroll: bool, ctx: &egui::Context) {
-        let was_multi = self.is_multi();
-        if !was_multi && self.scroll == scroll {
+    // -- Whole-screen Flow reading mode ------------------------------------
+
+    fn flow_max_zoom_for(&self, view: egui::Rect, columns: usize) -> f32 {
+        let n = columns.clamp(1, 8) as f32;
+        let avail = (view.width() - 2.0 * FLOW_SIDE_PAD - (n - 1.0) * FLOW_GUTTER).max(120.0);
+        (avail / (n * FLOW_MIN_COL_W)).clamp(FLOW_MIN_ZOOM, MAX_ZOOM)
+    }
+
+    fn flow_clamp_zoom_for(&self, zoom: f32, view: egui::Rect, columns: Option<usize>) -> f32 {
+        let n = columns.unwrap_or_else(|| self.settings.flow_columns.clamp(1, 8));
+        let max = self.flow_max_zoom_for(view, n);
+        if zoom.is_finite() {
+            zoom.clamp(FLOW_MIN_ZOOM, max)
+        } else {
+            FLOW_DEFAULT_ZOOM.min(max)
+        }
+    }
+
+    /// `(grid_x, column_width_px, column_height_px, row_stride_px)`.
+    fn flow_metrics(&self, layout: &FlowLayout, zoom: f32, view: egui::Rect) -> (f32, f32, f32, f32) {
+        let n = layout.columns.max(1);
+        let cw = layout.col_w * zoom;
+        let ch = layout.col_h * zoom;
+        let grid_w = n as f32 * cw + (n.saturating_sub(1)) as f32 * FLOW_GUTTER;
+        let grid_x = view.center().x - grid_w * 0.5;
+        (grid_x, cw, ch, ch + FLOW_ROW_GAP)
+    }
+
+    fn flow_max_scroll_for(&self, layout: &FlowLayout, zoom: f32, view: egui::Rect) -> f32 {
+        let ch = layout.col_h * zoom;
+        let rows = layout.rows.max(1);
+        let total = FLOW_TOP_PAD * 2.0 + rows as f32 * ch + (rows.saturating_sub(1)) as f32 * FLOW_ROW_GAP;
+        (total - view.height()).max(0.0)
+    }
+
+    /// Capture the passage at the reading focus line (32% down the viewport in
+    /// the first column of its row) so a reflow can keep it under the eye.
+    fn flow_anchor_in(&self, layout: &FlowLayout, zoom: f32, scroll_y: f32, view: egui::Rect) -> Option<FlowAnchor> {
+        if layout.rows == 0 || layout.column_count == 0 || zoom <= 0.0 {
+            return None;
+        }
+        let (_, _, _, stride) = self.flow_metrics(layout, zoom, view);
+        let focus_y = view.min.y + view.height() * FLOW_ANCHOR_FRAC;
+        let content_y = focus_y - view.min.y - FLOW_TOP_PAD + scroll_y;
+        let row = ((content_y / stride.max(1.0)).floor() as isize).clamp(0, layout.rows.saturating_sub(1) as isize) as usize;
+        let col_top = view.min.y + FLOW_TOP_PAD + row as f32 * stride - scroll_y;
+        let y_units = ((focus_y - col_top) / zoom).clamp(0.0, layout.col_h);
+        // First column of this row (not the first column of the whole book).
+        let col = row * layout.columns.max(1);
+        let pos = layout.anchor_at(col, y_units)?;
+        Some(FlowAnchor { word: pos.word, screen_y: col_top + pos.y * zoom })
+    }
+
+    fn flow_capture_anchor(&self, view: egui::Rect) -> Option<FlowAnchor> {
+        let st = self.flow_state.as_ref()?;
+        self.flow_anchor_in(&st.layout, st.zoom, st.scroll_y, view)
+    }
+
+    fn flow_scroll_for_anchor(&self, layout: &FlowLayout, zoom: f32, view: egui::Rect, anchor: FlowAnchor) -> (f32, Option<usize>) {
+        let max = self.flow_max_scroll_for(layout, zoom, view);
+        let Some(pos) = layout.locate_word(anchor.word) else {
+            return (0.0, None);
+        };
+        let (_, _, _, stride) = self.flow_metrics(layout, zoom, view);
+        let row = pos.column / layout.columns.max(1);
+        let top = view.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * zoom;
+        ((top - anchor.screen_y).clamp(0.0, max), Some(pos.source_page))
+    }
+
+    fn flow_jump_scroll_for(&self, layout: &FlowLayout, zoom: f32, view: egui::Rect, page: usize) -> (f32, Option<usize>) {
+        let Some(pos) = layout.locate_page(page) else {
+            return (0.0, None);
+        };
+        let max = self.flow_max_scroll_for(layout, zoom, view);
+        let (_, _, _, stride) = self.flow_metrics(layout, zoom, view);
+        let row = pos.column / layout.columns.max(1);
+        let target_top = view.min.y + FLOW_TOP_PAD + 10.0;
+        let top = view.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * zoom;
+        ((top - target_top).clamp(0.0, max), Some(pos.source_page))
+    }
+
+    /// Rebuild the Flow layout for the current viewport/zoom/columns and keep
+    /// either the supplied passage anchor or the requested source page in view.
+    fn flow_reflow(&mut self, view: egui::Rect, anchor: Option<FlowAnchor>, target_page: Option<usize>) -> bool {
+        let Some(doc) = self.doc.clone() else { return false };
+        if !doc.supports_flow() || view.width() < 60.0 || view.height() < 60.0 {
+            return false;
+        }
+        let columns = self.settings.flow_columns.clamp(1, 8);
+        let zoom = self.flow_clamp_zoom_for(self.zoom, view, Some(columns));
+        self.zoom = zoom;
+        let avail = (view.width() - 2.0 * FLOW_SIDE_PAD - (columns.saturating_sub(1)) as f32 * FLOW_GUTTER).max(100.0);
+        let col_w = (avail / (columns as f32 * zoom)).clamp(FLOW_MIN_COL_W, FLOW_MAX_COL_W);
+        let col_h = ((view.height() - 2.0 * FLOW_TOP_PAD) / zoom).clamp(100.0, 40_000.0);
+        let Some(layout) = doc.make_flow_layout(col_w, col_h, columns).map(Arc::new) else {
+            return false;
+        };
+        doc.set_flow_layout(Some(layout.clone()));
+        // Content positions changed: discard old tile jobs and textures.
+        self.epoch = self.epoch.wrapping_add(1);
+        self.pool.clear();
+        self.tiles.clear();
+        self.slot.reset();
+        let (scroll_y, mapped_page) = match anchor {
+            Some(a) => self.flow_scroll_for_anchor(&layout, zoom, view, a),
+            None => self.flow_jump_scroll_for(&layout, zoom, view, target_page.unwrap_or(self.page)),
+        };
+        let count = doc.page_count();
+        if let Some(page) = mapped_page.or(target_page) {
+            if count > 0 {
+                self.page = page.min(count - 1);
+            }
+        }
+        self.flow_state = Some(FlowState {
+            layout,
+            zoom,
+            columns,
+            view_width: view.width(),
+            view_height: view.height(),
+            scroll_y,
+        });
+        self.flow_pending_since = None;
+        self.flow_pending_anchor = None;
+        self.fit = Fit::Free;
+        self.record_progress();
+        true
+    }
+
+    fn flow_commit_pending(&mut self, view: egui::Rect) -> bool {
+        if self.flow_pending_since.is_none() {
+            return false;
+        }
+        let anchor = self.flow_pending_anchor.take().or_else(|| self.flow_capture_anchor(view));
+        self.flow_pending_since = None;
+        self.flow_reflow(view, anchor, None)
+    }
+
+    /// Called once per viewer frame before input. Schedules a reflow after a
+    /// zoom gesture settles, and reflows immediately for column/viewport
+    /// changes; while a zoom is pending the old layout is previewed smoothly.
+    fn flow_update(&mut self, view: egui::Rect, ctx: &egui::Context, now: Instant) {
+        if !self.flow || !self.doc.as_ref().is_some_and(|d| d.supports_flow()) {
             return;
         }
-        if was_multi {
+        let columns = self.settings.flow_columns.clamp(1, 8);
+        let desired_zoom = self.flow_clamp_zoom_for(self.zoom, view, Some(columns));
+        if (desired_zoom - self.zoom).abs() > 1e-7 {
+            self.zoom = desired_zoom;
+        }
+        let Some(st_zoom) = self.flow_state.as_ref().map(|s| s.zoom) else {
+            self.flow_reflow(view, None, Some(self.page));
+            return;
+        };
+        let st_cols = self.flow_state.as_ref().map(|s| s.columns).unwrap_or(0);
+        let st_vw = self.flow_state.as_ref().map(|s| s.view_width).unwrap_or(0.0);
+        let st_vh = self.flow_state.as_ref().map(|s| s.view_height).unwrap_or(0.0);
+        let shape_changed = columns != st_cols || (view.width() - st_vw).abs() > 0.5 || (view.height() - st_vh).abs() > 0.5;
+        let zoom_differs = (self.zoom - st_zoom).abs() > 1e-5;
+        if !shape_changed && !zoom_differs {
+            // Zoom returned to the settled value while a preview was pending.
+            if self.flow_pending_since.is_some() {
+                if let Some(a) = self.flow_pending_anchor.take() {
+                    if let Some(st) = self.flow_state.as_ref() {
+                        let (scroll, page) = self.flow_scroll_for_anchor(&st.layout, st.zoom, view, a);
+                        let max = self.flow_max_scroll_for(&st.layout, st.zoom, view);
+                        if let Some(st) = self.flow_state.as_mut() {
+                            st.scroll_y = scroll.clamp(0.0, max);
+                        }
+                        if let Some(p) = page {
+                            if let Some(doc) = self.doc.as_ref() {
+                                self.page = p.min(doc.page_count().saturating_sub(1));
+                            }
+                        }
+                    }
+                }
+                self.flow_pending_since = None;
+            }
+            return;
+        }
+        if shape_changed {
+            let anchor = self.flow_pending_anchor.take().or_else(|| self.flow_capture_anchor(view));
+            self.flow_pending_since = None;
+            self.flow_reflow(view, anchor, Some(self.page));
+            return;
+        }
+        if self.flow_pending_since.is_none() {
+            self.flow_pending_anchor = self.flow_capture_anchor(view);
+            self.flow_pending_since = Some(now);
+        }
+        let since = self.flow_pending_since.unwrap_or(now);
+        let elapsed = now.saturating_duration_since(since);
+        if elapsed >= TILE_SETTLE {
+            let anchor = self.flow_pending_anchor.take();
+            self.flow_pending_since = None;
+            self.flow_reflow(view, anchor, None);
+        } else {
+            ctx.request_repaint_after(TILE_SETTLE - elapsed);
+        }
+    }
+
+    fn flow_set_zoom(&mut self, new_zoom: f32, view: egui::Rect, ctx: &egui::Context) {
+        if !self.is_flow() {
+            return;
+        }
+        let Some(st_zoom) = self.flow_state.as_ref().map(|s| s.zoom) else {
+            self.zoom = self.flow_clamp_zoom_for(new_zoom, view, None);
+            ctx.request_repaint();
+            return;
+        };
+        let z = self.flow_clamp_zoom_for(new_zoom, view, None);
+        let current = if self.flow_pending_since.is_some() { self.zoom } else { st_zoom };
+        if (z - current).abs() < 1e-6 {
+            return;
+        }
+        if self.flow_pending_since.is_none() {
+            self.flow_pending_anchor = self.flow_capture_anchor(view);
+            self.flow_pending_since = Some(Instant::now());
+        }
+        self.zoom = z;
+        self.fit = Fit::Free;
+        ctx.request_repaint_after(TILE_SETTLE + Duration::from_millis(20));
+    }
+
+    fn set_flow_columns(&mut self, wanted: usize, ctx: &egui::Context) {
+        let n = wanted.clamp(1, 8);
+        if n == self.settings.flow_columns {
+            return;
+        }
+        let view = self.view_rect;
+        let anchor = self.flow_pending_anchor.take().or_else(|| self.flow_capture_anchor(view));
+        self.settings.flow_columns = n;
+        self.mark_settings_changed(Instant::now());
+        if self.is_flow() && self.flow_state.is_some() {
+            self.flow_pending_since = None;
+            self.zoom = self.flow_clamp_zoom_for(self.zoom, view, Some(n));
+            self.flow_reflow(view, anchor, Some(self.page));
+        }
+        ctx.request_repaint();
+    }
+
+    fn flow_refresh_page(&mut self, view: egui::Rect) {
+        let Some(pos) = (|| {
+            let st = self.flow_state.as_ref()?;
+            let anchor = self.flow_anchor_in(&st.layout, st.zoom, st.scroll_y, view)?;
+            st.layout.locate_word(anchor.word)
+        })() else {
+            return;
+        };
+        let Some(doc) = self.doc.as_ref() else { return };
+        let count = doc.page_count();
+        if count == 0 {
+            return;
+        }
+        let page = pos.source_page.min(count - 1);
+        if page != self.page {
+            self.page = page;
+            self.record_progress();
+        }
+    }
+
+    fn flow_scroll_by(&mut self, delta: f32) {
+        if self.flow_pending_since.is_some() {
+            self.flow_commit_pending(self.view_rect);
+        }
+        let view = self.view_rect;
+        let Some(st) = self.flow_state.as_ref() else { return };
+        let max = self.flow_max_scroll_for(&st.layout, st.zoom, view);
+        if let Some(st) = self.flow_state.as_mut() {
+            st.scroll_y = (st.scroll_y + delta).clamp(0.0, max);
+        }
+        self.flow_refresh_page(view);
+    }
+
+    fn flow_jump_to_page(&mut self, target: usize) {
+        let Some(doc) = self.doc.clone() else { return };
+        let count = doc.page_count();
+        if count == 0 {
+            return;
+        }
+        let target = target.min(count - 1);
+        if self.flow_pending_since.is_some() {
+            let anchor = self.flow_pending_anchor.take();
+            self.flow_pending_since = None;
+            self.zoom = self.flow_clamp_zoom_for(self.zoom, self.view_rect, None);
+            self.flow_reflow(self.view_rect, anchor, Some(target));
+        }
+        let view = self.view_rect;
+        if let Some(st) = self.flow_state.as_ref() {
+            let (scroll, _) = self.flow_jump_scroll_for(&st.layout, st.zoom, view, target);
+            let max = self.flow_max_scroll_for(&st.layout, st.zoom, view);
+            if let Some(st) = self.flow_state.as_mut() {
+                st.scroll_y = scroll.clamp(0.0, max);
+            }
+            self.page = target;
+            self.record_progress();
+        } else {
+            self.page = target;
+        }
+    }
+
+    fn enter_flow(&mut self, ctx: &egui::Context) {
+        let Some(doc) = self.doc.as_ref() else { return };
+        if !doc.supports_flow() {
+            self.notify("Flow mode is available for reflowable EPUB books.");
+            return;
+        }
+        if self.flow {
+            return;
+        }
+        self.flow = true;
+        self.scroll = false;
+        self.flow_state = None;
+        self.flow_pending_since = None;
+        self.flow_pending_anchor = None;
+        self.pending_scroll_page = None;
+        self.multi_drag_pane = None;
+        self.last_grid = None;
+        let view = self.view_rect;
+        self.zoom = self.flow_clamp_zoom_for(FLOW_DEFAULT_ZOOM, view, None);
+        self.fit = Fit::Free;
+        ctx.request_repaint();
+    }
+
+    fn clear_flow_state(&mut self) {
+        if let Some(doc) = self.doc.as_ref() {
+            doc.set_flow_layout(None);
+        }
+        self.flow = false;
+        self.flow_state = None;
+        self.flow_pending_since = None;
+        self.flow_pending_anchor = None;
+        self.epoch = self.epoch.wrapping_add(1);
+        self.pool.clear();
+        self.tiles.clear();
+        self.slot.reset();
+    }
+
+    fn flow_input(&mut self, response: &egui::Response, view: egui::Rect, ctx: &egui::Context) {
+        let hovered = response.hovered();
+        let pointer = ctx.input(|i| i.pointer.hover_pos()).filter(|_| hovered);
+        let press_origin = ctx.input(|i| i.pointer.press_origin());
+        let suppress = self.pointer_suppressed(view, press_origin);
+        let hit_hover = pointer.map(|p| self.overlay_hit(view, p)).unwrap_or(OverlayHit::None);
+        let over_overlay = hit_hover != OverlayHit::None;
+        let mut wheel = 0.0f32;
+        let mut pinch = 1.0f32;
+        if hovered && !over_overlay {
+            ctx.input(|i| {
+                wheel = i.raw_scroll_delta.y;
+                pinch = i.zoom_delta();
+            });
+        }
+        if (pinch - 1.0).abs() > 0.001 {
+            self.flow_set_zoom(self.zoom * pinch, view, ctx);
+        } else if wheel.abs() > 0.01 {
+            if self.flow_pending_since.is_some() {
+                self.flow_commit_pending(view);
+            }
+            let speed = self.settings.scroll_speed.clamp(0.25, 5.0);
+            let delta = -wheel * speed;
+            let Some(st) = self.flow_state.as_ref() else { return };
+            let max = self.flow_max_scroll_for(&st.layout, st.zoom, view);
+            if let Some(st) = self.flow_state.as_mut() {
+                st.scroll_y = (st.scroll_y + delta).clamp(0.0, max);
+            }
+            self.flow_refresh_page(view);
+            ctx.request_repaint();
+        }
+        if response.dragged() && !suppress {
+            let delta = response.drag_delta();
+            if delta.length_sq() > 0.0 {
+                if self.flow_pending_since.is_some() {
+                    self.flow_commit_pending(view);
+                }
+                let Some(st) = self.flow_state.as_ref() else { return };
+                let max = self.flow_max_scroll_for(&st.layout, st.zoom, view);
+                if let Some(st) = self.flow_state.as_mut() {
+                    st.scroll_y = (st.scroll_y - delta.y).clamp(0.0, max);
+                }
+                self.flow_refresh_page(view);
+            }
+        }
+        if response.double_clicked() && !suppress {
+            self.flow_set_zoom(FLOW_DEFAULT_ZOOM, view, ctx);
+        } else if response.clicked() {
+            if let Some(pos) = response.interact_pointer_pos() {
+                self.handle_overlay_click(view, pos);
+            }
+        }
+        let fallback = if hit_hover == OverlayHit::None && response.dragged() && !suppress {
+            egui::CursorIcon::Grabbing
+        } else {
+            egui::CursorIcon::Default
+        };
+        if let Some(pos) = pointer {
+            self.set_overlay_cursor(ctx, self.overlay_hit(view, pos), fallback);
+        } else if self.scrubber.is_dragging() {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+    }
+
+    fn set_view_mode(&mut self, scroll: bool, ctx: &egui::Context) {
+        let was_flow = self.is_flow();
+        let was_multi = self.is_multi();
+        if !was_multi && !was_flow && self.scroll == scroll {
+            return;
+        }
+        if was_flow {
+            self.clear_flow_state();
+        }
+        if was_multi || was_flow {
             self.settings.pages_per_view = 1;
             self.mark_settings_changed(Instant::now());
         }
@@ -1603,6 +2126,10 @@ impl Ketab {
     }
 
     fn set_pages_per_view(&mut self, wanted: usize, ctx: &egui::Context) {
+        if self.is_flow() {
+            self.set_flow_columns(wanted, ctx);
+            return;
+        }
         let new_n = wanted.clamp(1, 8);
         let old_n = self.settings.pages_per_view;
         if new_n == old_n {
@@ -1645,7 +2172,10 @@ impl Ketab {
             return;
         }
         let target = target.clamp(0, count - 1) as usize;
-        if self.is_multi() {
+        if self.is_flow() {
+            self.flow_jump_to_page(target);
+            return;
+        } else if self.is_multi() {
             let old_batch = self.batch_start(self.page);
             self.page = target;
             if self.batch_start(target) != old_batch {
@@ -1671,7 +2201,11 @@ impl Ketab {
         if count <= 0 {
             return;
         }
-        if self.is_multi() {
+        if self.is_flow() {
+            let step = (self.view_rect.height() * 0.86).max(120.0);
+            self.flow_scroll_by(dir as f32 * step);
+            return;
+        } else if self.is_multi() {
             let start = self.batch_start(self.page) as isize;
             let step = self.per_view() as isize;
             let target = start + dir * step;
@@ -1696,7 +2230,15 @@ impl Ketab {
         if count <= 0 {
             return false;
         }
-        if self.is_multi() {
+        if self.is_flow() {
+            let Some(st) = self.flow_state.as_ref() else { return true };
+            let max = self.flow_max_scroll_for(&st.layout, st.zoom, self.view_rect);
+            if dir < 0 {
+                st.scroll_y > 0.5
+            } else {
+                st.scroll_y < max - 0.5
+            }
+        } else if self.is_multi() {
             let start = self.batch_start(self.page) as isize;
             let target = start + dir * self.per_view() as isize;
             target >= 0 && target < count
@@ -1714,7 +2256,10 @@ impl Ketab {
             return;
         }
         let target = target.min(count - 1);
-        if self.is_multi() {
+        if self.is_flow() {
+            self.flow_jump_to_page(target);
+            return;
+        } else if self.is_multi() {
             self.page = target;
             self.reset_panes_for_current_batch();
         } else if self.is_scroll() {
@@ -1741,7 +2286,19 @@ impl Ketab {
         if count == 0 {
             return 0.0;
         }
-        if !self.is_multi() && self.is_scroll() {
+        if self.is_flow() {
+            let Some(st) = self.flow_state.as_ref() else { return 0.0 };
+            let total = st.layout.total_words;
+            if total <= 1 {
+                return 0.0;
+            }
+            let word = self
+                .flow_anchor_in(&st.layout, st.zoom, st.scroll_y, bounds)
+                .and_then(|a| st.layout.locate_word(a.word))
+                .map(|p| p.word)
+                .unwrap_or(0);
+            (word as f32 / (total - 1) as f32).clamp(0.0, 1.0)
+        } else if !self.is_multi() && self.is_scroll() {
             let total = self.scroll_total();
             let max = (total - bounds.height()).max(0.0);
             if max <= 0.01 {
@@ -2084,7 +2641,13 @@ impl Ketab {
         let colors = self.active_colors();
         let style = self.settings.render_style();
         let painter = ui.painter_at(view);
-        painter.rect_filled(view, 0.0, ThemeColors::egui_color(colors.app_bg));
+        // Flow mode has no page cards: the whole viewer background IS the page.
+        let viewer_bg = if self.is_flow() && self.doc.is_some() {
+            ThemeColors::egui_color(style.paper)
+        } else {
+            ThemeColors::egui_color(colors.app_bg)
+        };
+        painter.rect_filled(view, 0.0, viewer_bg);
         let ppp = ctx.pixels_per_point().max(0.1);
 
         if self.doc.is_none() {
@@ -2109,11 +2672,11 @@ impl Ketab {
         let resized = (view.width() - self.view_size.x).abs() > 0.5 || (view.height() - self.view_size.y).abs() > 0.5;
         if resized {
             self.view_size = egui::vec2(view.width(), view.height());
-            if !self.is_multi() && self.fit != Fit::Free {
+            if !self.is_multi() && !self.is_flow() && self.fit != Fit::Free {
                 self.apply_fit(view);
             }
         }
-        if !self.is_multi() && self.fit != Fit::Free {
+        if !self.is_multi() && !self.is_flow() && self.fit != Fit::Free {
             self.apply_fit(view);
         }
         if self.is_scroll() {
@@ -2121,6 +2684,9 @@ impl Ketab {
                 self.scroll_to_page(p);
                 self.clamp_scroll(view);
             }
+        }
+        if self.is_flow() {
+            self.flow_update(view, ctx, Instant::now());
         }
 
         // Thumb geometry from the state drawn last frame is used for overlay
@@ -2140,7 +2706,9 @@ impl Ketab {
             }
         }
 
-        if let Some(g) = &grid {
+        if self.is_flow() {
+            self.flow_input(&response, view, ctx);
+        } else if let Some(g) = &grid {
             self.multi_input(&response, view, ctx, g);
         } else if self.is_scroll() {
             self.scroll_input(&response, view, ctx);
@@ -2154,7 +2722,58 @@ impl Ketab {
 
         // Build the panes and settle the tile scale for each zoomable view.
         let mut draw_panes: Vec<(PagePane, u16, bool)> = Vec::new();
-        if let Some(g) = &grid {
+        if self.is_flow() {
+            if let Some(st) = self.flow_state.as_ref() {
+                let layout = st.layout.clone();
+                let pending = self.flow_pending_since.is_some();
+                let zoom = if pending { self.flow_clamp_zoom_for(self.zoom, view, None) } else { st.zoom };
+                let scroll_y = if pending {
+                    self.flow_pending_anchor
+                        .map(|a| self.flow_scroll_for_anchor(&layout, zoom, view, a).0)
+                        .unwrap_or(st.scroll_y)
+                } else {
+                    st.scroll_y
+                };
+                let (grid_x, cw, ch, stride) = self.flow_metrics(&layout, zoom, view);
+                let desired = tiles::quantize((zoom * ppp).max(1e-4));
+                let (q, allow, switched) = self.slot.settle(desired, now, ctx);
+                if switched {
+                    self.pool.clear_pending();
+                }
+                for row in 0..layout.rows.max(1) {
+                    let top = view.min.y + FLOW_TOP_PAD + row as f32 * stride - scroll_y;
+                    if top + ch < view.min.y - 2.0 {
+                        continue;
+                    }
+                    if top > view.max.y + 2.0 {
+                        break;
+                    }
+                    for c in 0..layout.columns.max(1) {
+                        let col = row * layout.columns + c;
+                        if col >= layout.column_count {
+                            break;
+                        }
+                        let x = grid_x + c as f32 * (cw + FLOW_GUTTER);
+                        let screen = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(cw, ch));
+                        let visible = screen.intersect(view);
+                        if visible.width() <= 0.5 || visible.height() <= 0.5 {
+                            continue;
+                        }
+                        draw_panes.push((
+                            PagePane {
+                                page: (FLOW_PAGE_BIT | col as u32) as usize,
+                                screen,
+                                clip: screen,
+                                zoom,
+                                selected: false,
+                            },
+                            q,
+                            allow,
+                        ));
+                    }
+                }
+            }
+        } else if let Some(g) = &grid {
             let batch_len = g.cells.len();
             for idx in 0..batch_len.min(8) {
                 let page = g.batch_start + idx;
@@ -2227,12 +2846,17 @@ impl Ketab {
             }
         }
 
+        let is_virtual = |page: usize| page & FLOW_PAGE_BIT as usize != 0;
         for (pane, _, _) in &draw_panes {
-            self.paint_page_backdrop(&painter, pane, style);
+            if !is_virtual(pane.page) {
+                self.paint_page_backdrop(&painter, pane, style);
+            }
         }
         for (pane, q, allow) in &draw_panes {
             self.paint_page_content(&painter, &doc, pane, *q, *allow, style, ppp);
-            self.paint_highlights(&painter, pane);
+            if !is_virtual(pane.page) {
+                self.paint_highlights(&painter, pane);
+            }
         }
 
         // Dimmer sits above pages and highlights but below navigation controls
@@ -2247,7 +2871,9 @@ impl Ketab {
         }
 
         for (pane, _, _) in &draw_panes {
-            self.paint_page_markers(&painter, pane, &colors);
+            if !is_virtual(pane.page) {
+                self.paint_page_markers(&painter, pane, &colors);
+            }
         }
         if self.is_multi() {
             let pointer = ctx.input(|i| i.pointer.hover_pos());
@@ -2265,7 +2891,11 @@ impl Ketab {
         self.scrubber_progress = self.view_progress(view);
         if self.settings.show_scrubber {
             let count = doc.page_count();
-            let bubble = format!("Page {} / {}", self.page.min(count.saturating_sub(1)) + 1, count.max(1));
+            let bubble = if self.is_flow() {
+                format!("{}%  ·  page {}", (self.scrubber_progress * 100.0).round(), self.page.min(count.saturating_sub(1)) + 1)
+            } else {
+                format!("Page {} / {}", self.page.min(count.saturating_sub(1)) + 1, count.max(1))
+            };
             let output = self.scrubber.show(ui, view, self.scrubber_progress, &bubble, &colors);
             if output.changed {
                 self.apply_scrubber_progress(output.value, view, ctx);
@@ -2562,7 +3192,32 @@ impl Ketab {
             return;
         }
         let v = value.clamp(0.0, 1.0);
-        if self.is_multi() {
+        if self.is_flow() {
+            if self.flow_pending_since.is_some() {
+                self.flow_commit_pending(view);
+            }
+            let view_rect = self.view_rect;
+            let info = self.flow_state.as_ref().map(|st| (st.layout.clone(), st.zoom));
+            if let Some((layout, zoom)) = info {
+                let total = layout.total_words;
+                if total > 0 {
+                    let word = ((total - 1) as f32 * v).round() as u32;
+                    if let Some(pos) = layout.locate_word(word) {
+                        let max = self.flow_max_scroll_for(&layout, zoom, view_rect);
+                        let (_, _, _, stride) = self.flow_metrics(&layout, zoom, view_rect);
+                        let row = pos.column / layout.columns.max(1);
+                        let target_top = view_rect.min.y + FLOW_TOP_PAD + 24.0;
+                        let raw = view_rect.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * zoom - target_top;
+                        let scroll = raw.clamp(0.0, max);
+                        if let Some(st) = self.flow_state.as_mut() {
+                            st.scroll_y = scroll;
+                        }
+                        self.page = pos.source_page.min(count - 1);
+                        self.record_progress();
+                    }
+                }
+            }
+        } else if self.is_multi() {
             let target = ((count - 1) as f32 * v).round() as usize;
             let old_batch = self.batch_start(self.page);
             self.page = target.min(count - 1);
@@ -3039,7 +3694,11 @@ impl Ketab {
             return;
         }
         let page = hit.page.min(count - 1);
-        if self.is_multi() {
+        if self.is_flow() {
+            self.flow_jump_to_page(page);
+            ctx.request_repaint();
+            return;
+        } else if self.is_multi() {
             self.page = page;
             self.reset_panes_for_current_batch();
         } else if self.is_scroll() {
@@ -3098,7 +3757,19 @@ impl Ketab {
                     } else if let Some(doc) = &self.doc {
                         let (pw, ph) = doc.page_size(self.page);
                         let size = std::fs::metadata(&doc.path).map(|m| crate::util::human_bytes(m.len())).unwrap_or_default();
-                        let text = format!("{}  ·  page {}/{}  ·  {:.0}×{:.0}  ·  {}", doc.kind.label(), self.page + 1, doc.page_count(), pw, ph, size);
+                        let text = if self.is_flow() {
+                            format!(
+                                "{}  ·  Flow  ·  {} parallel column{}  ·  page {}/{}  ·  {:.0}%",
+                                doc.kind.label(),
+                                self.settings.flow_columns,
+                                if self.settings.flow_columns == 1 { "" } else { "s" },
+                                self.page + 1,
+                                doc.page_count(),
+                                self.zoom * 100.0
+                            )
+                        } else {
+                            format!("{}  ·  page {}/{}  ·  {:.0}×{:.0}  ·  {}", doc.kind.label(), self.page + 1, doc.page_count(), pw, ph, size)
+                        };
                         let resp = ui.add(
                             egui::Label::new(egui::RichText::new(text).color(ThemeColors::egui_color(colors.muted)).small())
                                 .truncate(),
@@ -3110,9 +3781,16 @@ impl Ketab {
                         ui.label(egui::RichText::new("Ready").color(ThemeColors::egui_color(colors.muted)).small());
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let mut pages = self.per_view();
-                        if controls::pages_dial(ui, &mut pages) {
-                            pages_change = Some(pages);
+                        if self.mode == AppMode::Reader && self.is_flow() {
+                            let mut cols = self.settings.flow_columns.clamp(1, 8);
+                            if controls::pages_dial_labeled(ui, &mut cols, "columns") {
+                                pages_change = Some(cols);
+                            }
+                        } else {
+                            let mut pages = self.per_view();
+                            if controls::pages_dial(ui, &mut pages) {
+                                pages_change = Some(pages);
+                            }
                         }
                         ui.separator();
                         if !self.message.is_empty() {
@@ -3132,7 +3810,11 @@ impl Ketab {
                 });
             });
         if let Some(n) = pages_change {
-            self.set_pages_per_view(n, ctx);
+            if self.is_flow() {
+                self.set_flow_columns(n, ctx);
+            } else {
+                self.set_pages_per_view(n, ctx);
+            }
         }
     }
 
@@ -3381,10 +4063,30 @@ impl Ketab {
             return;
         }
         if k(egui::Key::C) {
-            let to_scroll = if self.is_multi() { true } else { !self.scroll };
+            let to_scroll = if self.is_multi() || self.is_flow() { true } else { !self.scroll };
             self.set_view_mode(to_scroll, ctx);
         }
-        if self.is_scroll() {
+        if self.is_flow() {
+            let step = view.height() * 0.9;
+            if k(egui::Key::ArrowDown) || k(egui::Key::Space) || k(egui::Key::PageDown) {
+                self.flow_scroll_by(step);
+            }
+            if k(egui::Key::ArrowUp) || k(egui::Key::PageUp) {
+                self.flow_scroll_by(-step);
+            }
+            if k(egui::Key::ArrowRight) {
+                self.turn(1);
+            }
+            if k(egui::Key::ArrowLeft) {
+                self.turn(-1);
+            }
+            if k(egui::Key::Home) {
+                self.flow_jump_to_page(0);
+            }
+            if k(egui::Key::End) {
+                self.flow_jump_to_page(count - 1);
+            }
+        } else if self.is_scroll() {
             let step = view.height() * 0.9;
             if k(egui::Key::ArrowDown) || k(egui::Key::Space) || k(egui::Key::PageDown) {
                 self.scroll_y += step;
