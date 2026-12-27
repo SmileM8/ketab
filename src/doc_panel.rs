@@ -5,6 +5,14 @@
 //! only ever talks to an `AnnotationStore` handed in by the reader, so notes
 //! and bookmarks keep working whether or not the optional library is enabled.
 //!
+//! Saved context: the reader passes the current [`MarkContext`] (a snapshot
+//! of the typography in effect plus the engine's optional semantic anchor
+//! token) to [`DocPanelUi::show`]. Writing or editing a note and adding a
+//! bookmark attach that context automatically. Clicking a note or bookmark in
+//! the lists returns the saved context in [`DocPanelOutput::jump`] (alongside
+//! the plain page index in `jump_to`), so the reader can restore the saved
+//! typography and resolve the anchor before falling back to the page index.
+//!
 //! Autosave model:
 //! * Every keystroke is mirrored into the store immediately (`set_note`), so
 //!   nothing the user typed exists only inside the widget.
@@ -17,7 +25,7 @@
 //! * `flush(store)` commits any lingering draft and saves pending changes.
 //!   The reader calls it before switching documents and on shutdown.
 
-use crate::annotations::AnnotationStore;
+use crate::annotations::{AnnotationStore, MarkContext, SavedTypography};
 use crate::theme::{luma, mix_rgb, ThemeColors};
 use crate::toc::TocEntry;
 use eframe::egui;
@@ -56,11 +64,68 @@ impl PanelTab {
     }
 }
 
+/// Which kind of sidebar row produced a [`DocJump`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JumpKind {
+    /// A table-of-contents entry (no saved context).
+    Contents,
+    /// A saved note in the Notes list.
+    Note,
+    /// A saved bookmark in the Bookmarks list.
+    Bookmark,
+}
+
+/// A jump request produced by clicking a row in the document panel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DocJump {
+    /// Target page (zero-based); always the same value as
+    /// [`DocPanelOutput::jump_to`].
+    pub page: usize,
+    /// Which list the clicked row came from.
+    pub kind: JumpKind,
+    /// Typography saved with the clicked note/bookmark. `None` for Contents
+    /// rows and for legacy notes/bookmarks stored without context.
+    pub typography: Option<SavedTypography>,
+    /// Semantic anchor token saved with the clicked note/bookmark. Opaque
+    /// here: handed back exactly as stored. `None` for Contents rows and for
+    /// legacy notes/bookmarks stored without an anchor.
+    pub anchor: Option<String>,
+}
+
 /// What the reader asked the panel to do this frame.
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct DocPanelOutput {
     /// A page the user clicked in Contents, Notes or Bookmarks (zero-based).
     pub jump_to: Option<usize>,
+    /// Rich form of the same click: target page, source kind and the clicked
+    /// note/bookmark's saved context. Present whenever `jump_to` is present.
+    pub jump: Option<DocJump>,
+}
+
+impl DocPanelOutput {
+    /// Record a click on a table-of-contents entry.
+    fn jump_to_contents(&mut self, page: usize) {
+        self.jump_to = Some(page);
+        self.jump = Some(DocJump { page, kind: JumpKind::Contents, typography: None, anchor: None });
+    }
+
+    /// Record a click on a saved note or bookmark. The payload carries the
+    /// saved typography and anchor of that mark (both `None` for legacy
+    /// marks); notes and bookmarks on the same page keep separate contexts.
+    fn jump_to_mark(&mut self, store: &AnnotationStore, doc_key: &str, kind: JumpKind, page: usize) {
+        let context = match kind {
+            JumpKind::Note => store.note_context(doc_key, page),
+            JumpKind::Bookmark => store.bookmark_context(doc_key, page),
+            JumpKind::Contents => None,
+        };
+        self.jump_to = Some(page);
+        self.jump = Some(DocJump {
+            page,
+            kind,
+            typography: context.and_then(|ctx| ctx.typography.clone()),
+            anchor: context.and_then(|ctx| ctx.anchor.clone()),
+        });
+    }
 }
 
 /// Colours derived from the active `ThemeColors` for the panel's widgets.
@@ -138,6 +203,9 @@ pub struct DocPanelUi {
     /// Snapshot of the store kept only while `dirty`; lets `toggle_tab`
     /// flush without a store handle. Cleared as soon as a save succeeds.
     mirror: Option<AnnotationStore>,
+    /// Current reading context most recently handed to [`DocPanelUi::show`].
+    /// Attached when this panel writes/refreshes a note or adds a bookmark.
+    mark_context: MarkContext,
 }
 
 impl Default for DocPanelUi {
@@ -158,6 +226,7 @@ impl DocPanelUi {
             last_edit: None,
             save_error: None,
             mirror: None,
+            mark_context: MarkContext::default(),
         }
     }
 
@@ -183,6 +252,16 @@ impl DocPanelUi {
     /// `current_page` is zero-based and `page_count` is the number of pages.
     /// Inconsistent inputs (empty document, page past the end) are clamped for
     /// labels and drafts and never panic.
+    ///
+    /// `mark_context` is the reader's current saved-mark context: a snapshot
+    /// of the typography in effect plus the engine's optional semantic anchor
+    /// token for the current reading position. It is stored with a note
+    /// whenever the user writes or edits note text here (refreshing the
+    /// note's context to the settings the edit was made under) and with a
+    /// bookmark when the Bookmarks tab adds one. Viewing or flushing an
+    /// untouched note never rewrites its saved context. Pass
+    /// `&MarkContext::default()` when there is nothing to save (for example
+    /// for fixed-layout documents); empty contexts are not stored.
     #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
@@ -193,8 +272,10 @@ impl DocPanelUi {
         current_page: usize,
         page_count: usize,
         colors: &ThemeColors,
+        mark_context: &MarkContext,
     ) -> DocPanelOutput {
         let mut output = DocPanelOutput::default();
+        self.mark_context = mark_context.clone();
         if !self.open {
             return output;
         }
@@ -220,7 +301,7 @@ impl DocPanelUi {
             // elsewhere in the meantime. Mirror it back so the editor, list
             // and autosave all agree on the text the user is looking at.
             if stored_note != self.draft {
-                store.set_note(doc_key, page, &self.draft);
+                store.set_note_with_context(doc_key, page, &self.draft, &self.mark_context);
             }
         } else if !self.dirty && self.draft != stored_note && !(self.draft.trim().is_empty() && stored_note.trim().is_empty()) {
             // Nothing unsaved locally, so follow the store if it changed
@@ -271,11 +352,17 @@ impl DocPanelUi {
         let mut stored_changed = false;
         if let Some(key) = self.bound_key.clone() {
             let page = self.bound_page;
-            stored_changed = store.set_note(&key, page, &self.draft);
+            // Only hand over the current context when the draft differs from
+            // what is stored. Flushing an untouched note (which may be a
+            // legacy note or have been saved under different typography) must
+            // not rewrite the context it was saved with.
+            if store.note(&key, page) != self.draft {
+                stored_changed = store.set_note_with_context(&key, page, &self.draft, &self.mark_context);
+            }
             if stored_changed {
                 self.dirty = true;
                 if let Some(mirror) = self.mirror.as_mut() {
-                    mirror.set_note(&key, page, &self.draft);
+                    mirror.set_note_with_context(&key, page, &self.draft, &self.mark_context);
                 }
             }
         }
@@ -290,8 +377,9 @@ impl DocPanelUi {
     /// mirrored into the store on every edit, and the caller is expected to
     /// call [`DocPanelUi::flush`] before changing documents (and on shutdown);
     /// that is what writes pending edits to disk. `reset_for_document` simply
-    /// clears the draft, binding, dirty flag, error and mirror, so the next
-    /// `show` loads the new document's note from the store. It never writes
+    /// clears the draft, binding, dirty flag, error, mirror and the remembered
+    /// current mark context, so the next `show` loads the new document's note
+    /// from the store and takes its context from the caller. It never writes
     /// the old draft to the new document's key. `open` and `active` are kept,
     /// although the reader will normally set `open = false` itself.
     pub fn reset_for_document(&mut self) {
@@ -302,6 +390,7 @@ impl DocPanelUi {
         self.last_edit = None;
         self.save_error = None;
         self.mirror = None;
+        self.mark_context = MarkContext::default();
     }
 
     /// Save every pending change in `store`. On success the store is clean;
@@ -351,9 +440,11 @@ impl DocPanelUi {
     }
 
     /// Called when the note editor changed: mirror the draft into the store
-    /// and mark it pending save. See the module docs for the autosave model.
+    /// (with the current mark context) and mark it pending save. See the
+    /// module docs for the autosave model. Whitespace-only drafts remove the
+    /// note and its context through the store.
     fn on_draft_changed(&mut self, store: &mut AnnotationStore, doc_key: &str, page: usize) {
-        let stored_changed = store.set_note(doc_key, page, &self.draft);
+        let stored_changed = store.set_note_with_context(doc_key, page, &self.draft, &self.mark_context);
         if stored_changed {
             self.dirty = true;
             if self.mirror.is_none() {
@@ -364,7 +455,7 @@ impl DocPanelUi {
         }
         if stored_changed || self.dirty {
             if let Some(mirror) = self.mirror.as_mut() {
-                mirror.set_note(doc_key, page, &self.draft);
+                mirror.set_note_with_context(doc_key, page, &self.draft, &self.mark_context);
             }
             self.last_edit = Some(Instant::now());
         }
@@ -391,10 +482,11 @@ impl DocPanelUi {
         self.save_store_now(store);
     }
 
-    /// Toggle the bookmark on `page` and save immediately. Returns the new
-    /// bookmark state.
+    /// Toggle the bookmark on `page` and save immediately. Adding attaches the
+    /// current mark context; removing clears the bookmark's saved context.
+    /// Returns the new bookmark state.
     fn toggle_current_bookmark(&mut self, store: &mut AnnotationStore, doc_key: &str, page: usize) -> bool {
-        let now_bookmarked = store.toggle_bookmark(doc_key, page);
+        let now_bookmarked = store.toggle_bookmark_with_context(doc_key, page, &self.mark_context);
         self.dirty = true;
         self.save_store_now(store);
         now_bookmarked
@@ -490,6 +582,7 @@ impl DocPanelUi {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn notes_tab(
         &mut self,
         ui: &mut egui::Ui,
@@ -565,7 +658,7 @@ impl DocPanelUi {
                 for (note_page, text) in &notes {
                     let action = note_card(ui, p, *note_page, text, *note_page == page);
                     if action.jump {
-                        output.jump_to = Some(*note_page);
+                        output.jump_to_mark(store, doc_key, JumpKind::Note, *note_page);
                     }
                     if action.remove {
                         deleted = Some(*note_page);
@@ -658,7 +751,7 @@ impl DocPanelUi {
                     let note = store.note(doc_key, *mark);
                     let action = bookmark_row(ui, p, *mark, &note, *mark == page);
                     if action.jump {
-                        output.jump_to = Some(*mark);
+                        output.jump_to_mark(store, doc_key, JumpKind::Bookmark, *mark);
                     }
                     if action.remove {
                         removed = Some(*mark);
@@ -829,7 +922,7 @@ fn contents_tab(ui: &mut egui::Ui, toc: &[TocEntry], current_page: usize, p: &Th
             for entry in toc {
                 // No per-row clones here beyond the two text layouts.
                 if toc_row(ui, p, entry, entry.page == current_page).clicked() {
-                    output.jump_to = Some(entry.page);
+                    output.jump_to_contents(entry.page);
                 }
             }
         });
@@ -1044,6 +1137,27 @@ mod tests {
         AnnotationStore::load_from(&dir.file("annotations.json"))
     }
 
+    fn sans_context() -> MarkContext {
+        MarkContext::new(
+            Some(SavedTypography { family: "sans".into(), size: 38.0, line_spacing: 1.8, letter_spacing: 0.6, paragraph_spacing: 10.0 }),
+            Some("epub:v1:anchor:note-42".into()),
+        )
+    }
+
+    fn other_context() -> MarkContext {
+        MarkContext::new(
+            Some(SavedTypography { family: "mono".into(), size: 24.0, line_spacing: 1.6, letter_spacing: 0.0, paragraph_spacing: 6.0 }),
+            Some("epub:v1:anchor:other-7".into()),
+        )
+    }
+
+    fn bookmark_context() -> MarkContext {
+        MarkContext::new(
+            Some(SavedTypography { family: "custom:vazir".into(), size: 44.0, line_spacing: 2.0, letter_spacing: 1.25, paragraph_spacing: 14.0 }),
+            Some("epub:v1:anchor:bookmark-9".into()),
+        )
+    }
+
     fn sample_toc() -> Vec<TocEntry> {
         vec![
             TocEntry::new("Chapter 1: Beginnings", 0, 0),
@@ -1070,7 +1184,24 @@ mod tests {
         page_count: usize,
         colors: &ThemeColors,
     ) -> DocPanelOutput {
-        frame_on(ctx, panel, store, key, toc, page, page_count, colors, 900.0, 700.0)
+        frame_with_context(ctx, panel, store, key, toc, page, page_count, colors, &MarkContext::default())
+    }
+
+    /// Like [`frame`], but hands `context` to [`DocPanelUi::show`] as the
+    /// reader's current typography/anchor context.
+    #[allow(clippy::too_many_arguments)]
+    fn frame_with_context(
+        ctx: &egui::Context,
+        panel: &mut DocPanelUi,
+        store: &mut AnnotationStore,
+        key: &str,
+        toc: &[TocEntry],
+        page: usize,
+        page_count: usize,
+        colors: &ThemeColors,
+        context: &MarkContext,
+    ) -> DocPanelOutput {
+        frame_on_with(ctx, panel, store, key, toc, page, page_count, colors, 900.0, 700.0, context)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1086,14 +1217,122 @@ mod tests {
         width: f32,
         height: f32,
     ) -> DocPanelOutput {
+        frame_on_with(ctx, panel, store, key, toc, page, page_count, colors, width, height, &MarkContext::default())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn frame_on_with(
+        ctx: &egui::Context,
+        panel: &mut DocPanelUi,
+        store: &mut AnnotationStore,
+        key: &str,
+        toc: &[TocEntry],
+        page: usize,
+        page_count: usize,
+        colors: &ThemeColors,
+        width: f32,
+        height: f32,
+        context: &MarkContext,
+    ) -> DocPanelOutput {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))),
             ..Default::default()
         };
         let mut out = DocPanelOutput::default();
         let _ = ctx.run(input, |ctx| {
-            out = panel.show(ctx, store, key, toc, page, page_count, colors);
+            out = panel.show(ctx, store, key, toc, page, page_count, colors, context);
         });
+        out
+    }
+
+    /// Run one frame with explicit input events and return both the panel
+    /// output and egui's painted output (used to locate clickable rows).
+    #[allow(clippy::too_many_arguments)]
+    fn frame_raw(
+        ctx: &egui::Context,
+        panel: &mut DocPanelUi,
+        store: &mut AnnotationStore,
+        key: &str,
+        toc: &[TocEntry],
+        page: usize,
+        page_count: usize,
+        colors: &ThemeColors,
+        context: &MarkContext,
+        events: Vec<egui::Event>,
+    ) -> (DocPanelOutput, egui::FullOutput) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = DocPanelOutput::default();
+        let full = ctx.run(input, |ctx| {
+            out = panel.show(ctx, store, key, toc, page, page_count, colors, context);
+        });
+        (out, full)
+    }
+
+    /// Screen-space centres of every text galley painted with exactly `label`
+    /// during a frame, including text nested inside shape groups.
+    fn text_centers(full: &egui::FullOutput, label: &str) -> Vec<egui::Pos2> {
+        fn visit(shape: &egui::Shape, label: &str, centers: &mut Vec<egui::Pos2>) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.job.text == label => centers.push(text.visual_bounding_rect().center()),
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        visit(shape, label, centers);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut centers = Vec::new();
+        for clipped in &full.shapes {
+            visit(&clipped.shape, label, &mut centers);
+        }
+        centers
+    }
+
+    /// Drive the real `show` UI with pointer events: find the visible text
+    /// `label` (lowest on screen when it appears more than once, e.g. the
+    /// "Page N" header and the row link), press and release the primary
+    /// button on it, and return the output of the frame that handled the click.
+    #[allow(clippy::too_many_arguments)]
+    fn click_visible_text(
+        ctx: &egui::Context,
+        panel: &mut DocPanelUi,
+        store: &mut AnnotationStore,
+        key: &str,
+        toc: &[TocEntry],
+        page: usize,
+        page_count: usize,
+        colors: &ThemeColors,
+        context: &MarkContext,
+        label: &str,
+    ) -> DocPanelOutput {
+        let (_, full) = frame_raw(ctx, panel, store, key, toc, page, page_count, colors, context, Vec::new());
+        let centers = text_centers(&full, label);
+        let pos = *centers
+            .iter()
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .unwrap_or_else(|| panic!("no visible text {label:?} was painted by the panel"));
+        let (out, _) = frame_raw(ctx, panel, store, key, toc, page, page_count, colors, context, vec![egui::Event::PointerMoved(pos)]);
+        assert!(out.jump.is_none(), "hovering {label:?} must not request a jump");
+        let button = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (out, _) = frame_raw(ctx, panel, store, key, toc, page, page_count, colors, context, vec![button]);
+        assert!(out.jump.is_none(), "pressing {label:?} must not request a jump before release");
+        let button = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (out, _) = frame_raw(ctx, panel, store, key, toc, page, page_count, colors, context, vec![button]);
         out
     }
 
@@ -1108,7 +1347,7 @@ mod tests {
         assert!(panel.draft.is_empty());
         assert!(!panel.dirty);
         assert!(panel.save_error.is_none());
-        assert_eq!(DocPanelOutput::default(), DocPanelOutput { jump_to: None });
+        assert_eq!(DocPanelOutput::default(), DocPanelOutput { jump_to: None, jump: None });
         let from_default = DocPanelUi::default();
         assert!(!from_default.open);
         assert_eq!(from_default.active, PanelTab::Contents);
@@ -1696,5 +1935,523 @@ mod tests {
                 assert!(relative_luminance(p.on_accent) > 0.7, "{preset:?} should use light text on a dark accent");
             }
         }
+    }
+
+    #[test]
+    fn note_edits_attach_refresh_and_remove_the_saved_context() {
+        let dir = TempDir::new("note-context");
+        let path = dir.file("annotations.json");
+        let mut store = store_in(&dir);
+        let key = "context-book";
+        let ctx = egui::Context::default();
+        let colors = ThemeColors::preset(ThemePreset::Night);
+        let toc = sample_toc();
+        let mut panel = DocPanelUi::new();
+        panel.toggle_tab(PanelTab::Notes);
+        let first = sans_context();
+        let second = bookmark_context();
+
+        // Merely viewing an empty page stores nothing and returns no jump.
+        let out = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &first);
+        assert_eq!(out, DocPanelOutput::default());
+        assert!(panel.draft.is_empty());
+        assert!(!panel.dirty);
+        assert!(store.doc(key).is_none());
+        assert!(!path.exists());
+
+        // Typing a new note attaches the current typography + anchor
+        // immediately, both in the store and in the autosave mirror.
+        panel.draft = "Remember this passage".to_owned();
+        panel.on_draft_changed(&mut store, key, 1);
+        assert!(panel.dirty);
+        assert_eq!(store.note(key, 1), "Remember this passage");
+        assert_eq!(store.note_context(key, 1), Some(&first));
+        assert_eq!(panel.mirror.as_ref().and_then(|mirror| mirror.note_context(key, 1)), Some(&first), "autosave mirror carries the context");
+        assert!(!path.exists(), "the write is still debounced");
+
+        // Debounce elapses: text and context are written to disk together.
+        panel.last_edit = Some(Instant::now() - AUTOSAVE_DELAY - Duration::from_millis(100));
+        let out = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &first);
+        assert_eq!(out, DocPanelOutput::default());
+        assert!(!panel.dirty);
+        assert!(panel.mirror.is_none());
+        let on_disk = AnnotationStore::load_from(&path);
+        assert_eq!(on_disk.note(key, 1), "Remember this passage");
+        assert_eq!(on_disk.note_context(key, 1), Some(&first));
+        assert_eq!(on_disk, store);
+
+        // Merely viewing/flushing the note under other settings never rewrites
+        // the context it was saved with.
+        let clean = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &second);
+        assert_eq!(clean, DocPanelOutput::default());
+        assert!(!panel.dirty);
+        assert_eq!(panel.mark_context, second, "the panel tracks the latest current context");
+        panel.flush(&mut store);
+        assert!(!panel.dirty);
+        assert_eq!(store.note_context(key, 1), Some(&first), "flush of an untouched note keeps its saved context");
+        assert_eq!(AnnotationStore::load_from(&path).note_context(key, 1), Some(&first));
+
+        // A real edit refreshes the context to the settings under which the
+        // edit is made, and the refreshed context reaches the autosave mirror,
+        // the store and finally the file.
+        panel.draft = "Remember this passage, edited under new type".to_owned();
+        panel.on_draft_changed(&mut store, key, 1);
+        assert!(panel.dirty);
+        assert_eq!(store.note_context(key, 1), Some(&second));
+        assert_eq!(panel.mirror.as_ref().and_then(|mirror| mirror.note_context(key, 1)), Some(&second));
+        panel.last_edit = Some(Instant::now() - AUTOSAVE_DELAY - Duration::from_millis(100));
+        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &second);
+        assert!(!panel.dirty);
+        let on_disk = AnnotationStore::load_from(&path);
+        assert_eq!(on_disk.note(key, 1), "Remember this passage, edited under new type");
+        assert_eq!(on_disk.note_context(key, 1), Some(&second));
+        assert_eq!(on_disk, store);
+
+        // Clearing the editor removes the note AND its context everywhere.
+        panel.draft = "   \n\t ".to_owned();
+        panel.on_draft_changed(&mut store, key, 1);
+        assert!(panel.dirty);
+        assert_eq!(store.note(key, 1), "");
+        assert!(store.note_context(key, 1).is_none());
+        assert_eq!(panel.mirror.as_ref().and_then(|mirror| mirror.note_context(key, 1)), None);
+        panel.last_edit = Some(Instant::now() - AUTOSAVE_DELAY - Duration::from_millis(100));
+        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &second);
+        assert!(!panel.dirty);
+        let on_disk = AnnotationStore::load_from(&path);
+        assert_eq!(on_disk.note(key, 1), "");
+        assert!(on_disk.note_context(key, 1).is_none());
+        assert!(on_disk.doc(key).is_none(), "the note and its context were the document's only content");
+    }
+
+    #[test]
+    fn flush_attaches_context_only_to_notes_whose_text_changed() {
+        let dir = TempDir::new("flush-context");
+        let path = dir.file("annotations.json");
+        let mut store = store_in(&dir);
+        let key = "flush-book";
+        let ctx = egui::Context::default();
+        let colors = ThemeColors::preset(ThemePreset::Day);
+        let toc = sample_toc();
+        let current = sans_context();
+
+        // A legacy note (no saved context) that is only opened and flushed
+        // stays legacy; nothing is saved because nothing changed.
+        assert!(store.set_note(key, 1, "Legacy note"));
+        let mut panel = DocPanelUi::new();
+        panel.toggle_tab(PanelTab::Notes);
+        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &current);
+        assert_eq!(panel.draft, "Legacy note");
+        panel.flush(&mut store);
+        assert!(!panel.dirty);
+        assert!(store.note_context(key, 1).is_none(), "flushing an untouched legacy note must not bind it to current settings");
+        assert!(!path.exists(), "nothing changed, so nothing was saved");
+
+        // The same holds for a note saved under different typography.
+        let old = other_context();
+        assert!(store.set_note_with_context(key, 2, "Styled note", &old));
+        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current);
+        assert_eq!(panel.draft, "Styled note");
+        panel.flush(&mut store);
+        assert_eq!(store.note_context(key, 2), Some(&old));
+        assert!(!path.exists());
+
+        // A changed draft that was not mirrored through on_draft_changed is
+        // committed by flush together with the current context.
+        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 3, 4, &colors, &current);
+        assert_eq!(panel.draft, "");
+        panel.draft = "Typed without the change hook".to_owned();
+        panel.flush(&mut store);
+        assert!(!panel.dirty);
+        assert_eq!(store.note(key, 3), "Typed without the change hook");
+        assert_eq!(store.note_context(key, 3), Some(&current));
+        let on_disk = AnnotationStore::load_from(&path);
+        assert_eq!(on_disk.note(key, 3), "Typed without the change hook");
+        assert_eq!(on_disk.note_context(key, 3), Some(&current));
+        assert!(on_disk.note_context(key, 1).is_none());
+        assert_eq!(on_disk.note_context(key, 2), Some(&old));
+        assert_eq!(on_disk, store);
+
+        // Flushing the legacy note again after its context was saved never
+        // attaches the current context retroactively.
+        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current);
+        panel.flush(&mut store);
+        assert_eq!(store.note_context(key, 2), Some(&old));
+    }
+
+    #[test]
+    fn pending_draft_resync_restores_its_context_if_the_store_changed_behind_its_back() {
+        let dir = TempDir::new("resync-context");
+        let path = dir.file("annotations.json");
+        let mut store = store_in(&dir);
+        let key = "resync-context-book";
+        let ctx = egui::Context::default();
+        let colors = ThemeColors::preset(ThemePreset::LightSepia);
+        let toc = sample_toc();
+        let current = sans_context();
+        let mut panel = DocPanelUi::new();
+        panel.toggle_tab(PanelTab::Notes);
+        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 3, &colors, &current);
+        panel.draft = "Local edit in progress".to_owned();
+        panel.on_draft_changed(&mut store, key, 1);
+        assert!(panel.dirty);
+        assert_eq!(store.note_context(key, 1), Some(&current));
+
+        // Something else removes the note (and therefore its context) while
+        // the local draft is still pending.
+        assert!(store.set_note(key, 1, ""));
+        assert!(store.note_context(key, 1).is_none());
+
+        // The pending draft wins and is mirrored back with its context.
+        panel.last_edit = Some(Instant::now());
+        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 3, &colors, &current);
+        assert!(panel.dirty);
+        assert_eq!(panel.draft, "Local edit in progress");
+        assert_eq!(store.note(key, 1), "Local edit in progress");
+        assert_eq!(store.note_context(key, 1), Some(&current));
+        panel.flush(&mut store);
+        assert!(!panel.dirty);
+        let on_disk = AnnotationStore::load_from(&path);
+        assert_eq!(on_disk.note(key, 1), "Local edit in progress");
+        assert_eq!(on_disk.note_context(key, 1), Some(&current));
+    }
+
+    #[test]
+    fn store_less_close_persists_the_attached_context_through_the_mirror() {
+        let dir = TempDir::new("toggle-context");
+        let path = dir.file("annotations.json");
+        let mut store = store_in(&dir);
+        let key = "toggle-context-book";
+        let ctx = egui::Context::default();
+        let colors = ThemeColors::preset(ThemePreset::DarkSepia);
+        let toc = sample_toc();
+        let current = sans_context();
+        let mut panel = DocPanelUi::new();
+        panel.toggle_tab(PanelTab::Notes);
+        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 0, 2, &colors, &current);
+
+        panel.draft = "typed then closed from the top bar".to_owned();
+        panel.on_draft_changed(&mut store, key, 0);
+        assert!(panel.dirty && panel.mirror.is_some());
+        assert_eq!(panel.mirror.as_ref().and_then(|mirror| mirror.note_context(key, 0)), Some(&current));
+        assert!(!path.exists(), "still inside the autosave debounce");
+
+        // Closing the active tab from the top bar has no store handle; the
+        // mirrored snapshot carries the attached context to disk.
+        panel.toggle_tab(PanelTab::Notes);
+        assert!(!panel.open);
+        assert!(!panel.dirty);
+        assert!(panel.mirror.is_none());
+        assert!(panel.save_error.is_none());
+        let on_disk = AnnotationStore::load_from(&path);
+        assert_eq!(on_disk.note(key, 0), "typed then closed from the top bar");
+        assert_eq!(on_disk.note_context(key, 0), Some(&current));
+        assert_eq!(on_disk, store);
+
+        // Reopening under different settings and flushing the untouched note
+        // keeps the context captured when the note was edited.
+        let next = other_context();
+        panel.toggle_tab(PanelTab::Notes);
+        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 0, 2, &colors, &next);
+        assert_eq!(panel.draft, "typed then closed from the top bar");
+        panel.flush(&mut store);
+        assert!(!panel.dirty);
+        assert_eq!(store.note_context(key, 0), Some(&current));
+        assert_eq!(AnnotationStore::load_from(&path).note_context(key, 0), Some(&current));
+    }
+
+    #[test]
+    fn panel_bookmark_toggle_attaches_current_context_and_removal_clears_it() {
+        let dir = TempDir::new("bookmark-context");
+        let path = dir.file("annotations.json");
+        let mut store = store_in(&dir);
+        let key = "bookmarked-context-book";
+        let ctx = egui::Context::default();
+        let colors = ThemeColors::preset(ThemePreset::DarkSepia);
+        let toc = sample_toc();
+        let mut panel = DocPanelUi::new();
+        panel.toggle_tab(PanelTab::Bookmarks);
+        let current = bookmark_context();
+
+        // Render the Bookmarks tab on page 2 under the current typography/anchor.
+        let out = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 2, 5, &colors, &current);
+        assert_eq!(out, DocPanelOutput::default());
+        assert!(!store.is_bookmarked(key, 2));
+        assert!(!panel.dirty);
+        assert!(!path.exists());
+
+        // Adding through the panel's toggle stores the bookmark with the
+        // context and saves immediately.
+        assert!(panel.toggle_current_bookmark(&mut store, key, 2));
+        assert!(store.is_bookmarked(key, 2));
+        assert_eq!(store.bookmark_context(key, 2), Some(&current));
+        assert!(!panel.dirty);
+        assert!(panel.save_error.is_none());
+        let on_disk = AnnotationStore::load_from(&path);
+        assert_eq!(on_disk.bookmarks(key), vec![2]);
+        assert_eq!(on_disk.bookmark_context(key, 2), Some(&current));
+
+        // Re-rendering under another context does not rewrite the saved context.
+        let other = sans_context();
+        let out = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 2, 5, &colors, &other);
+        assert_eq!(out, DocPanelOutput::default());
+        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 2, 5, &colors, &other);
+        assert_eq!(store.bookmark_context(key, 2), Some(&current));
+
+        // Toggling off removes the bookmark together with its context.
+        assert!(!panel.toggle_current_bookmark(&mut store, key, 2));
+        assert!(!store.is_bookmarked(key, 2));
+        assert!(store.bookmark_context(key, 2).is_none());
+        assert!(store.doc(key).is_none());
+        let on_disk = AnnotationStore::load_from(&path);
+        assert!(on_disk.bookmarks(key).is_empty());
+        assert!(on_disk.bookmark_context(key, 2).is_none());
+        assert!(on_disk.doc(key).is_none());
+
+        // Bookmark 0 with a context and bookmark 4 without one; removing page
+        // 0 through the list action clears only that bookmark's context.
+        assert!(store.toggle_bookmark_with_context(key, 0, &current));
+        store.set_bookmark(key, 4, true);
+        store.save().expect("seed bookmarks");
+        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 2, 5, &colors, &other);
+        panel.remove_bookmark_on_page(&mut store, key, 0);
+        assert_eq!(store.bookmarks(key), vec![4]);
+        assert!(store.bookmark_context(key, 0).is_none());
+        let on_disk = AnnotationStore::load_from(&path);
+        assert_eq!(on_disk.bookmarks(key), vec![4]);
+        assert!(on_disk.bookmark_context(key, 0).is_none());
+        assert!(!panel.dirty);
+
+        // With an empty (default) context the panel still adds a plain
+        // bookmark and never invents a context for it.
+        let mut plain_panel = DocPanelUi::new();
+        plain_panel.toggle_tab(PanelTab::Bookmarks);
+        let _ = frame_with_context(&ctx, &mut plain_panel, &mut store, key, &toc, 3, 5, &colors, &MarkContext::default());
+        assert!(plain_panel.toggle_current_bookmark(&mut store, key, 3));
+        assert!(store.is_bookmarked(key, 3));
+        assert!(store.bookmark_context(key, 3).is_none());
+        assert_eq!(store.bookmarks(key), vec![3, 4]);
+        let on_disk = AnnotationStore::load_from(&path);
+        assert_eq!(on_disk.bookmarks(key), vec![3, 4]);
+        assert!(on_disk.bookmark_context(key, 3).is_none());
+        assert!(on_disk.bookmark_context(key, 4).is_none());
+    }
+
+    #[test]
+    fn panel_delete_note_clears_its_context_and_keeps_other_marks_contexts() {
+        let dir = TempDir::new("delete-context");
+        let path = dir.file("annotations.json");
+        let mut store = store_in(&dir);
+        let key = "deleted-context-book";
+        let ctx = egui::Context::default();
+        let colors = ThemeColors::preset(ThemePreset::Night);
+        let toc = sample_toc();
+        let note_one = sans_context();
+        let note_three = other_context();
+        let bookmark_one = bookmark_context();
+        assert!(store.set_note_with_context(key, 1, "Page two note", &note_one));
+        assert!(store.set_note_with_context(key, 3, "Page four note", &note_three));
+        assert!(store.add_bookmark_with_context(key, 1, &bookmark_one));
+        store.save().expect("seed annotations");
+
+        let mut panel = DocPanelUi::new();
+        panel.toggle_tab(PanelTab::Notes);
+        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 5, &colors, &note_three);
+        assert_eq!(panel.draft, "Page two note");
+
+        // Deleting the note on the page being edited clears the editor draft,
+        // the note and its context; the bookmark on the same page keeps its
+        // own context and the note on page 3 keeps its context too.
+        panel.remove_note(&mut store, key, 1, 1);
+        assert_eq!(store.note(key, 1), "");
+        assert!(store.note_context(key, 1).is_none());
+        assert!(panel.draft.is_empty());
+        assert!(!panel.dirty);
+        assert_eq!(store.note(key, 3), "Page four note");
+        assert_eq!(store.note_context(key, 3), Some(&note_three));
+        assert_eq!(store.bookmark_context(key, 1), Some(&bookmark_one));
+        let mut on_disk = AnnotationStore::load_from(&path);
+        assert_eq!(on_disk.note(key, 1), "");
+        assert!(on_disk.note_context(key, 1).is_none());
+        assert_eq!(on_disk.note_context(key, 3), Some(&note_three));
+        assert_eq!(on_disk.bookmark_context(key, 1), Some(&bookmark_one));
+
+        // Deleting another page's note clears that note's context as well.
+        panel.remove_note(&mut store, key, 1, 3);
+        assert_eq!(store.note(key, 3), "");
+        assert!(store.note_context(key, 3).is_none());
+        assert_eq!(store.bookmark_context(key, 1), Some(&bookmark_one));
+        on_disk = AnnotationStore::load_from(&path);
+        assert_eq!(on_disk.notes(key), Vec::<(usize, String)>::new());
+        assert!(on_disk.doc(key).expect("bookmark keeps document alive").note_contexts.is_empty());
+        assert_eq!(on_disk.bookmark_context(key, 1), Some(&bookmark_one));
+
+        // Deleting a page with no note is a no-op and leaves everything intact.
+        panel.remove_note(&mut store, key, 1, 2);
+        assert_eq!(store.bookmark_context(key, 1), Some(&bookmark_one));
+        assert!(!panel.dirty);
+    }
+
+    #[test]
+    fn jump_payloads_carry_each_marks_own_saved_context_and_keep_jump_to() {
+        let mut store = AnnotationStore::default();
+        let key = "jumpy";
+        let note_full = sans_context();
+        let note_anchor_only = MarkContext::new(None, Some("anchor-only:note".into()));
+        let bookmark_full = bookmark_context();
+        let bookmark_typography_only = MarkContext::new(Some(SavedTypography::default()), None);
+
+        // Page 0: styled note + legacy bookmark. Page 2: legacy note + styled
+        // bookmark. Page 4: anchor-only note + typography-only bookmark.
+        assert!(store.set_note_with_context(key, 0, "Styled note", &note_full));
+        store.set_bookmark(key, 0, true);
+        assert!(store.set_note(key, 2, "Legacy note"));
+        assert!(store.add_bookmark_with_context(key, 2, &bookmark_full));
+        assert!(store.set_note_with_context(key, 4, "Anchor-only note", &note_anchor_only));
+        assert!(store.add_bookmark_with_context(key, 4, &bookmark_typography_only));
+        let before = store.clone();
+
+        // A click on the styled note carries its typography and anchor.
+        let mut styled_note = DocPanelOutput::default();
+        styled_note.jump_to_mark(&store, key, JumpKind::Note, 0);
+        assert_eq!(styled_note.jump_to, Some(0));
+        assert_eq!(
+            styled_note.jump,
+            Some(DocJump { page: 0, kind: JumpKind::Note, typography: note_full.typography.clone(), anchor: note_full.anchor.clone() })
+        );
+
+        // Legacy note and legacy bookmark still jump by page, without context.
+        let mut legacy_note = DocPanelOutput::default();
+        legacy_note.jump_to_mark(&store, key, JumpKind::Note, 2);
+        assert_eq!(legacy_note.jump_to, Some(2));
+        assert_eq!(legacy_note.jump, Some(DocJump { page: 2, kind: JumpKind::Note, typography: None, anchor: None }));
+        let mut legacy_bookmark = DocPanelOutput::default();
+        legacy_bookmark.jump_to_mark(&store, key, JumpKind::Bookmark, 0);
+        assert_eq!(legacy_bookmark.jump_to, Some(0));
+        assert_eq!(legacy_bookmark.jump, Some(DocJump { page: 0, kind: JumpKind::Bookmark, typography: None, anchor: None }));
+
+        // A bookmark carries the bookmark's own context even when the same
+        // page also has a note with a different context.
+        let mut styled_bookmark = DocPanelOutput::default();
+        styled_bookmark.jump_to_mark(&store, key, JumpKind::Bookmark, 2);
+        assert_eq!(styled_bookmark.jump_to, Some(2));
+        assert_eq!(
+            styled_bookmark.jump,
+            Some(DocJump { page: 2, kind: JumpKind::Bookmark, typography: bookmark_full.typography.clone(), anchor: bookmark_full.anchor.clone() })
+        );
+        let mut note_on_same_page = DocPanelOutput::default();
+        note_on_same_page.jump_to_mark(&store, key, JumpKind::Note, 2);
+        assert_eq!(note_on_same_page.jump_to, Some(2));
+        assert_eq!(note_on_same_page.jump, Some(DocJump { page: 2, kind: JumpKind::Note, typography: None, anchor: None }));
+
+        // Contexts that carry only one part come back with only that part.
+        let mut anchor_only = DocPanelOutput::default();
+        anchor_only.jump_to_mark(&store, key, JumpKind::Note, 4);
+        assert_eq!(anchor_only.jump_to, Some(4));
+        assert_eq!(
+            anchor_only.jump,
+            Some(DocJump { page: 4, kind: JumpKind::Note, typography: None, anchor: Some("anchor-only:note".into()) })
+        );
+        let mut typography_only = DocPanelOutput::default();
+        typography_only.jump_to_mark(&store, key, JumpKind::Bookmark, 4);
+        assert_eq!(typography_only.jump_to, Some(4));
+        assert_eq!(
+            typography_only.jump,
+            Some(DocJump { page: 4, kind: JumpKind::Bookmark, typography: Some(SavedTypography::default()), anchor: None })
+        );
+
+        // Pages without the requested mark fall back to a plain page jump.
+        let mut missing_note = DocPanelOutput::default();
+        missing_note.jump_to_mark(&store, key, JumpKind::Note, 9);
+        assert_eq!(missing_note.jump_to, Some(9));
+        assert_eq!(missing_note.jump, Some(DocJump { page: 9, kind: JumpKind::Note, typography: None, anchor: None }));
+        let mut missing_bookmark = DocPanelOutput::default();
+        missing_bookmark.jump_to_mark(&store, key, JumpKind::Bookmark, 9);
+        assert_eq!(missing_bookmark.jump_to, Some(9));
+        assert_eq!(missing_bookmark.jump, Some(DocJump { page: 9, kind: JumpKind::Bookmark, typography: None, anchor: None }));
+
+        // Contents jumps carry no context but populate both fields consistently.
+        let mut contents = DocPanelOutput::default();
+        contents.jump_to_contents(3);
+        assert_eq!(contents.jump_to, Some(3));
+        assert_eq!(contents.jump, Some(DocJump { page: 3, kind: JumpKind::Contents, typography: None, anchor: None }));
+
+        // Building outputs never mutates the store.
+        assert_eq!(store, before);
+        assert_eq!(store.note_context(key, 2), None);
+        assert_eq!(store.bookmark_context(key, 2), Some(&bookmark_full));
+        assert_eq!(store.note_context(key, 4), Some(&note_anchor_only));
+    }
+
+    #[test]
+    fn clicking_rows_in_the_rendered_panel_returns_note_and_bookmark_contexts() {
+        let dir = TempDir::new("click-context");
+        let path = dir.file("annotations.json");
+        let mut store = store_in(&dir);
+        let key = "clickable-context-book";
+        let ctx = egui::Context::default();
+        let colors = ThemeColors::preset(ThemePreset::Night);
+        let toc = sample_toc();
+        let note_ctx = sans_context();
+        let bookmark_ctx = bookmark_context();
+        let current = other_context();
+        // Page 0: styled note + legacy bookmark. Page 2: legacy note + styled bookmark.
+        assert!(store.set_note_with_context(key, 0, "Styled note on the first page", &note_ctx));
+        store.set_bookmark(key, 0, true);
+        assert!(store.set_note(key, 2, "Legacy note on the third page"));
+        assert!(store.add_bookmark_with_context(key, 2, &bookmark_ctx));
+        store.save().expect("seed annotations");
+        let before = store.clone();
+
+        // Notes tab, viewed on page 2 under an unrelated current context.
+        // Clicking the "Page 1" link of the styled note returns its saved context.
+        let mut panel = DocPanelUi::new();
+        panel.toggle_tab(PanelTab::Notes);
+        let out = click_visible_text(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Page 1");
+        assert_eq!(out.jump_to, Some(0));
+        assert_eq!(
+            out.jump,
+            Some(DocJump { page: 0, kind: JumpKind::Note, typography: note_ctx.typography.clone(), anchor: note_ctx.anchor.clone() })
+        );
+
+        // Clicking the legacy note's "Page 3" link still jumps by page, with no context.
+        let out = click_visible_text(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Page 3");
+        assert_eq!(out.jump_to, Some(2));
+        assert_eq!(out.jump, Some(DocJump { page: 2, kind: JumpKind::Note, typography: None, anchor: None }));
+
+        // Clicking a note's preview text (not just its page link) returns the note context.
+        let out = click_visible_text(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Styled note on the first page");
+        assert_eq!(out.jump_to, Some(0));
+        assert_eq!(
+            out.jump,
+            Some(DocJump { page: 0, kind: JumpKind::Note, typography: note_ctx.typography.clone(), anchor: note_ctx.anchor.clone() })
+        );
+
+        // Bookmarks tab on page 2: the styled bookmark row ("Page 3" is the
+        // lowest such label; the header "Page 3" sits above it) returns the
+        // bookmark's own saved context.
+        panel.toggle_tab(PanelTab::Bookmarks);
+        let out = click_visible_text(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Page 3");
+        assert_eq!(out.jump_to, Some(2));
+        assert_eq!(
+            out.jump,
+            Some(DocJump { page: 2, kind: JumpKind::Bookmark, typography: bookmark_ctx.typography.clone(), anchor: bookmark_ctx.anchor.clone() })
+        );
+
+        // The legacy bookmark for page 0 jumps by page with no context.
+        let out = click_visible_text(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Page 1");
+        assert_eq!(out.jump_to, Some(0));
+        assert_eq!(out.jump, Some(DocJump { page: 0, kind: JumpKind::Bookmark, typography: None, anchor: None }));
+
+        // Contents rows keep working: jump_to is populated and jump says Contents.
+        panel.toggle_tab(PanelTab::Contents);
+        let out = click_visible_text(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Subsection 1.1");
+        // (`sample_toc` gives "Subsection 1.1" page 1, depth 2.)
+        assert_eq!(out.jump_to, Some(1));
+        assert_eq!(out.jump, Some(DocJump { page: 1, kind: JumpKind::Contents, typography: None, anchor: None }));
+
+        // None of this clicking edited or persisted anything.
+        assert_eq!(store, before);
+        assert_eq!(AnnotationStore::load_from(&path), before);
+        assert!(!panel.dirty);
     }
 }

@@ -10,6 +10,14 @@
 //! missing, corrupt or oversized file simply loads as empty. Writes go
 //! through [`crate::settings::atomic_write`] so a crash cannot leave a
 //! half-written annotations file behind.
+//!
+//! Besides the user's note text and bookmarked page indices, every note and
+//! bookmark can carry a [`MarkContext`]: a snapshot of the typography in
+//! effect when it was written plus an optional, opaque semantic text anchor
+//! supplied by the document engine. The anchor is stored generically (it is
+//! never interpreted here) so it stays independent of any particular layout.
+//! Both parts are optional, which keeps annotation files written by older
+//! versions loading exactly as before.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,16 +36,133 @@ const MAX_STORE_BYTES: u64 = 16 * 1024 * 1024;
 /// Pages are zero-based indices into the document's page list. Notes are kept
 /// sorted by page through the `BTreeMap`; bookmarks are unique and sorted
 /// through the `BTreeSet`.
+///
+/// `note_contexts` and `bookmark_contexts` hold the optional saved context
+/// (typography snapshot + semantic anchor) of the note/bookmark on that page.
+/// They are kept in lock-step with the marks: a context only exists for a
+/// page that is actually annotated, removing a mark removes its context, and
+/// a context with neither part is never stored. Both maps are omitted from
+/// the JSON when empty, so annotations without context serialize exactly like
+/// the original format.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct DocAnnotations {
     pub notes: BTreeMap<usize, String>,
     pub bookmarks: BTreeSet<usize>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub note_contexts: BTreeMap<usize, MarkContext>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub bookmark_contexts: BTreeMap<usize, MarkContext>,
 }
 
 impl DocAnnotations {
     fn is_empty(&self) -> bool {
-        self.notes.is_empty() && self.bookmarks.is_empty()
+        self.notes.is_empty() && self.bookmarks.is_empty() && self.note_contexts.is_empty() && self.bookmark_contexts.is_empty()
+    }
+}
+
+/// Snapshot of the appearance-affecting typography settings.
+///
+/// The fields mirror [`crate::settings::FontSettings`] (`family` is the same
+/// key, e.g. `"serif"`, `"sans"`, `"mono"` or `"custom:<id>"`); the custom
+/// font definitions themselves stay in the application settings. Stored with
+/// every note and bookmark so returning to it can restore the text settings
+/// it was written under. Missing fields in hand-edited JSON fall back to the
+/// application defaults.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedTypography {
+    pub family: String,
+    pub size: f32,
+    pub line_spacing: f32,
+    pub letter_spacing: f32,
+    pub paragraph_spacing: f32,
+}
+
+impl Default for SavedTypography {
+    fn default() -> Self {
+        // Keep these in step with `FontSettings::default()` in settings.rs.
+        Self { family: "serif".into(), size: 30.0, line_spacing: 1.42, letter_spacing: 0.0, paragraph_spacing: 4.0 }
+    }
+}
+
+impl SavedTypography {
+    /// Capture the typography currently selected in `font`.
+    pub fn from_font_settings(font: &crate::settings::FontSettings) -> Self {
+        Self {
+            family: font.family.clone(),
+            size: font.size,
+            line_spacing: font.line_spacing,
+            letter_spacing: font.letter_spacing,
+            paragraph_spacing: font.paragraph_spacing,
+        }
+    }
+
+    /// Write this snapshot back into `font` and clamp it to the supported
+    /// ranges through [`crate::settings::FontSettings::clamp`]. The custom
+    /// font list on `font` is left untouched, so a `custom:<id>` family is
+    /// kept when that font is still installed and falls back to `"serif"`
+    /// when it is not. The caller is responsible for applying/reflowing the
+    /// updated settings.
+    pub fn apply_to(&self, font: &mut crate::settings::FontSettings) {
+        font.family = self.family.clone();
+        font.size = self.size;
+        font.line_spacing = self.line_spacing;
+        font.letter_spacing = self.letter_spacing;
+        font.paragraph_spacing = self.paragraph_spacing;
+        font.clamp();
+    }
+
+    /// Whether this snapshot is safe to persist and restore: a non-blank
+    /// family key and finite numbers. Out-of-range finite values are allowed
+    /// here and clamped by [`Self::apply_to`] when restored.
+    fn is_valid(&self) -> bool {
+        !self.family.trim().is_empty()
+            && self.size.is_finite()
+            && self.line_spacing.is_finite()
+            && self.letter_spacing.is_finite()
+            && self.paragraph_spacing.is_finite()
+    }
+}
+
+/// Saved reading context of one note or bookmark.
+///
+/// * `typography` — the text settings in effect when the mark was written.
+/// * `anchor` — an optional semantic text-anchor token produced by the
+///   document engine. It is an opaque string for this module: stored,
+///   round-tripped and handed back on jumps verbatim, never parsed.
+///
+/// A default (empty) context has neither part; such contexts are not stored.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MarkContext {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typography: Option<SavedTypography>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<String>,
+}
+
+impl MarkContext {
+    /// Build a context from an optional typography snapshot and anchor token.
+    pub fn new(typography: Option<SavedTypography>, anchor: Option<String>) -> Self {
+        Self { typography, anchor }
+    }
+
+    /// True when there is nothing to save (neither typography nor anchor).
+    pub fn is_empty(&self) -> bool {
+        self.typography.is_none() && self.anchor.is_none()
+    }
+
+    /// Normalize loaded/untrusted data: blank anchors count as absent and a
+    /// typography snapshot that could not be restored (blank family or
+    /// non-finite numbers) is dropped instead of poisoning the JSON file.
+    fn sanitize(&mut self) {
+        if self.anchor.as_deref().is_some_and(|anchor| anchor.trim().is_empty()) {
+            self.anchor = None;
+        }
+        if self.typography.as_ref().is_some_and(|typography| !typography.is_valid()) {
+            self.typography = None;
+        }
     }
 }
 
@@ -168,24 +293,29 @@ impl AnnotationStore {
         self.documents.get(key).and_then(|doc| doc.notes.get(&page)).cloned().unwrap_or_default()
     }
 
+    /// Saved context (typography + semantic anchor) of the note on `page`, if
+    /// that note has one. Notes created without context return `None`.
+    pub fn note_context(&self, key: &str, page: usize) -> Option<&MarkContext> {
+        self.documents.get(key).and_then(|doc| doc.note_contexts.get(&page))
+    }
+
+    /// Saved context of the bookmark on `page`, if that bookmark has one.
+    pub fn bookmark_context(&self, key: &str, page: usize) -> Option<&MarkContext> {
+        self.documents.get(key).and_then(|doc| doc.bookmark_contexts.get(&page))
+    }
+
     /// Store `text` as the note for `page`.
     ///
-    /// Whitespace-only text removes the note. Any other text is stored
-    /// verbatim (leading/trailing whitespace and line breaks are the user's).
-    /// Returns `true` only when the stored value actually changed.
+    /// Whitespace-only text removes the note and its saved context. Any other
+    /// text is stored verbatim (leading/trailing whitespace and line breaks
+    /// are the user's). Editing an existing note through this context-less
+    /// API keeps its saved context; a brand-new note has none. Use
+    /// [`Self::set_note_with_context`] to attach or refresh a context in the
+    /// same step. Returns `true` only when the stored value actually changed.
     pub fn set_note(&mut self, key: &str, page: usize, text: &str) -> bool {
         let existing = self.documents.get(key).and_then(|doc| doc.notes.get(&page)).map(String::as_str);
         if text.trim().is_empty() {
-            if existing.is_none() {
-                return false;
-            }
-            if let Some(doc) = self.documents.get_mut(key) {
-                doc.notes.remove(&page);
-                if doc.is_empty() {
-                    self.documents.remove(key);
-                }
-            }
-            true
+            self.remove_note_entry(key, page)
         } else {
             if existing == Some(text) {
                 return false;
@@ -193,6 +323,46 @@ impl AnnotationStore {
             self.documents.entry(key.to_owned()).or_default().notes.insert(page, text.to_owned());
             true
         }
+    }
+
+    /// Store `text` as the note for `page` together with `context` (a
+    /// typography snapshot and/or semantic anchor).
+    ///
+    /// * Non-blank text is stored verbatim. The context replaces any previous
+    ///   context of that note; an empty context simply clears it.
+    /// * Whitespace-only text removes the note **and** its context.
+    ///
+    /// Returns `true` when either the note text or the saved context changed
+    /// (so callers know the store is dirty). A non-blank note is never left
+    /// without its text, and a context is never stored without a note.
+    pub fn set_note_with_context(&mut self, key: &str, page: usize, text: &str, context: &MarkContext) -> bool {
+        if text.trim().is_empty() {
+            return self.remove_note_entry(key, page);
+        }
+        let doc = self.documents.entry(key.to_owned()).or_default();
+        let mut changed = false;
+        if doc.notes.get(&page).map(String::as_str) != Some(text) {
+            doc.notes.insert(page, text.to_owned());
+            changed = true;
+        }
+        changed |= store_context(&mut doc.note_contexts, page, context);
+        changed
+    }
+
+    /// Replace the saved context of the existing note on `page`.
+    ///
+    /// Does nothing and returns `false` when that page has no note (a context
+    /// is never kept for a missing note). Passing an empty [`MarkContext`]
+    /// clears the saved context. Returns `true` only when the context changed.
+    #[allow(dead_code)]
+    pub fn set_note_context(&mut self, key: &str, page: usize, context: &MarkContext) -> bool {
+        let has_note =
+            self.documents.get(key).is_some_and(|doc| doc.notes.get(&page).is_some_and(|text| !text.trim().is_empty()));
+        if !has_note {
+            return false;
+        }
+        let Some(doc) = self.documents.get_mut(key) else { return false };
+        store_context(&mut doc.note_contexts, page, context)
     }
 
     /// All non-empty notes for `key`, sorted by page.
@@ -223,27 +393,66 @@ impl AnnotationStore {
     }
 
     /// Toggle the bookmark on `page` and return its new state (`true` =
-    /// bookmarked).
+    /// bookmarked). Adding this way stores the bookmark without context;
+    /// removing clears its saved context. See
+    /// [`Self::toggle_bookmark_with_context`] for the context-aware variant.
+    #[allow(dead_code)]
     pub fn toggle_bookmark(&mut self, key: &str, page: usize) -> bool {
+        self.toggle_bookmark_with_context(key, page, &MarkContext::default())
+    }
+
+    /// Toggle the bookmark on `page` and return its new state (`true` =
+    /// bookmarked). When the bookmark is added it is stored together with
+    /// `context`; when it is removed its saved context is removed too.
+    pub fn toggle_bookmark_with_context(&mut self, key: &str, page: usize, context: &MarkContext) -> bool {
         if self.is_bookmarked(key, page) {
             self.set_bookmark(key, page, false);
             false
         } else {
-            self.set_bookmark(key, page, true);
+            self.add_bookmark_with_context(key, page, context);
             true
         }
     }
 
     /// Explicitly add or remove the bookmark on `page`.
+    ///
+    /// Adding a bookmark that already exists leaves its saved context alone;
+    /// a new bookmark has no context until one is attached with
+    /// [`Self::add_bookmark_with_context`] or [`Self::set_bookmark_context`].
+    /// Removing a bookmark also removes its saved context.
     pub fn set_bookmark(&mut self, key: &str, page: usize, on: bool) {
         if on {
             self.documents.entry(key.to_owned()).or_default().bookmarks.insert(page);
-        } else if let Some(doc) = self.documents.get_mut(key) {
-            doc.bookmarks.remove(&page);
-            if doc.is_empty() {
-                self.documents.remove(key);
-            }
+        } else {
+            self.remove_bookmark_entry(key, page);
         }
+    }
+
+    /// Bookmark `page` and store `context` with it.
+    ///
+    /// If the page is already bookmarked only its context is refreshed (an
+    /// empty context clears it). Returns `true` when the bookmark was newly
+    /// added or the saved context changed.
+    pub fn add_bookmark_with_context(&mut self, key: &str, page: usize, context: &MarkContext) -> bool {
+        let doc = self.documents.entry(key.to_owned()).or_default();
+        let added = doc.bookmarks.insert(page);
+        let context_changed = store_context(&mut doc.bookmark_contexts, page, context);
+        added || context_changed
+    }
+
+    /// Replace the saved context of the existing bookmark on `page`.
+    ///
+    /// Does nothing and returns `false` when that page is not bookmarked (a
+    /// context is never kept for a missing bookmark). Passing an empty
+    /// [`MarkContext`] clears the saved context. Returns `true` only when the
+    /// context changed.
+    #[allow(dead_code)]
+    pub fn set_bookmark_context(&mut self, key: &str, page: usize, context: &MarkContext) -> bool {
+        if !self.is_bookmarked(key, page) {
+            return false;
+        }
+        let Some(doc) = self.documents.get_mut(key) else { return false };
+        store_context(&mut doc.bookmark_contexts, page, context)
     }
 
     /// All bookmarked pages for `key`, sorted ascending.
@@ -251,23 +460,81 @@ impl AnnotationStore {
         self.documents.get(key).map(|doc| doc.bookmarks.iter().copied().collect()).unwrap_or_default()
     }
 
-    /// Repair loaded data: drop whitespace-only notes and documents that have
-    /// neither notes nor bookmarks, and give a zero/missing version its
-    /// current value. Non-empty note text is preserved exactly.
+    /// Remove the note on `page` and its saved context. Returns `true` when
+    /// anything was removed; drops the document entry once nothing is left.
+    fn remove_note_entry(&mut self, key: &str, page: usize) -> bool {
+        let Some(doc) = self.documents.get_mut(key) else { return false };
+        let removed_note = doc.notes.remove(&page).is_some();
+        let removed_context = doc.note_contexts.remove(&page).is_some();
+        if !removed_note && !removed_context {
+            return false;
+        }
+        if doc.is_empty() {
+            self.documents.remove(key);
+        }
+        true
+    }
+
+    /// Remove the bookmark on `page` and its saved context. Returns `true`
+    /// when anything was removed; drops the document entry once nothing is
+    /// left.
+    fn remove_bookmark_entry(&mut self, key: &str, page: usize) -> bool {
+        let Some(doc) = self.documents.get_mut(key) else { return false };
+        let removed_bookmark = doc.bookmarks.remove(&page);
+        let removed_context = doc.bookmark_contexts.remove(&page).is_some();
+        if !removed_bookmark && !removed_context {
+            return false;
+        }
+        if doc.is_empty() {
+            self.documents.remove(key);
+        }
+        true
+    }
+
+    /// Repair loaded data: drop whitespace-only notes, their contexts and the
+    /// contexts of any bookmark that no longer exists; drop documents that
+    /// have neither notes nor bookmarks; normalize empty contexts; and give a
+    /// zero/missing version its current value. Non-empty note text is
+    /// preserved exactly, and valid contexts are preserved verbatim.
     fn sanitize(&mut self) {
         if self.version == 0 {
             self.version = STORE_VERSION;
         }
         for doc in self.documents.values_mut() {
-            doc.notes.retain(|_, text| !text.trim().is_empty());
+            let DocAnnotations { notes, bookmarks, note_contexts, bookmark_contexts } = doc;
+            notes.retain(|_, text| !text.trim().is_empty());
+            for context in note_contexts.values_mut().chain(bookmark_contexts.values_mut()) {
+                context.sanitize();
+            }
+            note_contexts.retain(|page, context| notes.contains_key(page) && !context.is_empty());
+            bookmark_contexts.retain(|page, context| bookmarks.contains(page) && !context.is_empty());
         }
         self.documents.retain(|_, doc| !doc.is_empty());
+    }
+}
+
+/// Insert, replace or clear the context stored for `page` in `map`.
+///
+/// An empty context is represented by the absence of an entry, and incoming
+/// data is normalized exactly like loaded data. Returns `true` when the
+/// stored context changed.
+fn store_context(map: &mut BTreeMap<usize, MarkContext>, page: usize, context: &MarkContext) -> bool {
+    let mut clean = context.clone();
+    clean.sanitize();
+    if clean.is_empty() {
+        map.remove(&page).is_some()
+    } else if map.get(&page) == Some(&clean) {
+        false
+    } else {
+        map.insert(page, clean);
+        true
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{CustomFont, FontSettings};
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -546,7 +813,11 @@ mod tests {
         dirty.version = 0;
         dirty.documents.insert(
             "raw".into(),
-            DocAnnotations { notes: BTreeMap::from([(0, "   ".into()), (1, " real ".into())]), bookmarks: BTreeSet::new() },
+            DocAnnotations {
+                notes: BTreeMap::from([(0, "   ".into()), (1, " real ".into())]),
+                bookmarks: BTreeSet::new(),
+                ..DocAnnotations::default()
+            },
         );
         dirty.documents.insert("blank".into(), DocAnnotations::default());
         dirty.save().expect("save");
@@ -599,5 +870,531 @@ mod tests {
         // Best-effort cleanup of the empty parents we created.
         let _ = fs::remove_dir(abs_dir.parent().map(|p| p.to_path_buf()).unwrap_or_default());
         let _ = fs::remove_dir(cwd.join("target").join("annotation-test-tmp"));
+    }
+
+    fn sans_typography() -> SavedTypography {
+        SavedTypography { family: "sans".into(), size: 38.0, line_spacing: 1.8, letter_spacing: 0.6, paragraph_spacing: 10.0 }
+    }
+
+    fn full_context() -> MarkContext {
+        MarkContext::new(Some(sans_typography()), Some("epub:flow:v1:para=12:word=345:y=0.250".into()))
+    }
+
+    #[test]
+    fn saved_typography_defaults_and_font_settings_conversion() {
+        let defaults = SavedTypography::default();
+        assert_eq!(
+            defaults,
+            SavedTypography { family: "serif".into(), size: 30.0, line_spacing: 1.42, letter_spacing: 0.0, paragraph_spacing: 4.0 }
+        );
+        // The snapshot defaults must match the application's typography defaults.
+        let app_defaults = FontSettings::default();
+        assert_eq!(SavedTypography::from_font_settings(&app_defaults), defaults);
+        assert_eq!(
+            SavedTypography::from_font_settings(&FontSettings::default()),
+            SavedTypography { family: "serif".into(), size: 30.0, line_spacing: 1.42, letter_spacing: 0.0, paragraph_spacing: 4.0 }
+        );
+
+        // Missing typography fields in JSON fall back to those defaults; unknown
+        // fields are ignored.
+        let partial: SavedTypography =
+            serde_json::from_str(r#"{"family":"mono","size":22.0,"future_setting":{"ignored":true}}"#).expect("partial typography");
+        assert_eq!(partial, SavedTypography { family: "mono".into(), size: 22.0, ..SavedTypography::default() });
+        assert_eq!(serde_json::from_str::<SavedTypography>("{}").unwrap(), defaults);
+        assert_eq!(serde_json::from_str::<SavedTypography>(r#"{"size":42}"#).unwrap(), SavedTypography { size: 42.0, ..defaults.clone() });
+
+        // Snapshot -> JSON -> snapshot is lossless.
+        let saved = SavedTypography::from_font_settings(&FontSettings {
+            family: "custom:vazir".into(),
+            size: 42.5,
+            line_spacing: 1.9,
+            letter_spacing: 0.8,
+            paragraph_spacing: 12.0,
+            custom: Vec::new(),
+        });
+        assert_eq!(saved.family, "custom:vazir");
+        let json = serde_json::to_string(&saved).unwrap();
+        assert_eq!(serde_json::from_str::<SavedTypography>(&json).unwrap(), saved);
+    }
+
+    #[test]
+    fn saved_typography_apply_to_restores_clamps_and_keeps_custom_fonts() {
+        let custom = vec![CustomFont { id: "vazir".into(), name: "Vazirmatn".into(), file: "vazir.ttf".into() }];
+        let original = FontSettings {
+            family: "custom:vazir".into(),
+            size: 42.0,
+            line_spacing: 1.9,
+            letter_spacing: 0.8,
+            paragraph_spacing: 12.0,
+            custom: custom.clone(),
+        };
+        let saved = SavedTypography::from_font_settings(&original);
+        assert_eq!(
+            saved,
+            SavedTypography { family: "custom:vazir".into(), size: 42.0, line_spacing: 1.9, letter_spacing: 0.8, paragraph_spacing: 12.0 }
+        );
+
+        // Restoring into different settings reproduces the saved appearance and
+        // never touches the installed custom-font definitions.
+        let mut target = FontSettings { family: "sans".into(), size: 18.0, line_spacing: 1.0, letter_spacing: -1.0, paragraph_spacing: 0.0, custom: custom.clone() };
+        saved.apply_to(&mut target);
+        assert_eq!(SavedTypography::from_font_settings(&target), saved);
+        assert_eq!(target.custom, custom);
+
+        // A custom family that is no longer installed falls back to the default
+        // family while every numeric setting is still restored.
+        let mut missing = FontSettings::default();
+        saved.apply_to(&mut missing);
+        assert_eq!(missing.family, "serif");
+        assert_eq!((missing.size, missing.line_spacing, missing.letter_spacing, missing.paragraph_spacing), (42.0, 1.9, 0.8, 12.0));
+
+        // Out-of-range and non-finite values are clamped like the settings UI does.
+        let wild = SavedTypography { family: "sans".into(), size: 999.0, line_spacing: 9.0, letter_spacing: -5.0, paragraph_spacing: 99.0 };
+        let mut target = FontSettings::default();
+        wild.apply_to(&mut target);
+        assert_eq!(target.family, "sans");
+        assert_eq!((target.size, target.line_spacing, target.letter_spacing, target.paragraph_spacing), (64.0, 2.6, -1.0, 32.0));
+
+        let broken = SavedTypography { family: "mono".into(), size: f32::NAN, line_spacing: f32::INFINITY, letter_spacing: 1.0, paragraph_spacing: 8.0 };
+        let mut target = FontSettings::default();
+        broken.apply_to(&mut target);
+        assert_eq!(target.family, "mono");
+        assert_eq!((target.size, target.line_spacing, target.letter_spacing, target.paragraph_spacing), (30.0, 1.42, 1.0, 8.0));
+
+        // A blank saved family restores as the default family.
+        let mut target = FontSettings { family: "mono".into(), ..FontSettings::default() };
+        SavedTypography { family: "  ".into(), ..SavedTypography::default() }.apply_to(&mut target);
+        assert_eq!(target.family, "serif");
+    }
+
+    #[test]
+    fn legacy_annotations_json_without_contexts_loads_and_resaves_without_context_maps() {
+        let dir = TempDir::new("legacy-context");
+        let path = dir.file("annotations.json");
+        let legacy = r#"{
+            "version": 1,
+            "documents": {
+                "old/book.epub": {
+                    "notes": {"2": "Legacy note", "7": "Another legacy note"},
+                    "bookmarks": [0, 2, 7]
+                }
+            }
+        }"#;
+        fs::write(&path, legacy).unwrap();
+        let store = AnnotationStore::load_from(&path);
+        assert_eq!(store.note("old/book.epub", 2), "Legacy note");
+        assert_eq!(
+            store.notes("old/book.epub"),
+            vec![(2, "Legacy note".to_string()), (7, "Another legacy note".to_string())]
+        );
+        assert_eq!(store.bookmarks("old/book.epub"), vec![0, 2, 7]);
+        for page in [2, 7] {
+            assert!(store.note_context("old/book.epub", page).is_none(), "old notes load without context");
+        }
+        for page in [0, 2, 7] {
+            assert!(store.bookmark_context("old/book.epub", page).is_none(), "old bookmarks load without context");
+        }
+        let doc = store.doc("old/book.epub").unwrap();
+        assert!(doc.note_contexts.is_empty());
+        assert!(doc.bookmark_contexts.is_empty());
+
+        // Saving marks that have no context writes exactly the old shape: the
+        // context maps are omitted entirely.
+        store.save_to(&path).expect("save legacy-shaped store");
+        let raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let saved_doc = &raw["documents"]["old/book.epub"];
+        assert!(saved_doc.get("note_contexts").is_none(), "no note_contexts key when empty: {saved_doc}");
+        assert!(saved_doc.get("bookmark_contexts").is_none(), "no bookmark_contexts key when empty: {saved_doc}");
+        assert_eq!(saved_doc["notes"]["2"], "Legacy note");
+        assert_eq!(saved_doc["bookmarks"], serde_json::json!([0, 2, 7]));
+        assert_eq!(AnnotationStore::load_from(&path), store);
+
+        // Contextless mark APIs keep working and never invent a context.
+        let mut fresh = AnnotationStore::default();
+        assert!(fresh.set_note("new", 0, "Plain note"));
+        assert!(fresh.toggle_bookmark("new", 0));
+        assert!(fresh.note_context("new", 0).is_none());
+        assert!(fresh.bookmark_context("new", 0).is_none());
+    }
+
+    #[test]
+    fn note_and_bookmark_contexts_roundtrip_through_json() {
+        let dir = TempDir::new("contexts-roundtrip");
+        let path = dir.file("annotations.json");
+        let mut store = AnnotationStore::load_from(&path);
+        let note_ctx = MarkContext::new(Some(sans_typography()), Some("epub-anchor:note:کتاب 12/345".into()));
+        let typography_only = MarkContext::new(Some(SavedTypography::default()), None);
+        let anchor_only = MarkContext::new(None, Some("epub-anchor:only".into()));
+
+        assert!(store.set_note_with_context("doc/a", 4, "With typography and anchor", &note_ctx));
+        assert!(store.set_note_with_context("doc/a", 9, "Typography only", &typography_only));
+        assert!(store.set_note("doc/a", 2, "Legacy note without context"));
+        assert!(store.add_bookmark_with_context("doc/a", 4, &anchor_only));
+        assert!(store.add_bookmark_with_context("doc/a", 1, &note_ctx));
+        store.set_bookmark("doc/a", 8, true);
+
+        store.save().expect("save contexts");
+        let raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let doc = &raw["documents"]["doc/a"];
+
+        // Exact on-disk field names for a full note context.
+        let note = &doc["note_contexts"]["4"];
+        assert_eq!(note["typography"]["family"], "sans");
+        assert_eq!(note["typography"]["size"].as_f64(), Some(38.0));
+        assert_eq!(note["typography"]["line_spacing"].as_f64(), Some(1.8));
+        assert_eq!(note["typography"]["letter_spacing"].as_f64(), Some(0.6));
+        assert_eq!(note["typography"]["paragraph_spacing"].as_f64(), Some(10.0));
+        assert_eq!(note["anchor"], "epub-anchor:note:کتاب 12/345");
+        // Absent parts are omitted, pages without context have no entry.
+        let typography_only = &doc["note_contexts"]["9"];
+        assert_eq!(typography_only["typography"]["family"], "serif");
+        assert_eq!(typography_only["typography"]["size"].as_f64(), Some(30.0));
+        assert_eq!(typography_only["typography"]["line_spacing"].as_f64(), Some(1.42));
+        assert_eq!(typography_only["typography"]["letter_spacing"].as_f64(), Some(0.0));
+        assert_eq!(typography_only["typography"]["paragraph_spacing"].as_f64(), Some(4.0));
+        assert!(typography_only.get("anchor").is_none());
+        assert!(doc["note_contexts"].get("2").is_none());
+
+        let anchor_only = &doc["bookmark_contexts"]["4"];
+        assert_eq!(anchor_only["anchor"], "epub-anchor:only");
+        assert!(anchor_only.get("typography").is_none());
+        assert_eq!(doc["bookmark_contexts"]["1"]["typography"]["family"], "sans");
+        assert_eq!(doc["bookmark_contexts"]["1"]["anchor"], "epub-anchor:note:کتاب 12/345");
+        assert!(doc["bookmark_contexts"].get("8").is_none());
+        assert_eq!(doc["bookmarks"], serde_json::json!([1, 4, 8]));
+        assert_eq!(doc["notes"]["2"], "Legacy note without context");
+
+        // Loading restores the complete store, including both context maps.
+        let loaded = AnnotationStore::load_from(&path);
+        assert_eq!(loaded, store);
+        assert_eq!(loaded.note_context("doc/a", 4), Some(&note_ctx));
+        assert_eq!(loaded.note_context("doc/a", 9), Some(&MarkContext::new(Some(SavedTypography::default()), None)));
+        assert!(loaded.note_context("doc/a", 2).is_none());
+        assert_eq!(loaded.bookmark_context("doc/a", 4), Some(&MarkContext::new(None, Some("epub-anchor:only".into()))));
+        assert_eq!(loaded.bookmark_context("doc/a", 1), Some(&note_ctx));
+        assert!(loaded.bookmark_context("doc/a", 8).is_none());
+        assert_eq!(loaded.notes("doc/a"), store.notes("doc/a"));
+        assert_eq!(loaded.bookmarks("doc/a"), store.bookmarks("doc/a"));
+
+        // A document with only context-less marks still omits the maps even
+        // when another document in the same file has contexts.
+        assert!(store.set_note("doc/b", 0, "Plain note"));
+        store.set_bookmark("doc/b", 3, true);
+        store.save().expect("save mixed documents");
+        let raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let plain = &raw["documents"]["doc/b"];
+        assert!(plain.get("note_contexts").is_none());
+        assert!(plain.get("bookmark_contexts").is_none());
+        assert!(raw["documents"]["doc/a"].get("note_contexts").is_some());
+        assert_eq!(AnnotationStore::load_from(&path), store);
+    }
+
+    #[test]
+    fn partial_context_objects_in_json_default_their_missing_fields() {
+        let ctx: MarkContext = serde_json::from_str(r#"{"typography":{"family":"mono","size":22.0},"future":true}"#).unwrap();
+        assert_eq!(
+            ctx,
+            MarkContext::new(Some(SavedTypography { family: "mono".into(), size: 22.0, ..SavedTypography::default() }), None)
+        );
+        let anchor_only: MarkContext = serde_json::from_str(r#"{"anchor":"opaque token with spaces and / punctuation"}"#).unwrap();
+        assert_eq!(anchor_only, MarkContext::new(None, Some("opaque token with spaces and / punctuation".into())));
+        let typography_only: MarkContext =
+            serde_json::from_str(r#"{"typography":{"family":"sans","size":40.0,"line_spacing":2.0,"letter_spacing":1.0,"paragraph_spacing":8.0}}"#).unwrap();
+        assert_eq!(
+            typography_only,
+            MarkContext::new(
+                Some(SavedTypography { family: "sans".into(), size: 40.0, line_spacing: 2.0, letter_spacing: 1.0, paragraph_spacing: 8.0 }),
+                None
+            )
+        );
+        assert!(serde_json::from_str::<MarkContext>("{}").unwrap().is_empty());
+        assert_eq!(MarkContext::default(), MarkContext::new(None, None));
+    }
+
+    #[test]
+    fn note_contexts_are_attached_refreshed_preserved_and_cleared() {
+        let mut store = AnnotationStore::default();
+        let ctx_a = full_context();
+        let ctx_b = MarkContext::new(None, Some("anchor-b".into()));
+
+        // A context for a missing note is refused and never creates a document.
+        assert!(!store.set_note_context("book", 0, &ctx_a));
+        assert!(store.doc("book").is_none());
+        assert!(store.note_context("book", 0).is_none());
+
+        // Creating a note with context stores both; repeating is a no-op.
+        assert!(store.set_note_with_context("book", 3, "First draft", &ctx_a));
+        assert_eq!(store.note("book", 3), "First draft");
+        assert_eq!(store.note_context("book", 3), Some(&ctx_a));
+        assert!(!store.set_note_with_context("book", 3, "First draft", &ctx_a));
+
+        // Exact text with edge whitespace and line breaks is kept verbatim
+        // alongside the context.
+        let exact = "  Line one\nLine two  \n";
+        assert!(store.set_note_with_context("book", 4, exact, &ctx_a));
+        assert_eq!(store.note("book", 4), exact);
+        assert_eq!(store.note_context("book", 4), Some(&ctx_a));
+
+        // Editing text through the context-less API keeps the saved context...
+        assert!(store.set_note("book", 3, "First draft, edited"));
+        assert_eq!(store.note_context("book", 3), Some(&ctx_a));
+        assert!(!store.set_note("book", 3, "First draft, edited"));
+        // ...and a brand-new note written that way has no context.
+        assert!(store.set_note("book", 5, "No context here"));
+        assert!(store.note_context("book", 5).is_none());
+
+        // Refreshing the context is a change even when the text is unchanged.
+        assert!(store.set_note_with_context("book", 3, "First draft, edited", &ctx_b));
+        assert_eq!(store.note("book", 3), "First draft, edited");
+        assert_eq!(store.note_context("book", 3), Some(&ctx_b));
+        assert!(!store.set_note_with_context("book", 3, "First draft, edited", &ctx_b));
+        // Changing text and context together is one reported change.
+        assert!(store.set_note_with_context("book", 3, "Second draft", &ctx_a));
+        assert_eq!(store.note("book", 3), "Second draft");
+        assert_eq!(store.note_context("book", 3), Some(&ctx_a));
+
+        // set_note_context updates only an existing note.
+        let ctx_c = MarkContext::new(Some(SavedTypography::default()), None);
+        assert!(store.set_note_context("book", 3, &ctx_c));
+        assert_eq!(store.note_context("book", 3), Some(&ctx_c));
+        assert!(!store.set_note_context("book", 3, &ctx_c));
+        assert!(!store.set_note_context("book", 99, &ctx_a));
+        assert!(!store.set_note_context("missing", 3, &ctx_a));
+        assert!(store.doc("missing").is_none());
+
+        // An empty context clears the saved context but keeps the note.
+        assert!(store.set_note_context("book", 3, &MarkContext::default()));
+        assert!(store.note_context("book", 3).is_none());
+        assert_eq!(store.note("book", 3), "Second draft");
+        assert!(!store.set_note_context("book", 3, &MarkContext::default()));
+        // Passing an empty context to set_note_with_context clears it as well.
+        assert!(store.set_note_with_context("book", 4, exact, &MarkContext::default()));
+        assert!(store.note_context("book", 4).is_none());
+        assert_eq!(store.note("book", 4), exact);
+        assert!(store.note_context("book", 5).is_none());
+
+        // Whitespace-only text removes note AND context in one call.
+        assert!(store.set_note_with_context("book", 3, "   \n\t", &ctx_a));
+        assert_eq!(store.note("book", 3), "");
+        assert!(store.note_context("book", 3).is_none());
+        assert!(!store.set_note_with_context("book", 3, "   ", &ctx_a), "nothing left to remove");
+        assert!(store.note_context("book", 3).is_none(), "a whitespace edit never creates a note or context");
+        // Removing through the plain API clears the context too.
+        assert!(store.set_note("book", 5, "Now with a context"));
+        assert!(store.set_note_context("book", 5, &ctx_a));
+        assert_eq!(store.note_context("book", 5), Some(&ctx_a));
+        assert!(store.set_note("book", 5, ""));
+        assert!(store.note_context("book", 5).is_none());
+
+        // Removing the last note drops the whole document entry and its contexts.
+        assert!(store.set_note("book", 4, ""));
+        assert!(store.doc("book").is_none());
+        assert!(store.note_context("book", 4).is_none());
+        assert!(!store.set_note_with_context("book", 4, "", &ctx_a));
+    }
+
+    #[test]
+    fn bookmark_contexts_are_attached_refreshed_preserved_and_cleared() {
+        let mut store = AnnotationStore::default();
+        let ctx_a = full_context();
+        let ctx_b = MarkContext::new(None, Some("anchor-b".into()));
+        let anchor_only = MarkContext::new(None, Some("anchor-only".into()));
+
+        // A context for a missing bookmark is refused and creates no document.
+        assert!(!store.set_bookmark_context("book", 0, &ctx_a));
+        assert!(store.bookmark_context("book", 0).is_none());
+        assert!(store.doc("book").is_none());
+
+        // Plain toggling still works exactly as before and stores no context.
+        assert!(store.toggle_bookmark("book", 4));
+        assert!(store.is_bookmarked("book", 4));
+        assert!(store.bookmark_context("book", 4).is_none());
+
+        // Context-aware toggle adds with context; toggling off removes both
+        // the bookmark and its context.
+        assert!(store.toggle_bookmark_with_context("book", 1, &ctx_a));
+        assert!(store.is_bookmarked("book", 1));
+        assert_eq!(store.bookmark_context("book", 1), Some(&ctx_a));
+
+        // add_bookmark_with_context: new => true, identical repeat => false,
+        // different context => true, empty context clears but keeps the mark.
+        assert!(store.add_bookmark_with_context("book", 2, &ctx_b));
+        assert!(store.is_bookmarked("book", 2));
+        assert_eq!(store.bookmark_context("book", 2), Some(&ctx_b));
+        assert!(!store.add_bookmark_with_context("book", 2, &ctx_b));
+        assert!(store.add_bookmark_with_context("book", 2, &anchor_only));
+        assert_eq!(store.bookmark_context("book", 2), Some(&anchor_only));
+        assert!(store.add_bookmark_with_context("book", 2, &MarkContext::default()));
+        assert!(store.is_bookmarked("book", 2));
+        assert!(store.bookmark_context("book", 2).is_none());
+        assert!(!store.add_bookmark_with_context("book", 2, &MarkContext::default()));
+
+        // set_bookmark(true) on an existing bookmark preserves its context;
+        // a new context-less bookmark simply has none.
+        store.set_bookmark("book", 1, true);
+        assert_eq!(store.bookmark_context("book", 1), Some(&ctx_a));
+        store.set_bookmark("book", 7, true);
+        assert!(store.is_bookmarked("book", 7));
+        assert!(store.bookmark_context("book", 7).is_none());
+
+        // set_bookmark_context updates only existing bookmarks.
+        assert!(store.set_bookmark_context("book", 1, &anchor_only));
+        assert_eq!(store.bookmark_context("book", 1), Some(&anchor_only));
+        assert!(!store.set_bookmark_context("book", 1, &anchor_only));
+        assert!(!store.set_bookmark_context("book", 6, &ctx_a));
+        assert!(!store.is_bookmarked("book", 6));
+        assert!(store.bookmark_context("book", 6).is_none());
+        assert!(store.set_bookmark_context("book", 1, &MarkContext::default()));
+        assert!(store.is_bookmarked("book", 1));
+        assert!(store.bookmark_context("book", 1).is_none());
+        assert!(!store.set_bookmark_context("book", 1, &MarkContext::default()));
+
+        // Every removal path clears the context too.
+        assert!(store.add_bookmark_with_context("book", 3, &ctx_a));
+        assert!(!store.toggle_bookmark("book", 3));
+        assert!(store.bookmark_context("book", 3).is_none());
+        assert!(store.add_bookmark_with_context("book", 3, &ctx_a));
+        assert!(!store.toggle_bookmark_with_context("book", 3, &ctx_a));
+        assert!(store.bookmark_context("book", 3).is_none());
+        assert!(store.add_bookmark_with_context("book", 3, &ctx_a));
+        store.set_bookmark("book", 3, false);
+        assert!(store.bookmark_context("book", 3).is_none());
+        assert!(store.doc("book").is_some(), "note/bookmark on other pages keeps the document");
+
+        // A note and a bookmark on the same page keep independent contexts,
+        // and removing one never touches the other.
+        assert!(store.set_note_with_context("book", 1, "Note on a bookmarked page", &ctx_b));
+        assert!(store.add_bookmark_with_context("book", 1, &ctx_a));
+        assert_eq!(store.note_context("book", 1), Some(&ctx_b));
+        assert_eq!(store.bookmark_context("book", 1), Some(&ctx_a));
+        assert!(!store.toggle_bookmark("book", 1));
+        assert!(!store.is_bookmarked("book", 1));
+        assert!(store.bookmark_context("book", 1).is_none());
+        assert_eq!(store.note("book", 1), "Note on a bookmarked page");
+        assert_eq!(store.note_context("book", 1), Some(&ctx_b));
+        assert!(store.note_context("book", 2).is_none(), "a bookmark's context is not a note context");
+        assert!(store.set_note("book", 1, ""));
+        assert!(store.note_context("book", 1).is_none());
+
+        // Removing the remaining marks drops the empty document and contexts.
+        for page in [2, 4, 7] {
+            store.set_bookmark("book", page, false);
+        }
+        assert!(store.doc("book").is_none());
+        assert!(store.bookmark_context("book", 2).is_none());
+        assert!(store.bookmarks("book").is_empty());
+        assert!(store.notes("book").is_empty());
+    }
+
+    #[test]
+    fn sanitize_drops_orphan_blank_and_unusable_contexts_but_keeps_valid_ones() {
+        let dir = TempDir::new("context-sanitize");
+        let path = dir.file("annotations.json");
+        let good = MarkContext::new(Some(sans_typography()), Some("anchor:good".into()));
+        let json = r#"{
+            "version": 0,
+            "future_field": true,
+            "documents": {
+                "keep": {
+                    "notes": {"1": "Keep me", "2": "  ", "3": "Valid note with bad typography", "4": "blank anchor"},
+                    "bookmarks": [1, 5],
+                    "note_contexts": {
+                        "1": {"typography": {"family": "sans", "size": 38.0, "line_spacing": 1.8, "letter_spacing": 0.6, "paragraph_spacing": 10.0}, "anchor": "anchor:good"},
+                        "2": {"typography": {"family": "serif", "size": 30.0, "line_spacing": 1.42, "letter_spacing": 0.0, "paragraph_spacing": 4.0}},
+                        "3": {"typography": {"family": "", "size": 30.0}},
+                        "4": {"anchor": "   ", "typography": {"family": "serif", "size": 30.0, "line_spacing": 1.42, "letter_spacing": 0.0, "paragraph_spacing": 4.0}},
+                        "6": {"anchor": "orphan: no note on this page"},
+                        "7": {}
+                    },
+                    "bookmark_contexts": {
+                        "1": {"anchor": "anchor:good"},
+                        "5": {},
+                        "9": {"typography": {"family": "mono", "size": 20.0, "line_spacing": 1.2, "letter_spacing": 0.0, "paragraph_spacing": 2.0}}
+                    },
+                    "unknown": {"ignored": true}
+                },
+                "only-orphan-contexts": {
+                    "notes": {},
+                    "bookmarks": [],
+                    "note_contexts": {"0": {"anchor": "no note here"}},
+                    "bookmark_contexts": {"0": {"anchor": "no bookmark here"}}
+                }
+            }
+        }"#;
+        fs::write(&path, json).unwrap();
+        let store = AnnotationStore::load_from(&path);
+        assert_eq!(store.version, 1, "zero version is repaired");
+        assert!(store.doc("only-orphan-contexts").is_none(), "a document with only orphan contexts is dropped");
+        let doc = store.doc("keep").expect("document with real marks survives");
+        assert_eq!(doc.notes.keys().copied().collect::<Vec<_>>(), vec![1, 3, 4], "only the whitespace-only note on page 2 is dropped");
+        assert_eq!(doc.bookmarks.iter().copied().collect::<Vec<_>>(), vec![1, 5]);
+        assert_eq!(doc.note_contexts.len(), 2, "only notes 1 and 4 keep a context: {:?}", doc.note_contexts);
+        assert_eq!(doc.bookmark_contexts.len(), 1, "only bookmark 1 keeps a context: {:?}", doc.bookmark_contexts);
+        assert_eq!(store.note("keep", 1), "Keep me", "note text stays exact");
+        assert_eq!(store.note("keep", 3), "Valid note with bad typography");
+        assert_eq!(store.note_context("keep", 1), Some(&good));
+        assert!(store.note_context("keep", 2).is_none(), "context of a whitespace-only note is dropped");
+        assert!(store.note_context("keep", 3).is_none(), "blank family makes typography unusable; the note stays");
+        assert_eq!(
+            store.note_context("keep", 4),
+            Some(&MarkContext::new(Some(SavedTypography::default()), None)),
+            "a blank anchor is dropped while valid typography survives"
+        );
+        assert!(store.note_context("keep", 6).is_none(), "orphan note context is dropped");
+        assert!(store.note_context("keep", 7).is_none(), "empty note context is dropped");
+        assert_eq!(store.bookmark_context("keep", 1), Some(&MarkContext::new(None, Some("anchor:good".into()))));
+        assert!(store.bookmark_context("keep", 5).is_none(), "empty bookmark context is dropped");
+        assert!(store.bookmark_context("keep", 9).is_none(), "orphan bookmark context is dropped");
+
+        // What reaches disk is the repaired shape.
+        store.save_to(&path).expect("save sanitized store");
+        let raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(raw["version"], 1);
+        assert!(raw["documents"].get("only-orphan-contexts").is_none());
+        let saved_doc = &raw["documents"]["keep"];
+        assert!(saved_doc["note_contexts"].get("2").is_none());
+        assert!(saved_doc["note_contexts"].get("3").is_none());
+        assert!(saved_doc["note_contexts"].get("6").is_none());
+        assert!(saved_doc["note_contexts"].get("7").is_none());
+        assert!(saved_doc["note_contexts"]["1"]["typography"].is_object());
+        assert_eq!(saved_doc["note_contexts"]["4"]["typography"]["family"], "serif");
+        assert!(saved_doc["note_contexts"]["4"].get("anchor").is_none());
+        assert!(saved_doc["bookmark_contexts"].get("5").is_none());
+        assert!(saved_doc["bookmark_contexts"].get("9").is_none());
+        assert_eq!(AnnotationStore::load_from(&path), store);
+
+        // Hand-mutated or bypassed stores are repaired on save as well: values
+        // JSON cannot represent (NaN/Infinity) never poison the whole file.
+        let mut dirty = AnnotationStore::load_from(&path);
+        assert!(dirty.set_note_with_context(
+            "raw",
+            0,
+            "NaN typography is dropped but the anchor stays",
+            &MarkContext::new(Some(SavedTypography { size: f32::NAN, ..SavedTypography::default() }), Some("anchor:nan".into()))
+        ));
+        assert_eq!(
+            dirty.note_context("raw", 0),
+            Some(&MarkContext::new(None, Some("anchor:nan".into()))),
+            "invalid typography is dropped at insertion time"
+        );
+        assert!(dirty.add_bookmark_with_context(
+            "raw",
+            0,
+            &MarkContext::new(Some(SavedTypography { line_spacing: f32::INFINITY, ..SavedTypography::default() }), None)
+        ));
+        assert!(dirty.bookmark_context("raw", 0).is_none());
+
+        let raw_doc = dirty.documents.get_mut("raw").unwrap();
+        raw_doc.note_contexts.insert(0, MarkContext::new(Some(SavedTypography { size: f32::NAN, ..SavedTypography::default() }), Some("hand".into())));
+        raw_doc.note_contexts.insert(5, good.clone());
+        raw_doc.bookmark_contexts.insert(0, MarkContext::new(Some(SavedTypography { family: "  ".into(), ..SavedTypography::default() }), None));
+        dirty.save().expect("save hand-mutated store");
+        let reread = AnnotationStore::load_from(&path);
+        assert_eq!(reread.note("keep", 1), "Keep me");
+        assert_eq!(reread.note("raw", 0), "NaN typography is dropped but the anchor stays");
+        assert_eq!(reread.note_context("raw", 0), Some(&MarkContext::new(None, Some("hand".into()))));
+        assert!(reread.note_context("raw", 5).is_none());
+        assert!(reread.bookmark_context("raw", 0).is_none());
+        assert_eq!(reread.bookmarks("raw"), vec![0]);
     }
 }
