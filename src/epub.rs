@@ -84,6 +84,48 @@ impl Default for EpubStyle {
     }
 }
 
+/// What a canonical anchor token points at in a laid-out book.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnchorKind {
+    /// A word (or a character-split piece of a long word) from the source text.
+    Word,
+    /// An image occurrence: cover, standalone plate or inline illustration.
+    Image,
+}
+
+/// Where a canonical anchor token currently falls in the fixed-page layout.
+///
+/// All geometry is in fixed page units (the `0..1000` by `0..1400` coordinate
+/// space of [`Epub::scene`]), so callers can scroll to or focus the exact word
+/// or image without another layout pass. A token captured under other
+/// typography or in Flow mode relocates to the page and box of the current
+/// layout that holds the same source word or image.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AnchorLocation {
+    /// Zero-based fixed page index in this layout (`0..Epub::page_count()`).
+    pub page: usize,
+    /// Original fixed page index the anchored content came from. For a fixed
+    /// layout this equals `page`.
+    pub source_page: usize,
+    /// Ink box of the anchored word/fragment or image as `[x0, y0, x1, y1]`.
+    /// For text this is the laid-out word piece that contains the token's
+    /// character offset.
+    pub rect: [f32; 4],
+    /// Box of the whole laid-out line (text) or image block as
+    /// `[x0, y0, x1, y1]`. For a single-word line or an image this equals
+    /// `rect`.
+    pub line_rect: [f32; 4],
+    /// Horizontal focus/scroll point: left edge of `rect`.
+    pub x: f32,
+    /// Vertical focus/scroll point: vertical centre of the line/image block.
+    pub y: f32,
+    /// Baseline of the anchored text line in page units; for images, the
+    /// bottom edge of the image box.
+    pub baseline: f32,
+    /// Whether the token resolved to text or an image.
+    pub kind: AnchorKind,
+}
+
 pub struct Epub {
     chapters: Vec<Chapter>,
     /// (chapter, page inside the chapter)
@@ -96,6 +138,9 @@ pub struct Epub {
     /// Built on first search so opening a book only pays for layout.
     search_cache: OnceLock<Vec<PageSearch>>,
     toc_entries: Vec<TocEntry>,
+    /// Built on first anchor lookup: canonical word/image ordinal -> layout
+    /// position in this fixed-page layout.
+    anchor_index: OnceLock<AnchorIndex>,
 }
 
 impl Epub {
@@ -339,6 +384,10 @@ impl Epub {
         }
         let toc_entries = build_toc(&raw_toc, &toc_doc_path, &opf_path, &index, &chapter_by_entry, &first_page, pages.len());
 
+        // Canonical anchor ordinals depend only on the source text/images in
+        // reading order, never on font metrics, spacing or pagination.
+        assign_canonical_anchors(&mut chapters);
+
         Ok(Epub {
             chapters,
             pages,
@@ -349,6 +398,7 @@ impl Epub {
             scenes: Mutex::new(Cache::new(8)),
             search_cache: OnceLock::new(),
             toc_entries,
+            anchor_index: OnceLock::new(),
         })
     }
 
@@ -428,7 +478,7 @@ impl Epub {
                             continue;
                         }
                         for word in &line.words {
-                            builder.feed_word(word.run, &word.text, word.width, word.cont, source_page);
+                            builder.feed_word(word.run, &word.text, word.width, word.cont, word.canon, word.offset, source_page);
                         }
                         // Original wrapped lines were justified (stretch > 0);
                         // the last line of a paragraph (or a <br>/block break)
@@ -439,13 +489,216 @@ impl Epub {
                     }
                     Item::Image(im) => {
                         builder.finish_paragraph();
-                        builder.emit_image(&im.pix, source_page);
+                        builder.emit_image(&im.pix, source_page, im.canon);
                     }
                 }
             }
             builder.finish_paragraph();
         }
         builder.finish(total_source_pages)
+    }
+
+    /// Capture a typography-independent semantic anchor for the text or image
+    /// at page-space point `(x, y)` on fixed page `page`.
+    ///
+    /// The point is in fixed page units (typically a viewport centre
+    /// transformed into page coordinates). The nearest laid-out line or image
+    /// block by vertical position is chosen; gaps and exact ties pick the later
+    /// block (the next thing below in reading order). On a text line the
+    /// nearest word piece to `x` is chosen; gaps and exact ties pick the word
+    /// to the right. Out-of-range pages return `None`. NaN coordinates are
+    /// treated as the page origin and finite/infinite coordinates are clamped
+    /// to the page box. A page with neither words nor images returns `None`.
+    ///
+    /// The returned opaque token is `w:<word>:<char_offset>` for text (both
+    /// numbers zero-based; `char_offset` is the Unicode scalar offset inside
+    /// the canonical source word where the anchored piece starts) or
+    /// `i:<image>` for an image occurrence. Both ordinals follow the source
+    /// reading order and are independent of font family/size, line spacing,
+    /// letter spacing, paragraph spacing, pagination and Flow column width.
+    /// Resolve it later with [`Epub::locate_anchor`] (fixed pages) or
+    /// [`FlowLayout::locate_anchor`] (Flow columns).
+    pub fn anchor_at_point(&self, page: usize, x: f32, y: f32) -> Option<String> {
+        let &(chapter_idx, page_idx) = self.pages.get(page)?;
+        let chapter = self.chapters.get(chapter_idx as usize)?;
+        let spacing = self.fonts.spacing();
+        let ls = self.fonts.letter_spacing();
+        let x = if x.is_nan() { 0.0 } else { x.clamp(0.0, PAGE_W) };
+        let y = if y.is_nan() { 0.0 } else { y.clamp(0.0, PAGE_H) };
+
+        enum Hit<'a> {
+            Line(&'a Line),
+            Image(&'a ImageItem),
+        }
+        let mut best: Option<(f32, Hit)> = None;
+        for (item, item_y) in page_items(chapter, page_idx as usize, spacing) {
+            match item {
+                Item::Line(line) => {
+                    if line.words.is_empty() {
+                        continue;
+                    }
+                    let top = (item_y + line.baseline - line.size * 0.95).clamp(0.0, PAGE_H);
+                    let bottom = (item_y + line.baseline + line.size * 0.25).clamp(0.0, PAGE_H);
+                    let dist = if y < top { top - y } else if y > bottom { y - bottom } else { 0.0 };
+                    if best.as_ref().map_or(true, |(best_dist, _)| dist <= *best_dist) {
+                        best = Some((dist, Hit::Line(line)));
+                    }
+                }
+                Item::Image(im) => {
+                    let top = item_y.clamp(0.0, PAGE_H);
+                    let bottom = (item_y + im.h).clamp(0.0, PAGE_H);
+                    let dist = if y < top { top - y } else if y > bottom { y - bottom } else { 0.0 };
+                    if best.as_ref().map_or(true, |(best_dist, _)| dist <= *best_dist) {
+                        best = Some((dist, Hit::Image(im)));
+                    }
+                }
+            }
+        }
+
+        match best?.1 {
+            Hit::Image(im) => Some(image_token(im.canon)),
+            Hit::Line(line) => {
+                let xs = line_word_xs(line, ls);
+                let mut chosen: Option<(usize, f32)> = None;
+                for (wi, word) in line.words.iter().enumerate() {
+                    let wx = xs[wi];
+                    let right = wx + word.width;
+                    let dist = if x < wx { wx - x } else if x > right { x - right } else { 0.0 };
+                    if chosen.map_or(true, |(_, best_dist)| dist <= best_dist) {
+                        chosen = Some((wi, dist));
+                    }
+                }
+                let (wi, _) = chosen?;
+                let word = line.words.get(wi)?;
+                Some(word_token(word.canon, word.offset))
+            }
+        }
+    }
+
+    /// Convenience for scroll reading positions: capture the first word of
+    /// the line nearest to vertical position `y` on `page`. Equivalent to
+    /// [`Epub::anchor_at_point`]`(page, MARGIN_X, y)`.
+    #[allow(dead_code)]
+    pub fn anchor_at_reading_line(&self, page: usize, y: f32) -> Option<String> {
+        self.anchor_at_point(page, MARGIN_X, y)
+    }
+
+    /// Resolve a canonical anchor token (`w:<word>:<char_offset>` or
+    /// `i:<image>`) in this book's fixed-page layout. Returns the current page
+    /// and the exact word piece or image box in page units, or `None` for
+    /// malformed tokens and tokens that do not belong to this book.
+    ///
+    /// The lookup uses a lazily built index (once per `Epub`) and never
+    /// re-lays out the book. `w:<word>` without an offset means offset `0`;
+    /// character offsets beyond the end of the canonical word clamp to its
+    /// last laid-out piece. Token parsing is lenient about surrounding
+    /// whitespace.
+    pub fn locate_anchor(&self, token: &str) -> Option<AnchorLocation> {
+        let parsed = parse_anchor_token(token)?;
+        let index = self.anchor_index();
+        let spacing = self.fonts.spacing();
+        let ls = self.fonts.letter_spacing();
+        match parsed {
+            AnchorToken::Word { word, offset } => {
+                let pieces = &index.words;
+                let start = pieces.partition_point(|p| p.canon < word);
+                if pieces.get(start)?.canon != word {
+                    return None;
+                }
+                let end = start + pieces[start..].partition_point(|p| p.canon == word);
+                let within = pieces[start..end].partition_point(|p| p.offset <= offset);
+                let piece = pieces[start + within.saturating_sub(1)];
+                let &(chapter_idx, page_idx) = self.pages.get(piece.page as usize)?;
+                let chapter = self.chapters.get(chapter_idx as usize)?;
+                let (item, item_y) = page_item_at(chapter, page_idx as usize, piece.item as usize, spacing)?;
+                let Item::Line(line) = item else { return None; };
+                let wi = piece.word as usize;
+                let anchor_word = line.words.get(wi)?;
+                let xs = line_word_xs(line, ls);
+                let wx = *xs.get(wi)?;
+                let top = (item_y + line.baseline - line.size * 0.95).clamp(0.0, PAGE_H);
+                let bottom = (item_y + line.baseline + line.size * 0.25).clamp(0.0, PAGE_H);
+                let x0 = wx.clamp(0.0, PAGE_W);
+                let x1 = (wx + anchor_word.width).clamp(0.0, PAGE_W).max(x0);
+                let rect = [x0, top, x1, bottom.max(top)];
+                let line_x0 = xs.first().copied().unwrap_or(wx).clamp(0.0, PAGE_W);
+                let line_x1 = (xs.last().copied().unwrap_or(wx)
+                    + line.words.last().map(|w| w.width).unwrap_or(0.0))
+                    .clamp(0.0, PAGE_W)
+                    .max(line_x0);
+                let line_rect = [line_x0, top, line_x1, bottom.max(top)];
+                Some(AnchorLocation {
+                    page: piece.page as usize,
+                    source_page: piece.page as usize,
+                    rect,
+                    line_rect,
+                    x: rect[0],
+                    y: (top + bottom) * 0.5,
+                    baseline: item_y + line.baseline,
+                    kind: AnchorKind::Word,
+                })
+            }
+            AnchorToken::Image { image } => {
+                let anchor = (*index.images.get(image as usize)?)?;
+                let &(chapter_idx, page_idx) = self.pages.get(anchor.page as usize)?;
+                let chapter = self.chapters.get(chapter_idx as usize)?;
+                let (item, item_y) = page_item_at(chapter, page_idx as usize, anchor.item as usize, spacing)?;
+                let Item::Image(im) = item else { return None; };
+                let ix = (PAGE_W - im.w) * 0.5;
+                let x0 = ix.clamp(0.0, PAGE_W);
+                let x1 = (ix + im.w).clamp(0.0, PAGE_W).max(x0);
+                let y0 = item_y.clamp(0.0, PAGE_H);
+                let y1 = (item_y + im.h).clamp(0.0, PAGE_H).max(y0);
+                let rect = [x0, y0, x1, y1];
+                Some(AnchorLocation {
+                    page: anchor.page as usize,
+                    source_page: anchor.page as usize,
+                    rect,
+                    line_rect: rect,
+                    x: x0,
+                    y: (y0 + y1) * 0.5,
+                    baseline: y1,
+                    kind: AnchorKind::Image,
+                })
+            }
+        }
+    }
+
+    /// Reading-order index of every laid-out word piece and image occurrence
+    /// in the current fixed layout. Built at most once per `Epub`.
+    fn anchor_index(&self) -> &AnchorIndex {
+        self.anchor_index.get_or_init(|| {
+            let mut words: Vec<AnchorPiece> = Vec::new();
+            let mut images: Vec<Option<AnchorImage>> = Vec::new();
+            for (page, &(chapter_idx, page_idx)) in self.pages.iter().enumerate() {
+                let Some(chapter) = self.chapters.get(chapter_idx as usize) else { continue; };
+                let Some(chapter_page) = chapter.pages.get(page_idx as usize) else { continue; };
+                for &item_idx in &chapter_page.items {
+                    let Some(item) = chapter.items.get(item_idx) else { continue; };
+                    match item {
+                        Item::Line(line) => {
+                            for (word_idx, word) in line.words.iter().enumerate() {
+                                words.push(AnchorPiece {
+                                    canon: word.canon,
+                                    offset: word.offset,
+                                    page: page as u32,
+                                    item: item_idx as u32,
+                                    word: word_idx as u32,
+                                });
+                            }
+                        }
+                        Item::Image(im) => {
+                            let slot = im.canon as usize;
+                            if slot >= images.len() {
+                                images.resize(slot + 1, None);
+                            }
+                            images[slot] = Some(AnchorImage { page: page as u32, item: item_idx as u32 });
+                        }
+                    }
+                }
+            }
+            AnchorIndex { words, images }
+        })
     }
 
     /// Decoded cover image selected from the package metadata (or a sensible
@@ -546,6 +799,117 @@ impl Epub {
 }
 
 // ---------------------------------------------------------------------------
+// Canonical semantic anchors
+// ---------------------------------------------------------------------------
+
+/// Parsed form of an opaque canonical anchor token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AnchorToken {
+    /// `w:<word>:<char_offset>` (or `w:<word>` for offset 0).
+    Word { word: u32, offset: u32 },
+    /// `i:<image>`.
+    Image { image: u32 },
+}
+
+/// Parse an anchor token. Returns `None` for anything malformed. Offsets are
+/// Unicode scalar (char) offsets into the canonical source word.
+fn parse_anchor_token(token: &str) -> Option<AnchorToken> {
+    let token = token.trim();
+    if let Some(rest) = token.strip_prefix("w:") {
+        let mut parts = rest.split(':');
+        let word: u32 = parts.next()?.parse().ok()?;
+        let offset: u32 = match parts.next() {
+            Some(raw) => raw.parse().ok()?,
+            None => 0,
+        };
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(AnchorToken::Word { word, offset })
+    } else if let Some(rest) = token.strip_prefix("i:") {
+        if rest.contains(':') {
+            return None;
+        }
+        Some(AnchorToken::Image { image: rest.parse().ok()? })
+    } else {
+        None
+    }
+}
+
+fn word_token(word: u32, offset: u32) -> String {
+    format!("w:{word}:{offset}")
+}
+
+fn image_token(image: u32) -> String {
+    format!("i:{image}")
+}
+
+/// One laid-out word piece in fixed reading order. A canonical source word
+/// that was split by character still has a single `canon` ordinal; each piece
+/// records its starting character `offset` inside that word.
+#[derive(Clone, Copy)]
+struct AnchorPiece {
+    canon: u32,
+    offset: u32,
+    page: u32,
+    item: u32,
+    word: u32,
+}
+
+/// Fixed-layout position of one image occurrence.
+#[derive(Clone, Copy)]
+struct AnchorImage {
+    page: u32,
+    item: u32,
+}
+
+/// Lazy fixed-layout anchor index. `words` is sorted by `(canon, offset)`
+/// because both follow reading order; `images` is indexed by canonical image
+/// ordinal.
+struct AnchorIndex {
+    words: Vec<AnchorPiece>,
+    images: Vec<Option<AnchorImage>>,
+}
+
+/// Assign typography-independent canonical ordinals to source word chunks and
+/// image occurrences in book reading order.
+///
+/// `layout_chapter` may split one source word into several fixed-page `Word`
+/// pieces when it is wider than the text column; pieces after the first have
+/// `cont == true` and therefore inherit the same canonical ordinal with
+/// cumulative character offsets. The number and order of source word chunks
+/// and image items do not depend on any [`EpubStyle`] field, so these ordinals
+/// are identical under every typography.
+fn assign_canonical_anchors(chapters: &mut [Chapter]) {
+    let mut next_word = 0u32;
+    let mut next_image = 0u32;
+    for chapter in chapters.iter_mut() {
+        let mut current: Option<u32> = None;
+        let mut offset = 0u32;
+        for item in chapter.items.iter_mut() {
+            match item {
+                Item::Line(line) => {
+                    for word in line.words.iter_mut() {
+                        if !word.cont || current.is_none() {
+                            current = Some(next_word);
+                            next_word = next_word.saturating_add(1);
+                            offset = 0;
+                        }
+                        word.canon = current.unwrap_or(0);
+                        word.offset = offset;
+                        offset = offset.saturating_add(word.text.chars().count() as u32);
+                    }
+                }
+                Item::Image(im) => {
+                    im.canon = next_image;
+                    next_image = next_image.saturating_add(1);
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Layout data and font metrics
 // ---------------------------------------------------------------------------
 
@@ -636,8 +1000,11 @@ struct Word {
     /// True when this piece continues the previous word: long words are split
     /// by characters while laying out the fixed page, and flow layout joins
     /// those pieces with letter spacing instead of a word gap.
-    #[allow(dead_code)]
     cont: bool,
+    /// Canonical source reading-order word ordinal (typography-independent).
+    canon: u32,
+    /// Character offset inside the canonical word where this piece starts.
+    offset: u32,
 }
 
 struct Line {
@@ -658,6 +1025,8 @@ struct ImageItem {
     solo: bool,
     /// Zip entry index of the decoded asset.
     entry: usize,
+    /// Canonical source reading-order image ordinal (typography-independent).
+    canon: u32,
 }
 
 enum Item {
@@ -813,7 +1182,7 @@ fn raster_image_chapter(zip: &Archive, images: &mut HashMap<usize, Option<Arc<Pi
     let nh = pix.h.max(1) as f32;
     let pad = if is_cover { 0.0 } else { SOLO_PAD };
     let scale = ((PAGE_W - 2.0 * pad) / nw).min((PAGE_H - 2.0 * pad) / nh);
-    let im = ImageItem { pix, w: nw * scale, h: nh * scale, solo: true, entry: entry_idx };
+    let im = ImageItem { pix, w: nw * scale, h: nh * scale, solo: true, entry: entry_idx, canon: 0 };
     Some(Chapter { name, items: vec![Item::Image(im)], pages: vec![ChapterPage { items: vec![0] }], is_cover })
 }
 
@@ -872,7 +1241,7 @@ fn layout_chapter(
                             let cw = fonts.char_advance(&word_run, c);
                             let next_w = if piece_chars == 0 { cw } else { piece_w + ls + cw };
                             if piece_chars > 0 && next_w > max_w {
-                                words.push(Word { run: word_run, text: std::mem::take(&mut piece), width: piece_w, cont: piece_cont });
+                                words.push(Word { run: word_run, text: std::mem::take(&mut piece), width: piece_w, cont: piece_cont, canon: 0, offset: 0 });
                                 piece_chars = 0;
                                 piece_w = cw;
                                 piece_cont = true;
@@ -883,10 +1252,10 @@ fn layout_chapter(
                             piece_chars += 1;
                         }
                         if !piece.is_empty() {
-                            words.push(Word { run: word_run, text: piece, width: piece_w, cont: piece_cont });
+                            words.push(Word { run: word_run, text: piece, width: piece_w, cont: piece_cont, canon: 0, offset: 0 });
                         }
                     } else {
-                        words.push(Word { run: word_run, text: word_text, width, cont: false });
+                        words.push(Word { run: word_run, text: word_text, width, cont: false, canon: 0, offset: 0 });
                     }
                 }
             }
@@ -925,7 +1294,7 @@ fn layout_chapter(
                                 if let Some(pix) = image_for(zip, images, entry_idx) {
                                     flush_words(&mut words, &mut items, max_w, fonts);
                                     let (w, h) = in_flow_image_size(&pix, &attrs, max_w, avail_h);
-                                    items.push(Item::Image(ImageItem { pix, w, h, solo: false, entry: entry_idx }));
+                                    items.push(Item::Image(ImageItem { pix, w, h, solo: false, entry: entry_idx, canon: 0 }));
                                 }
                             }
                         }
@@ -1049,6 +1418,38 @@ fn page_items(chapter: &Chapter, page: usize, spacing: f32) -> Vec<(&Item, f32)>
         }
     }
     out
+}
+
+/// Locate one chapter item (by index in `chapter.items`) together with the
+/// same page-space top `y` that [`page_items`] gives it for rendering. Used by
+/// anchor lookup so returned boxes match scene geometry exactly.
+fn page_item_at(chapter: &Chapter, page: usize, target: usize, spacing: f32) -> Option<(&Item, f32)> {
+    let pg = chapter.pages.get(page)?;
+    let mut y = MARGIN_TOP;
+    for &idx in &pg.items {
+        let item = chapter.items.get(idx)?;
+        match item {
+            Item::Line(line) => {
+                if idx == target {
+                    return Some((item, y));
+                }
+                y += line.height + spacing;
+            }
+            Item::Image(im) => {
+                if im.solo {
+                    if idx == target {
+                        return Some((item, ((PAGE_H - im.h) * 0.5).max(0.0)));
+                    }
+                } else {
+                    if idx == target {
+                        return Some((item, y));
+                    }
+                    y += im.h + spacing;
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Starting x of every word on a line, including justification stretch and
@@ -1234,6 +1635,10 @@ struct FlowWord {
     /// Continues the previous word: join with letter spacing, not a word gap.
     cont: bool,
     source_page: u32,
+    /// Canonical source word ordinal this flow fragment belongs to.
+    canon: u32,
+    /// Character offset of this fragment inside the canonical source word.
+    offset: u32,
 }
 
 #[allow(dead_code)]
@@ -1248,6 +1653,8 @@ struct FlowImage {
     x: f32,
     w: f32,
     h: f32,
+    /// Canonical source reading-order image ordinal.
+    canon: u32,
 }
 
 #[allow(dead_code)]
@@ -1308,6 +1715,25 @@ struct FlowLineLoc {
     word_end: u32,
 }
 
+/// Binary-search key for canonical word anchors: one per flow word fragment,
+/// in flow reading order. `(canon, offset)` is strictly increasing.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+struct FlowWordLoc {
+    canon: u32,
+    offset: u32,
+    column: usize,
+    block: usize,
+}
+
+/// Column/block position of one flow image block.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+struct FlowBlockRef {
+    column: usize,
+    block: usize,
+}
+
 /// Whole-book reflow result: the book flattened into parallel columns of
 /// `col_w` by `col_h` page units. Cheap to share behind an `Arc`; column
 /// scenes are built on first use and cached.
@@ -1330,6 +1756,10 @@ pub struct FlowLayout {
     fonts: Fonts,
     flow_columns: Vec<FlowColumn>,
     line_locs: Vec<FlowLineLoc>,
+    /// Canonical word fragment lookup in flow reading order.
+    word_locs: Vec<FlowWordLoc>,
+    /// Column/block of every canonical image ordinal, indexed by ordinal.
+    image_locs: Vec<Option<FlowBlockRef>>,
     scenes: Mutex<HashMap<usize, Arc<Scene>>>,
 }
 
@@ -1414,19 +1844,16 @@ impl FlowLayout {
         scene
     }
 
-    /// First line/image block intersecting vertical position `y_units` in a
-    /// column (typically the viewport top). If `y_units` falls in a gap the
-    /// next block at/below it is chosen; if none remain, the last block of the
-    /// column is chosen. An empty column falls back to the nearest previous
-    /// non-empty column. Out-of-range columns and fully blank flows return `None`.
-    pub fn anchor_at(&self, column: usize, y_units: f32) -> Option<FlowPos> {
+    /// `(column, block index)` selected for a reading position, shared by
+    /// [`FlowLayout::anchor_at`] and [`FlowLayout::token_at`].
+    fn anchor_block_at(&self, column: usize, y_units: f32) -> Option<(usize, usize)> {
         if column >= self.flow_columns.len() {
             return None;
         }
         let mut target_col = column;
         if self.flow_columns[target_col].blocks.is_empty() {
             target_col = (0..target_col).rev().find(|&ci| !self.flow_columns[ci].blocks.is_empty())?;
-            return self.flow_columns[target_col].blocks.first().map(|b| b.pos(target_col));
+            return Some((target_col, 0));
         }
         // NaN and negative offsets behave like the top of the column.
         let y = if y_units.is_nan() || y_units < 0.0 { 0.0 } else { y_units };
@@ -1435,11 +1862,74 @@ impl FlowLayout {
         // whose bottom lies below `y` is the block intersecting `y` or the
         // next one down when `y` is in a gap.
         let idx = blocks.partition_point(|b| b.y + b.height <= y);
-        let block = match blocks.get(idx) {
-            Some(block) => block,
-            None => blocks.last()?,
-        };
-        Some(block.pos(target_col))
+        Some((target_col, idx.min(blocks.len() - 1)))
+    }
+
+    /// First line/image block intersecting vertical position `y_units` in a
+    /// column (typically the viewport top). If `y_units` falls in a gap the
+    /// next block at/below it is chosen; if none remain, the last block of the
+    /// column is chosen. An empty column falls back to the nearest previous
+    /// non-empty column. Out-of-range columns and fully blank flows return `None`.
+    pub fn anchor_at(&self, column: usize, y_units: f32) -> Option<FlowPos> {
+        let (ci, bi) = self.anchor_block_at(column, y_units)?;
+        let block = self.flow_columns.get(ci)?.blocks.get(bi)?;
+        Some(block.pos(ci))
+    }
+
+    /// Capture the canonical anchor token for the reading position at
+    /// `(column, y_units)`, using exactly the same block selection as
+    /// [`FlowLayout::anchor_at`]: the first block intersecting `y_units`, the
+    /// next block below when in a gap, the last block below the column
+    /// content, and an empty column falls back to the nearest previous
+    /// non-empty column. Out-of-range columns and blank flows return `None`.
+    ///
+    /// A text line yields the token of its first flow word (including that
+    /// fragment's character offset when the line begins inside a long word
+    /// split by characters); an image block yields `i:<image>`. The token is
+    /// independent of column size, column count and typography, so it can be
+    /// resolved after reflow or in the fixed-page layout.
+    pub fn token_at(&self, column: usize, y_units: f32) -> Option<String> {
+        let (ci, bi) = self.anchor_block_at(column, y_units)?;
+        let block = self.flow_columns.get(ci)?.blocks.get(bi)?;
+        match &block.kind {
+            FlowBlockKind::Line(line) => {
+                let word = line.words.first()?;
+                Some(word_token(word.canon, word.offset))
+            }
+            FlowBlockKind::Image(im) => Some(image_token(im.canon)),
+        }
+    }
+
+    /// Resolve a canonical anchor token (`w:<word>:<char_offset>` or
+    /// `i:<image>`) to the flow column and line/image block that currently
+    /// holds it. Never re-lays out: the lookup is a binary search over the
+    /// fragments recorded when this layout was built.
+    ///
+    /// Character offsets inside a canonical word that Flow split into several
+    /// fragments resolve to the fragment containing that offset; offsets past
+    /// the end of the word clamp to its last fragment, and `w:<word>` means
+    /// offset 0. Returns `None` for malformed tokens and for tokens that do
+    /// not occur in this layout's source book.
+    pub fn locate_anchor(&self, token: &str) -> Option<FlowPos> {
+        match parse_anchor_token(token)? {
+            AnchorToken::Word { word, offset } => {
+                let locs = &self.word_locs;
+                let start = locs.partition_point(|loc| loc.canon < word);
+                if locs.get(start)?.canon != word {
+                    return None;
+                }
+                let end = start + locs[start..].partition_point(|loc| loc.canon == word);
+                let within = locs[start..end].partition_point(|loc| loc.offset <= offset);
+                let loc = locs[start + within.saturating_sub(1)];
+                let block = self.flow_columns.get(loc.column)?.blocks.get(loc.block)?;
+                Some(block.pos(loc.column))
+            }
+            AnchorToken::Image { image } => {
+                let loc = (*self.image_locs.get(image as usize)?)?;
+                let block = self.flow_columns.get(loc.column)?.blocks.get(loc.block)?;
+                Some(block.pos(loc.column))
+            }
+        }
     }
 
     /// Locate the text line containing global word ordinal `word`. Ordinals
@@ -1551,8 +2041,10 @@ impl<'a> FlowBuilder<'a> {
         self.flow_columns.last().map(|c| !c.blocks.is_empty()).unwrap_or(false)
     }
 
-    /// Feed one original fixed-page word (already measured with `fonts`).
-    fn feed_word(&mut self, run: Run, text: &str, width: f32, cont: bool, source_page: u32) {
+    /// Feed one original fixed-page word (already measured with `fonts`),
+    /// carrying its canonical source word ordinal and starting character offset.
+    #[allow(clippy::too_many_arguments)]
+    fn feed_word(&mut self, run: Run, text: &str, width: f32, cont: bool, canon: u32, offset: u32, source_page: u32) {
         if text.is_empty() {
             return;
         }
@@ -1562,6 +2054,8 @@ impl<'a> FlowBuilder<'a> {
             width: if width.is_finite() { width.max(0.0) } else { 0.0 },
             cont,
             source_page,
+            canon,
+            offset,
         };
         if token.width > self.col_w + FLOW_FIT_EPS {
             self.feed_long_token(token);
@@ -1599,27 +2093,36 @@ impl<'a> FlowBuilder<'a> {
         self.finish_line(false);
         let run = token.run;
         let source_page = token.source_page;
+        let canon = token.canon;
+        let mut next_offset = token.offset;
         let mut piece = String::new();
         let mut piece_w = 0.0f32;
+        let mut piece_chars = 0u32;
         let mut flushed = false;
         let mut piece_cont = token.cont;
         for c in token.text.chars() {
             let cw = self.fonts.char_advance(&run, c);
             let next_w = if piece.is_empty() { cw } else { piece_w + self.ls + cw };
             if !piece.is_empty() && next_w > self.col_w + FLOW_FIT_EPS {
+                let text = std::mem::take(&mut piece);
                 let fragment = FlowWord {
                     run,
-                    text: std::mem::take(&mut piece).into_boxed_str(),
+                    text: text.into_boxed_str(),
                     width: piece_w,
                     cont: piece_cont,
                     source_page,
+                    canon,
+                    offset: next_offset,
                 };
+                next_offset = next_offset.saturating_add(piece_chars);
                 flushed = true;
                 piece_cont = true;
                 piece_w = cw;
+                piece_chars = 1;
                 self.push_token(fragment);
             } else {
                 piece_w = next_w;
+                piece_chars += 1;
             }
             piece.push(c);
         }
@@ -1630,6 +2133,8 @@ impl<'a> FlowBuilder<'a> {
                 width: piece_w,
                 cont: if flushed { true } else { token.cont },
                 source_page,
+                canon,
+                offset: next_offset,
             };
             self.push_token(fragment);
         }
@@ -1704,7 +2209,7 @@ impl<'a> FlowBuilder<'a> {
     /// Flow one inline image (covers included): aspect-correct from natural
     /// pixels, never wider than `col_w` or taller than `col_h`, decorative
     /// images at natural size, real illustrations up to `MAX_ILLUSTRATION_UPSCALE`.
-    fn emit_image(&mut self, pix: &Arc<Pixmap>, source_page: u32) {
+    fn emit_image(&mut self, pix: &Arc<Pixmap>, source_page: u32, canon: u32) {
         let nw = pix.w.max(1) as f32;
         let nh = pix.h.max(1) as f32;
         let decorative = nw.max(nh) <= DECORATIVE_MAX_PX;
@@ -1729,7 +2234,7 @@ impl<'a> FlowBuilder<'a> {
                 word,
                 word_end: word,
                 source_page,
-                kind: FlowBlockKind::Image(FlowImage { pix: pix.clone(), x, w, h }),
+                kind: FlowBlockKind::Image(FlowImage { pix: pix.clone(), x, w, h, canon }),
             });
         }
         // Same breathing room the fixed pagination reserves for an inline image.
@@ -1739,6 +2244,8 @@ impl<'a> FlowBuilder<'a> {
     /// Finalize column info, the word-location index and the public layout.
     fn finish(mut self, total_source_pages: usize) -> FlowLayout {
         let mut line_locs: Vec<FlowLineLoc> = Vec::new();
+        let mut word_locs: Vec<FlowWordLoc> = Vec::new();
+        let mut image_locs: Vec<Option<FlowBlockRef>> = Vec::new();
         for (ci, column) in self.flow_columns.iter_mut().enumerate() {
             if let (Some(first), Some(last)) = (column.blocks.first(), column.blocks.last()) {
                 column.info = FlowColumnInfo {
@@ -1749,8 +2256,27 @@ impl<'a> FlowBuilder<'a> {
                 };
                 if ci <= u32::MAX as usize {
                     for (bi, block) in column.blocks.iter().enumerate() {
-                        if matches!(block.kind, FlowBlockKind::Line(_)) && bi <= u32::MAX as usize {
-                            line_locs.push(FlowLineLoc { column: ci as u32, block: bi as u32, word_end: block.word_end });
+                        match &block.kind {
+                            FlowBlockKind::Line(line) => {
+                                if bi <= u32::MAX as usize {
+                                    line_locs.push(FlowLineLoc { column: ci as u32, block: bi as u32, word_end: block.word_end });
+                                }
+                                for word in &line.words {
+                                    word_locs.push(FlowWordLoc {
+                                        canon: word.canon,
+                                        offset: word.offset,
+                                        column: ci,
+                                        block: bi,
+                                    });
+                                }
+                            }
+                            FlowBlockKind::Image(im) => {
+                                let slot = im.canon as usize;
+                                if slot >= image_locs.len() {
+                                    image_locs.resize(slot + 1, None);
+                                }
+                                image_locs[slot] = Some(FlowBlockRef { column: ci, block: bi });
+                            }
                         }
                     }
                 }
@@ -1770,6 +2296,8 @@ impl<'a> FlowBuilder<'a> {
             fonts: self.fonts.clone(),
             flow_columns: std::mem::take(&mut self.flow_columns),
             line_locs,
+            word_locs,
+            image_locs,
             scenes: Mutex::new(HashMap::new()),
         }
     }

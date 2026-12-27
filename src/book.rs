@@ -3,7 +3,7 @@
 //! lazily as tiles.
 
 use crate::decode::{self, ImageSource, Pyramid};
-use crate::epub::{Epub, EpubStyle, FlowLayout, FLOW_PAGE_BIT};
+use crate::epub::{AnchorLocation, Epub, EpubStyle, FlowLayout, FLOW_PAGE_BIT};
 use crate::pdf::Pdf;
 use crate::raster::{Affine, Canvas, Pixmap, Rect};
 use crate::search::SearchHit;
@@ -297,6 +297,27 @@ impl Document {
 
     pub fn current_flow_layout(&self) -> Option<Arc<FlowLayout>> {
         self.flow_layout.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Capture a typography-independent semantic anchor token for an EPUB at
+    /// page-space point `(x, y)` (fixed page units) on `page` in the current
+    /// layout. Delegates to [`Epub::anchor_at_point`]. Returns `None` for
+    /// non-EPUB documents and for points on pages without text or images.
+    pub fn anchor_token_at_page_point(&self, page: usize, x: f32, y: f32) -> Option<String> {
+        match &self.source {
+            Source::Epub(epub) => epub.anchor_at_point(page, x, y),
+            _ => None,
+        }
+    }
+
+    /// Resolve a canonical anchor token in an EPUB's current fixed-page
+    /// layout. Delegates to [`Epub::locate_anchor`]. Returns `None` for
+    /// non-EPUB documents, malformed tokens and tokens not in this book.
+    pub fn locate_anchor_fixed(&self, token: &str) -> Option<AnchorLocation> {
+        match &self.source {
+            Source::Epub(epub) => epub.locate_anchor(token),
+            _ => None,
+        }
     }
 
     /// Render one tile: `rect` is in display units, `scale` device px per unit.
