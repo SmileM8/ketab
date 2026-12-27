@@ -24,8 +24,10 @@ mod raster;
 mod search;
 mod settings;
 mod theme;
+mod text_settings;
 mod tiles;
 mod toc;
+mod ui_kit;
 mod util;
 mod zip;
 
