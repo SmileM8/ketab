@@ -26,6 +26,7 @@ mod settings;
 mod theme;
 mod text_settings;
 mod tiles;
+mod title_bar;
 mod toc;
 mod ui_kit;
 mod util;
@@ -126,12 +127,21 @@ fn main() -> eframe::Result<()> {
     }
     let path = args.iter().find(|a| !a.starts_with('-')).map(PathBuf::from);
 
+    // The title bar is part of the app: src/title_bar.rs paints the themed
+    // client-side chrome and provides the invisible edge/corner resize grips
+    // that winit's undecorated Windows windows would otherwise lack. The
+    // window stays opaque (no transparent-window artifacts) and keeps its
+    // size limits, icon, resizability and taskbar identity.
+    let viewport = eframe::egui::ViewportBuilder::default()
+        .with_inner_size([1150.0, 880.0])
+        .with_min_inner_size([560.0, 420.0])
+        .with_icon(logo::icon(256))
+        .with_title("Ketab")
+        .with_app_id("ketab")
+        .with_decorations(false)
+        .with_resizable(true);
     let options = eframe::NativeOptions {
-        viewport: eframe::egui::ViewportBuilder::default()
-            .with_inner_size([1150.0, 880.0])
-            .with_min_inner_size([560.0, 420.0])
-            .with_icon(logo::icon(256))
-            .with_title("Ketab"),
+        viewport,
         renderer: eframe::Renderer::Glow,
         vsync: true,
         multisampling: 0,
