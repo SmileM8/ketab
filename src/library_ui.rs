@@ -54,6 +54,11 @@ const TITLE_SIZE: f32 = 13.5;
 const AUTHOR_SIZE: f32 = 12.0;
 const CHIP_SIZE: f32 = 11.0;
 
+/// Empty-state copy for the Read view. Books land there only through the
+/// explicit right-click "Add to Read" action, never by being finished.
+const READ_EMPTY_TITLE: &str = "Nothing in Read yet";
+const READ_EMPTY_BODY: &str = "Right-click a book and choose “Add to Read”\nto collect it here.";
+
 // ---------------------------------------------------------------------------
 // Public contract
 // ---------------------------------------------------------------------------
@@ -879,8 +884,8 @@ impl LibraryUi {
                 }
                 LibraryFilter::Read => {
                     icon = NavIcon::Read;
-                    title.push_str("No finished books yet");
-                    body.push_str("Books you finish — or mark as read from the menu —\nwill be collected here.");
+                    title.push_str(READ_EMPTY_TITLE);
+                    body.push_str(READ_EMPTY_BODY);
                     buttons.push(EmptyButton { label: "Browse all books", style: ButtonStyle::Secondary, action: EmptyAction::ShowAll });
                 }
                 LibraryFilter::Deleted => {
@@ -1091,7 +1096,18 @@ impl LibraryUi {
                 pending.push(LibraryOp::ToggleFavorite { id: id.clone(), title: title.clone() });
                 ui.close_menu();
             }
-            if ui.button(if read { "Mark as unread" } else { "Mark as read" }).clicked() {
+            // The ONLY control that changes `LibraryBook::read`: the user has to
+            // right-click a card and explicitly add it to (or remove it from)
+            // the Read shelf. Opening a book or reading to the end never does.
+            if ui
+                .button(read_toggle_label(read))
+                .on_hover_text(if read {
+                    "Remove this book from the Read shelf. Your reading progress is kept."
+                } else {
+                    "Add this book to the Read shelf. Reading to the end does not do this automatically."
+                })
+                .clicked()
+            {
                 pending.push(LibraryOp::SetRead { id: id.clone(), title: title.clone(), read: !read });
                 ui.close_menu();
             }
@@ -1168,7 +1184,7 @@ impl LibraryUi {
                 LibraryOp::SetRead { id, title, read } => {
                     if library.set_read(&id, read) {
                         changed = true;
-                        message = Some(if read { format!("Marked “{title}” as read.") } else { format!("Marked “{title}” as unread.") });
+                        message = Some(read_toggle_message(&title, read));
                     }
                 }
                 LibraryOp::SetCategory { id, category, on, title } => {
@@ -1378,11 +1394,32 @@ impl LibraryUi {
 
 enum LibraryOp {
     ToggleFavorite { id: String, title: String },
+    /// Explicit right-click "Add to Read" / "Remove from Read" choice. It is
+    /// the only UI operation that changes [`LibraryBook::read`].
     SetRead { id: String, title: String, read: bool },
     SetCategory { id: String, title: String, category: String, on: bool },
     SoftDelete { id: String, title: String },
     Restore { id: String, title: String },
     RequestRemove { id: String, title: String },
+}
+
+/// Label of the right-click action that adds a book to, or removes it from,
+/// the Read shelf. Adding is always an explicit user choice.
+fn read_toggle_label(read: bool) -> &'static str {
+    if read {
+        "Remove from Read"
+    } else {
+        "Add to Read"
+    }
+}
+
+/// Confirmation toast after the [`read_toggle_label`] action changed the flag.
+fn read_toggle_message(title: &str, read: bool) -> String {
+    if read {
+        format!("Added “{title}” to Read.")
+    } else {
+        format!("Removed “{title}” from Read.")
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2168,14 +2205,14 @@ mod tests {
     }
 
     #[test]
-    fn worker_generates_and_caches_cover_from_epub() {
+    fn worker_generates_and_caches_cover_from_real_epub() {
         let dir = TempDir::new("worker-epub");
-        let epub = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("sample.epub");
-        let job = CoverJob { id: "lantern-epub-id".into(), path: epub, data_dir: dir.path.clone() };
+        let epub = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample.epub");
+        let job = CoverJob { id: "dune-epub-id".into(), path: epub, data_dir: dir.path.clone() };
         let img = produce_cover(&job).expect("the fixture EPUB has a cover image");
         assert_eq!(img.size, [COVER_W as usize, COVER_H as usize]);
         // Cache file was written and can be read back as straight RGBA PNG.
-        let saved = library::load_cover_png_from(&dir.path, "lantern-epub-id").expect("cover cached");
+        let saved = library::load_cover_png_from(&dir.path, "dune-epub-id").expect("cover cached");
         assert_eq!(saved.dimensions(), (COVER_W, COVER_H));
         // A second run takes the cache path and returns the same image.
         let img2 = produce_cover(&job).expect("cached cover");
@@ -2296,6 +2333,113 @@ mod tests {
                 assert!(unbroken.rows.len() <= 2);
             });
         });
+    }
+
+    #[test]
+    fn read_toggle_labels_and_empty_copy_point_at_the_explicit_right_click_action() {
+        // Not yet in Read: the context-menu action clearly offers "Add to Read".
+        assert_eq!(read_toggle_label(false), "Add to Read");
+        // Already in Read: the same slot offers "Remove from Read".
+        assert_eq!(read_toggle_label(true), "Remove from Read");
+        // Confirmation toasts after the explicit choice changed the flag.
+        assert_eq!(read_toggle_message("Dune", true), "Added “Dune” to Read.");
+        assert_eq!(read_toggle_message("Dune", false), "Removed “Dune” from Read.");
+        // The Read empty state teaches the right-click flow instead of
+        // promising that finished books are collected automatically.
+        assert!(READ_EMPTY_BODY.contains("Right-click"), "{}", READ_EMPTY_BODY);
+        assert!(READ_EMPTY_BODY.contains("Add to Read"), "{}", READ_EMPTY_BODY);
+        let copy = format!("{READ_EMPTY_TITLE}\n{READ_EMPTY_BODY}").to_lowercase();
+        for stale in ["finish", "mark as read", "mark as unread", "automatically"] {
+            assert!(!copy.contains(stale), "stale Read copy mentions “{stale}”: {copy}");
+        }
+    }
+
+    #[test]
+    fn only_the_explicit_set_read_action_toggles_read_saves_and_keeps_progress() {
+        let dir = TempDir::new("read-op");
+        let colors = ThemeColors::preset(ThemePreset::Day);
+        let mut state = LibraryUi::new();
+        let mut library = Library::load_from(&dir.path);
+        library.data.categories = vec!["Sci-Fi".into()];
+        // A missing file keeps the cover worker idle; the card and menu still
+        // exist for the record.
+        let mut b = book("a", "Dune", "Frank Herbert", dir.path.join("not-on-disk.epub"));
+        b.last_read_at = Some(500);
+        b.progress_page = 3;
+        b.progress_total = 10;
+        library.data.books.push(b);
+        library.save().unwrap();
+        assert!(!library.find("a").unwrap().read);
+
+        // Reading to the very end through the backend records progress only.
+        assert!(library.mark_opened("a", 99, 100));
+        library.save().unwrap();
+        assert!(!library.find("a").unwrap().read, "reading to the end never adds a book to Read");
+
+        // Rendering the grid in every relevant view never toggles read and
+        // never opens a book by itself.
+        let ctx = egui::Context::default();
+        for filter in [LibraryFilter::All, LibraryFilter::RecentlyRead, LibraryFilter::Read, LibraryFilter::Favorites, LibraryFilter::Deleted] {
+            state.filter = filter;
+            let actions = frame(&ctx, &mut state, &mut library, &colors, true, 0.0, (900.0, 650.0));
+            assert!(actions.is_empty(), "rendering emits no open action on its own");
+            assert!(!library.find("a").unwrap().read, "rendering must not toggle read");
+        }
+        // No single-click, double-click or keyboard shortcut toggles read:
+        // turning to the final page (page index 99 of 100) through the reading
+        // backend still leaves the flag untouched.
+        assert!(library.mark_opened("a", 99, 100));
+        library.save().unwrap();
+        assert!(!library.find("a").unwrap().read);
+        state.filter = LibraryFilter::All;
+
+        // None of the other context-menu operations touches the read flag.
+        state.apply_ops(
+            &mut library,
+            vec![
+                LibraryOp::ToggleFavorite { id: "a".into(), title: "Dune".into() },
+                LibraryOp::SetCategory { id: "a".into(), title: "Dune".into(), category: "Sci-Fi".into(), on: true },
+                LibraryOp::SoftDelete { id: "a".into(), title: "Dune".into() },
+                LibraryOp::Restore { id: "a".into(), title: "Dune".into() },
+                LibraryOp::RequestRemove { id: "a".into(), title: "Dune".into() },
+            ],
+        );
+        assert!(!library.find("a").unwrap().read, "only the Add to Read action may set read");
+        assert!(library.find("a").unwrap().favorite);
+        assert!(!library.find("a").unwrap().deleted);
+        assert_eq!(library.find("a").unwrap().categories, vec!["Sci-Fi".to_string()]);
+        assert!(state.confirm_remove_book.is_some(), "remove still asks for confirmation");
+        state.confirm_remove_book = None;
+
+        // Right-click → "Add to Read": sets the flag, saves immediately, confirms.
+        state.apply_ops(&mut library, vec![LibraryOp::SetRead { id: "a".into(), title: "Dune".into(), read: true }]);
+        assert!(library.find("a").unwrap().read);
+        assert!(!library.is_dirty(), "Add to Read saves the library");
+        assert_eq!(state.toast.as_ref().map(|t| t.text.as_str()), Some("Added “Dune” to Read."));
+        assert_eq!(Library::load_from(&dir.path).find("a").unwrap().read, true, "Add to Read is persisted");
+
+        // Reading on afterwards, including the last page, keeps it in Read.
+        assert!(library.mark_opened("a", 99, 100));
+        library.save().unwrap();
+        assert!(library.find("a").unwrap().read, "reading after Add to Read keeps the book in Read");
+        assert_eq!(library.find("a").unwrap().progress_page, 99);
+
+        // Right-click → "Remove from Read": clears the flag, keeps progress, saves.
+        state.apply_ops(&mut library, vec![LibraryOp::SetRead { id: "a".into(), title: "Dune".into(), read: false }]);
+        assert!(!library.find("a").unwrap().read);
+        assert!(!library.is_dirty(), "Remove from Read saves the library");
+        assert_eq!(state.toast.as_ref().map(|t| t.text.as_str()), Some("Removed “Dune” from Read."));
+        let reloaded = Library::load_from(&dir.path);
+        let a = reloaded.find("a").unwrap();
+        assert!(!a.read, "Remove from Read is persisted");
+        assert_eq!(a.progress_page, 99, "removing from Read keeps reading progress");
+        assert_eq!(a.progress_total, 100);
+        assert!(a.last_read_at.is_some(), "removing from Read keeps the last-read time");
+
+        // Later reading at the end still never re-adds the book to Read.
+        assert!(library.mark_opened("a", 99, 100));
+        library.save().unwrap();
+        assert!(!Library::load_from(&dir.path).find("a").unwrap().read, "reading after Remove from Read never re-adds the book");
     }
 }
 

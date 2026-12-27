@@ -74,6 +74,9 @@ pub struct LibraryBook {
     /// Normalised category names (subset of `LibraryData::categories`).
     pub categories: Vec<String>,
     pub favorite: bool,
+    /// Explicit "Read shelf" membership. It is `true` only after the user
+    /// chooses "Add to Read" from a library card's right-click menu; reading
+    /// progress (opening a book, reaching the last page) never changes it.
     pub read: bool,
     /// Soft-deleted books are kept out of every view except `Deleted`.
     pub deleted: bool,
@@ -486,8 +489,13 @@ impl Library {
     }
 
     /// Record that a book was opened/read up to `page` of `total` pages.
-    /// Updates the last-read time and marks the book read when the last page
-    /// is reached (`total > 0 && page + 1 >= total`).
+    /// Updates only the last-read time (`last_read_at`) and reading progress
+    /// (`progress_page`, `progress_total`), and marks the library dirty.
+    ///
+    /// Reaching the last page never changes [`LibraryBook::read`]: reading
+    /// progress and Read-shelf membership are independent. Only an explicit
+    /// [`Library::set_read`] (the right-click "Add to Read" / "Remove from
+    /// Read" action) adds a book to Read or removes it.
     pub fn mark_opened(&mut self, id: &str, page: usize, total: usize) -> bool {
         let Some(book) = self.data.books.iter_mut().find(|b| b.id == id) else {
             return false;
@@ -495,9 +503,6 @@ impl Library {
         book.last_read_at = Some(now_secs());
         book.progress_page = page;
         book.progress_total = total;
-        if total > 0 && page.saturating_add(1) >= total {
-            book.read = true;
-        }
         self.dirty.set(true);
         true
     }
@@ -511,7 +516,11 @@ impl Library {
         Some(state)
     }
 
-    /// Explicitly mark read/unread. Returns true when the flag changed.
+    /// Explicitly add a book to Read (`true`) or remove it (`false`). This is
+    /// the only operation that turns the read flag on/off during normal use
+    /// (imports merely preserve explicit flags already stored in a library
+    /// export). It never touches reading progress and returns true, marking
+    /// the library dirty, only when the flag actually changed.
     pub fn set_read(&mut self, id: &str, read: bool) -> bool {
         let Some(book) = self.data.books.iter_mut().find(|b| b.id == id) else {
             return false;
@@ -742,9 +751,10 @@ impl Library {
     ///   foreign file is rejected with a clear error and changes nothing.
     /// * New books are added (with embedded covers written to the cache when
     ///   no local cover exists). Existing books matched by id or canonical
-    ///   path are merged: categories are unioned, favorite/read are OR-ed,
-    ///   progress/last-read come from the more recent record, and the imported
-    ///   `deleted` flag is applied as given.
+    ///   path are merged: categories are unioned, the explicit favorite/read
+    ///   flags are OR-ed (never inferred from progress), progress/last-read
+    ///   come from the more recent record, and the imported `deleted` flag is
+    ///   applied as given.
     /// * Books not mentioned by the import are never removed or altered.
     /// * Invalid embedded covers are ignored (the cover is regenerated later).
     pub fn import_from(&mut self, path: &Path) -> Result<ImportReport, String> {
@@ -1320,8 +1330,12 @@ mod tests {
         }
     }
 
+    fn manifest(rel: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(rel)
+    }
+
     fn fixture(name: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join(name)
+        manifest("tests/fixtures").join(name)
     }
 
     fn epub_path() -> PathBuf {
@@ -1419,7 +1433,8 @@ mod tests {
         assert!(lib.set_book_category(&id, "Science Fiction", true));
         assert_eq!(lib.toggle_favorite(&id), Some(true));
         assert!(lib.mark_opened(&id, 4, 20));
-        lib.set_read(&id, false);
+        assert!(!lib.find(&id).unwrap().read, "reading progress alone does not add a book to Read");
+        assert!(lib.set_read(&id, true));
         lib.save().unwrap();
         assert!(!lib.is_dirty());
         assert!(lib.library_file().is_file());
@@ -1434,6 +1449,7 @@ mod tests {
         let book = back.find(&id).unwrap();
         assert_eq!(book.title, "The Lantern Atlas");
         assert_eq!(book.favorite, true);
+        assert_eq!(book.read, true, "the explicit Add to Read choice is persisted");
         assert_eq!(book.categories, vec!["Science Fiction".to_string()]);
         assert_eq!(book.progress_page, 4);
         assert_eq!(book.progress_total, 20);
@@ -1722,7 +1738,7 @@ mod tests {
         lib.toggle_favorite(&id);
         lib.soft_delete(&id);
         // add_book validates the file by opening it, so use a real supported
-        // file copy instead: a copy of the supplied PDF.
+        // file copy instead: a copy of the fixture PDF.
         let real = dir.path.join("copy.pdf");
         std::fs::copy(pdf_path(), &real).unwrap();
         let real_id = lib.add_book(&real).unwrap();
@@ -1756,42 +1772,114 @@ mod tests {
     }
 
     #[test]
-    fn mark_opened_tracks_progress_and_auto_marks_read_at_end() {
+    fn mark_opened_tracks_progress_and_never_changes_read_flag() {
         let dir = TempDir::new("progress");
         let mut lib = synthetic_library(&dir, vec![synthetic_book("a", "A", ""), synthetic_book("b", "B", "")]);
         assert!(!lib.mark_opened("ghost", 0, 10));
         assert!(lib.mark_opened("a", 0, 10));
+        assert!(lib.is_dirty(), "recording reading progress marks the library dirty");
         let a = lib.find("a").unwrap();
         assert_eq!(a.progress_page, 0);
         assert_eq!(a.progress_total, 10);
         assert!(a.last_read_at.is_some());
-        assert!(!a.read, "first page of ten is not finished");
+        assert!(!a.read, "reading the first page of ten does not add the book to Read");
         assert!(lib.mark_opened("a", 3, 10));
         assert_eq!(lib.find("a").unwrap().progress_page, 3);
         assert!(!lib.find("a").unwrap().read);
         assert!(lib.mark_opened("a", 8, 10));
-        assert!(!lib.find("a").unwrap().read, "9 of 10 is not the end");
-        // A larger document replaces the total; still not at the end.
+        assert!(!lib.find("a").unwrap().read, "9 of 10 does not add the book to Read");
+        // A larger document replaces the total; still not in Read.
         assert!(lib.mark_opened("a", 8, 30));
         assert!(!lib.find("a").unwrap().read);
         assert_eq!(lib.find("a").unwrap().progress_total, 30);
-        // Last page marks read automatically.
+        // The last page updates progress only. It must NEVER add the book to Read.
         assert!(lib.mark_opened("a", 29, 30));
         let a = lib.find("a").unwrap();
-        assert!(a.read);
+        assert!(!a.read, "reaching the very last page must not mark the book as read");
         assert_eq!(a.progress_page, 29);
+        assert_eq!(a.progress_total, 30);
+        assert!(a.last_read_at.is_some());
         assert!((a.progress_fraction() - 1.0).abs() < 1e-6);
-        // Unknown total never auto-marks.
+        assert_eq!(lib.count_for(&LibraryFilter::Read), 0, "Read stays empty until the user adds a book");
+        assert_eq!(lib.count_for(&LibraryFilter::RecentlyRead), 1, "reading still feeds Recently Read");
+        assert!(lib.mark_opened("a", 0, 30));
+        assert!(!lib.find("a").unwrap().read, "re-reading from the start keeps read=false");
+        assert!(lib.mark_opened("a", 29, 30));
+        assert!(!lib.find("a").unwrap().read);
+        // Unknown total never adds a book to Read either.
         assert!(lib.mark_opened("b", 0, 0));
         assert!(!lib.find("b").unwrap().read);
         assert_eq!(lib.find("b").unwrap().progress_fraction(), 0.0);
-        // A book can still be marked read manually before the end.
+
+        // "Add to Read" is an explicit choice and may happen before the end...
         assert!(lib.mark_opened("b", 1, 50));
         assert!(lib.set_read("b", true));
         assert!(lib.find("b").unwrap().read);
-        // Opening an already finished book keeps read=true.
-        assert!(lib.mark_opened("a", 0, 30));
+        assert!(!lib.set_read("b", true), "adding the same book again is a no-op");
+        // ...and reading afterwards, even to the end, leaves it in Read.
+        assert!(lib.mark_opened("b", 49, 50));
+        let b = lib.find("b").unwrap();
+        assert!(b.read, "reading after Add to Read keeps the book in Read");
+        assert_eq!(b.progress_page, 49);
+        assert_eq!(b.progress_total, 50);
+        assert!(lib.mark_opened("b", 0, 50));
+        assert!(lib.find("b").unwrap().read);
+
+        // "Remove from Read" is equally explicit and sticks across further
+        // reading, including reaching the last page again.
+        assert!(lib.set_read("b", false));
+        assert!(!lib.find("b").unwrap().read);
+        assert!(lib.mark_opened("b", 49, 50));
+        let b = lib.find("b").unwrap();
+        assert!(!b.read, "reading again after Remove from Read never re-adds the book");
+        assert_eq!(b.progress_page, 49);
+        assert_eq!(b.progress_total, 50);
+        assert_eq!(lib.count_for(&LibraryFilter::Read), 0);
+
+        // Progress and the explicit flag both survive a save/reload cycle.
+        assert!(lib.set_read("a", true));
+        lib.save().unwrap();
+        assert!(!lib.is_dirty());
+        let back = Library::load_from(&dir.path);
+        let a = back.find("a").unwrap();
+        assert!(a.read, "the explicit Add to Read flag is persisted");
+        assert_eq!(a.progress_page, 29);
+        assert_eq!(a.progress_total, 30);
+        assert!(a.last_read_at.is_some());
+        assert!(!back.find("b").unwrap().read, "the explicit Remove from Read flag is persisted");
+        assert_eq!(back.find("b").unwrap().progress_page, 49);
+        assert_eq!(back.count_for(&LibraryFilter::Read), 1);
+    }
+
+    #[test]
+    fn set_read_marks_dirty_and_roundtrips_through_save() {
+        let dir = TempDir::new("explicit-read");
+        let mut lib = synthetic_library(&dir, vec![synthetic_book("a", "A", "")]);
+        lib.save().unwrap();
+        assert!(!lib.is_dirty());
+        assert!(!lib.find("a").unwrap().read);
+        // Unknown ids are ignored and do not dirty the library.
+        assert!(!lib.set_read("ghost", true));
+        assert!(!lib.is_dirty());
+        // Adding to Read flags the library for saving.
+        assert!(lib.set_read("a", true));
+        assert!(lib.is_dirty(), "set_read(true) marks the library dirty");
         assert!(lib.find("a").unwrap().read);
+        lib.save().unwrap();
+        assert!(!lib.is_dirty());
+        // Repeating the same state is a no-op.
+        assert!(!lib.set_read("a", true));
+        assert!(!lib.is_dirty(), "set_read to the current state leaves the library clean");
+        assert!(Library::load_from(&dir.path).find("a").unwrap().read, "Add to Read survives save");
+        // Removing from Read also marks dirty and is saved.
+        assert!(lib.set_read("a", false));
+        assert!(lib.is_dirty(), "set_read(false) marks the library dirty");
+        assert!(!lib.find("a").unwrap().read);
+        lib.save().unwrap();
+        assert!(!lib.is_dirty());
+        assert!(!Library::load_from(&dir.path).find("a").unwrap().read, "Remove from Read survives save");
+        assert!(!lib.set_read("a", false));
+        assert!(!lib.is_dirty());
     }
 
     #[test]
@@ -2084,6 +2172,70 @@ mod tests {
         assert_eq!(a.deleted, true, "imported deleted flag is applied as given");
         assert_eq!(dst.count_for(&LibraryFilter::All), 0);
         assert_eq!(dst.count_for(&LibraryFilter::Deleted), 1);
+    }
+
+    #[test]
+    fn import_preserves_explicit_read_flags_and_never_infers_read_from_progress() {
+        let src_dir = TempDir::new("no-infer-src");
+        let fresh_dir = TempDir::new("no-infer-fresh");
+        let merge_dir = TempDir::new("no-infer-merge");
+        let out_dir = TempDir::new("no-infer-out");
+        let mut src = synthetic_library(
+            &src_dir,
+            vec![synthetic_book("finished", "Finished But Not Added", ""), synthetic_book("added", "Explicitly Added", "")],
+        );
+        // `finished` was read to the very last page but never explicitly added
+        // to Read; `added` was explicitly added before being read.
+        src.data.books[0].last_read_at = Some(2_000);
+        src.data.books[0].progress_page = 9;
+        src.data.books[0].progress_total = 10;
+        assert!(!src.data.books[0].read);
+        src.data.books[1].read = true;
+        src.data.books[1].last_read_at = Some(1_500);
+        src.data.books[1].progress_page = 2;
+        src.data.books[1].progress_total = 10;
+        let path = out_dir.path.join("read-flags.json");
+        src.export_to(&path).unwrap();
+
+        // Import into a fresh library: last-page progress is kept but read
+        // stays false; only the explicit read=true flag comes back as true.
+        let mut fresh = empty_library(&fresh_dir);
+        fresh.import_from(&path).unwrap();
+        let finished = fresh.find("finished").unwrap();
+        assert_eq!(finished.progress_page, 9);
+        assert_eq!(finished.progress_total, 10);
+        assert!(!finished.read, "an export at the last page without an explicit flag must not enter Read");
+        assert!(fresh.find("added").unwrap().read, "explicit read=true flags survive import");
+        assert_eq!(fresh.count_for(&LibraryFilter::Read), 1);
+        assert_eq!(fresh.count_for(&LibraryFilter::RecentlyRead), 2);
+
+        // Merging into local records follows the same rule: progress comes
+        // from the newer record, read is only the OR of explicit flags, and
+        // reading to the end afterwards does not set it.
+        let mut dst = synthetic_library(
+            &merge_dir,
+            vec![
+                synthetic_book("finished", "Finished But Not Added", ""),
+                synthetic_book("added", "Explicitly Added", ""),
+            ],
+        );
+        dst.data.books[0].last_read_at = Some(1_000);
+        dst.data.books[0].progress_page = 4;
+        dst.data.books[0].progress_total = 10;
+        dst.data.books[1].last_read_at = Some(3_000);
+        dst.data.books[1].progress_page = 8;
+        dst.data.books[1].progress_total = 10;
+        assert!(!dst.data.books[1].read);
+        let rep = dst.import_from(&path).unwrap();
+        assert_eq!(rep.merged, 2);
+        let finished = dst.find("finished").unwrap();
+        assert_eq!(finished.progress_page, 9, "newer imported progress is merged");
+        assert!(!finished.read, "merging progress never turns the read flag on");
+        let added = dst.find("added").unwrap();
+        assert_eq!(added.progress_page, 8, "newer local progress is kept");
+        assert!(added.read, "the imported explicit read=true flag is OR-ed in");
+        assert!(dst.mark_opened("finished", 9, 10));
+        assert!(!dst.find("finished").unwrap().read, "reading to the end after import still does not add the book to Read");
     }
 
     #[test]
