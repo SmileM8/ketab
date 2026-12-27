@@ -3,7 +3,7 @@
 //! lazily as tiles.
 
 use crate::decode::{self, ImageSource, Pyramid};
-use crate::epub::{Epub, EpubStyle};
+use crate::epub::{Epub, EpubStyle, FlowLayout, FLOW_PAGE_BIT};
 use crate::pdf::Pdf;
 use crate::raster::{Affine, Canvas, Pixmap, Rect};
 use crate::search::SearchHit;
@@ -67,6 +67,9 @@ pub struct Document {
     source: Source,
     sizes: Mutex<Vec<Option<(u32, u32)>>>,
     rasters: Mutex<Cache<usize, PyramidCell>>,
+    /// Latest whole-screen Flow layout. Virtual tile pages with
+    /// [`FLOW_PAGE_BIT`] set render columns from this layout.
+    flow_layout: Mutex<Option<Arc<FlowLayout>>>,
 }
 
 impl Document {
@@ -117,6 +120,7 @@ impl Document {
             source: Source::Pdf(pdf),
             sizes: Mutex::new(Vec::new()),
             rasters: Mutex::new(Cache::new(decode::cache_page_limit(false))),
+            flow_layout: Mutex::new(None),
         })
     }
 
@@ -143,6 +147,7 @@ impl Document {
             source: Source::Epub(epub),
             sizes: Mutex::new(Vec::new()),
             rasters: Mutex::new(Cache::new(decode::cache_page_limit(false))),
+            flow_layout: Mutex::new(None),
         })
     }
 
@@ -161,6 +166,7 @@ impl Document {
             source: Source::Raster(ImageSource::File(path.to_path_buf())),
             sizes: Mutex::new(vec![Some(size)]),
             rasters: Mutex::new(Cache::new(decode::cache_page_limit(false))),
+            flow_layout: Mutex::new(None),
         })
     }
 
@@ -198,6 +204,7 @@ impl Document {
             source: Source::Comic { sources },
             sizes: Mutex::new(vec![None; count]),
             rasters: Mutex::new(Cache::new(decode::cache_page_limit(true))),
+            flow_layout: Mutex::new(None),
         })
     }
 
@@ -249,6 +256,7 @@ impl Document {
             source: Source::Comic { sources },
             sizes: Mutex::new(vec![None; count]),
             rasters: Mutex::new(Cache::new(decode::cache_page_limit(true))),
+            flow_layout: Mutex::new(None),
         })
     }
 
@@ -257,7 +265,38 @@ impl Document {
     }
 
     pub fn page_size(&self, index: usize) -> (f32, f32) {
+        if index & FLOW_PAGE_BIT as usize != 0 {
+            return match self.flow_layout.lock().ok().and_then(|g| g.clone()) {
+                Some(layout) => (layout.col_w, layout.col_h),
+                None => (560.0, 900.0),
+            };
+        }
         self.pages.get(index).copied().unwrap_or((1000.0, 1400.0))
+    }
+
+    /// True for reflowable EPUB documents, the only format with a Flow layout.
+    pub fn supports_flow(&self) -> bool {
+        matches!(self.source, Source::Epub(_))
+    }
+
+    /// Build a whole-book Flow layout using the document's current typography.
+    pub fn make_flow_layout(&self, col_w: f32, col_h: f32, columns_per_row: usize) -> Option<FlowLayout> {
+        match &self.source {
+            Source::Epub(epub) => Some(epub.flow_layout(col_w, col_h, columns_per_row)),
+            _ => None,
+        }
+    }
+
+    /// Publish (or clear) the active Flow layout so worker tiles can render its
+    /// columns through the normal `render_tile_styled` path.
+    pub fn set_flow_layout(&self, layout: Option<Arc<FlowLayout>>) {
+        if let Ok(mut guard) = self.flow_layout.lock() {
+            *guard = layout;
+        }
+    }
+
+    pub fn current_flow_layout(&self) -> Option<Arc<FlowLayout>> {
+        self.flow_layout.lock().ok().and_then(|g| g.clone())
     }
 
     /// Render one tile: `rect` is in display units, `scale` device px per unit.
@@ -276,6 +315,14 @@ impl Document {
         dh: usize,
         style: RenderStyle,
     ) -> Canvas {
+        if page & FLOW_PAGE_BIT as usize != 0 {
+            let column = page & !(FLOW_PAGE_BIT as usize);
+            if let Some(layout) = self.current_flow_layout() {
+                let scene = layout.scene(column);
+                return scene.render_with_style(&Affine::IDENTITY, rect, scale, dw, dh, style);
+            }
+            return Canvas::new(dw, dh, style.paper_rgba());
+        }
         match &self.source {
             Source::Pdf(pdf) => match pdf.scene(page) {
                 Ok(scene) => scene.render_with_style(

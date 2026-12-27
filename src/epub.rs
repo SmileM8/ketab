@@ -373,6 +373,81 @@ impl Epub {
         Ok(scene)
     }
 
+    /// Reflow the whole book into parallel columns (screen pages) of `col_w`
+    /// by `col_h` page units. `columns_per_row` is clamped to `1..=8`; sizes
+    /// are clamped to sensible positive ranges. Chapters flow continuously in
+    /// reading order; the only break between them is the paragraph boundary.
+    ///
+    /// The returned layout owns its words and can be shared (it is `Send + Sync`);
+    /// column scenes are built lazily and cached by [`FlowLayout::scene`].
+    /// The EPUB itself is only read, never mutated.
+    #[allow(dead_code)] // public API consumed by the reader's flow mode
+    pub fn flow_layout(&self, col_w: f32, col_h: f32, columns_per_row: usize) -> FlowLayout {
+        let col_w = clamp_flow_dim(col_w, FLOW_COL_W_RANGE.0, FLOW_COL_W_RANGE.1, FLOW_COL_W_FALLBACK);
+        let col_h = clamp_flow_dim(col_h, FLOW_COL_H_RANGE.0, FLOW_COL_H_RANGE.1, FLOW_COL_H_FALLBACK);
+        let columns = columns_per_row.clamp(1, FLOW_MAX_COLUMNS);
+        let total_source_pages = self.pages.len();
+        let last_page = total_source_pages.saturating_sub(1);
+
+        // Global fixed-page index of each chapter's first page.
+        let mut chapter_base = vec![usize::MAX; self.chapters.len()];
+        for (global, &(ci, _)) in self.pages.iter().enumerate() {
+            if let Some(slot) = chapter_base.get_mut(ci as usize) {
+                if *slot == usize::MAX {
+                    *slot = global;
+                }
+            }
+        }
+        for slot in &mut chapter_base {
+            if *slot == usize::MAX {
+                *slot = last_page;
+            }
+        }
+
+        let mut builder = FlowBuilder::new(&self.fonts, col_w, col_h, columns);
+        let mut item_page: Vec<u32> = Vec::new();
+        for (ci, chapter) in self.chapters.iter().enumerate() {
+            // Derive item -> original page from the chapter's fixed pages.
+            item_page.clear();
+            item_page.resize(chapter.items.len(), 0);
+            for (page_idx, page) in chapter.pages.iter().enumerate() {
+                for &idx in &page.items {
+                    if let Some(slot) = item_page.get_mut(idx) {
+                        *slot = page_idx as u32;
+                    }
+                }
+            }
+            let base = chapter_base.get(ci).copied().unwrap_or(last_page);
+            for (idx, item) in chapter.items.iter().enumerate() {
+                let within = item_page.get(idx).copied().unwrap_or(0) as usize;
+                let source_page = base.saturating_add(within).min(last_page) as u32;
+                match item {
+                    Item::Line(line) => {
+                        if line.words.is_empty() {
+                            // Blank placeholder line of an empty chapter.
+                            continue;
+                        }
+                        for word in &line.words {
+                            builder.feed_word(word.run, &word.text, word.width, word.cont, source_page);
+                        }
+                        // Original wrapped lines were justified (stretch > 0);
+                        // the last line of a paragraph (or a <br>/block break)
+                        // is not. Re-join the whole paragraph in flow.
+                        if line.stretch == 0.0 {
+                            builder.finish_paragraph();
+                        }
+                    }
+                    Item::Image(im) => {
+                        builder.finish_paragraph();
+                        builder.emit_image(&im.pix, source_page);
+                    }
+                }
+            }
+            builder.finish_paragraph();
+        }
+        builder.finish(total_source_pages)
+    }
+
     /// Decoded cover image selected from the package metadata (or a sensible
     /// image-chapter fallback), for library thumbnails.
     pub fn cover_pixmap(&self) -> Option<Arc<Pixmap>> {
@@ -558,6 +633,11 @@ struct Word {
     run: Run,
     text: String,
     width: f32,
+    /// True when this piece continues the previous word: long words are split
+    /// by characters while laying out the fixed page, and flow layout joins
+    /// those pieces with letter spacing instead of a word gap.
+    #[allow(dead_code)]
+    cont: bool,
 }
 
 struct Line {
@@ -787,13 +867,15 @@ fn layout_chapter(
                         let mut piece = String::new();
                         let mut piece_w = 0.0f32;
                         let mut piece_chars = 0usize;
+                        let mut piece_cont = false;
                         for c in word_text.chars() {
                             let cw = fonts.char_advance(&word_run, c);
                             let next_w = if piece_chars == 0 { cw } else { piece_w + ls + cw };
                             if piece_chars > 0 && next_w > max_w {
-                                words.push(Word { run: word_run, text: std::mem::take(&mut piece), width: piece_w });
+                                words.push(Word { run: word_run, text: std::mem::take(&mut piece), width: piece_w, cont: piece_cont });
                                 piece_chars = 0;
                                 piece_w = cw;
+                                piece_cont = true;
                             } else {
                                 piece_w = next_w;
                             }
@@ -801,10 +883,10 @@ fn layout_chapter(
                             piece_chars += 1;
                         }
                         if !piece.is_empty() {
-                            words.push(Word { run: word_run, text: piece, width: piece_w });
+                            words.push(Word { run: word_run, text: piece, width: piece_w, cont: piece_cont });
                         }
                     } else {
-                        words.push(Word { run: word_run, text: word_text, width });
+                        words.push(Word { run: word_run, text: word_text, width, cont: false });
                     }
                 }
             }
@@ -1082,6 +1164,615 @@ fn glyph_path(face: &ab_glyph::FontArc, gid: ab_glyph::GlyphId, m: &Affine) -> O
     }
     path.close();
     Some(path)
+}
+
+// ---------------------------------------------------------------------------
+// Whole-book reflow ("flow") layout
+// ---------------------------------------------------------------------------
+
+/// High bit set in virtual page indices used for flow columns.
+#[allow(dead_code)]
+pub const FLOW_PAGE_BIT: u32 = 0x8000_0000;
+
+#[allow(dead_code)]
+const FLOW_COL_W_RANGE: (f32, f32) = (80.0, 12_000.0);
+#[allow(dead_code)]
+const FLOW_COL_H_RANGE: (f32, f32) = (100.0, 40_000.0);
+#[allow(dead_code)]
+const FLOW_COL_W_FALLBACK: f32 = 560.0;
+#[allow(dead_code)]
+const FLOW_COL_H_FALLBACK: f32 = 900.0;
+#[allow(dead_code)]
+const FLOW_MAX_COLUMNS: usize = 8;
+/// Slack (page units) allowed when deciding that a word just fits a line.
+#[allow(dead_code)]
+const FLOW_FIT_EPS: f32 = 1e-3;
+/// Soft limit on lazily built column scenes kept per layout.
+#[allow(dead_code)]
+const FLOW_SCENE_CACHE_MAX: usize = 128;
+/// Near-black ink so the renderer maps it to the theme colour, like fixed pages.
+#[allow(dead_code)]
+const FLOW_PAINT: [u8; 4] = [24, 22, 20, 255];
+
+/// Position and size of one line or image block inside a flow column.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlowPos {
+    /// Zero-based flow column (virtual page).
+    pub column: usize,
+    /// Top of the line/image block inside that column, in column units.
+    pub y: f32,
+    /// Height of that line/image block in column units.
+    pub height: f32,
+    /// Global word ordinal: first word on the line, or the next word for an image block.
+    pub word: u32,
+    /// Zero-based original fixed page index this block came from.
+    pub source_page: usize,
+}
+
+/// Word and source-page range covered by one flow column.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlowColumnInfo {
+    /// First original fixed page contributing a block to this column.
+    pub first_source_page: usize,
+    /// Last original fixed page contributing a block to this column.
+    pub last_source_page: usize,
+    /// First word ordinal in this column (inclusive).
+    pub start_word: u32,
+    /// One past the last word ordinal in this column (exclusive).
+    pub end_word: u32,
+}
+
+/// Font-metric-width of a word inside a flow column. Character-split pieces of
+/// one long word keep adjacent ordinals and are flagged with `cont`.
+#[allow(dead_code)]
+struct FlowWord {
+    run: Run,
+    text: Box<str>,
+    width: f32,
+    /// Continues the previous word: join with letter spacing, not a word gap.
+    cont: bool,
+    source_page: u32,
+}
+
+#[allow(dead_code)]
+struct FlowLine {
+    words: Vec<FlowWord>,
+    baseline: f32,
+}
+
+#[allow(dead_code)]
+struct FlowImage {
+    pix: Arc<Pixmap>,
+    x: f32,
+    w: f32,
+    h: f32,
+}
+
+#[allow(dead_code)]
+enum FlowBlockKind {
+    Line(FlowLine),
+    Image(FlowImage),
+}
+
+/// One laid-out line or inline image inside a column.
+#[allow(dead_code)]
+struct FlowBlock {
+    y: f32,
+    height: f32,
+    /// First global word ordinal on a line; the next word ordinal for an image.
+    word: u32,
+    /// One past the last word ordinal on a line; equal to `word` for an image.
+    word_end: u32,
+    source_page: u32,
+    kind: FlowBlockKind,
+}
+
+#[allow(dead_code)]
+impl FlowBlock {
+    fn pos(&self, column: usize) -> FlowPos {
+        FlowPos {
+            column,
+            y: self.y,
+            height: self.height,
+            word: self.word,
+            source_page: self.source_page as usize,
+        }
+    }
+}
+
+#[allow(dead_code)]
+struct FlowColumn {
+    blocks: Vec<FlowBlock>,
+    info: FlowColumnInfo,
+}
+
+#[allow(dead_code)]
+impl FlowColumn {
+    fn empty() -> Self {
+        Self {
+            blocks: Vec::new(),
+            info: FlowColumnInfo { first_source_page: 0, last_source_page: 0, start_word: 0, end_word: 0 },
+        }
+    }
+}
+
+/// Binary-search key for `locate_word`: one per text line, in reading order.
+#[allow(dead_code)]
+#[derive(Clone, Copy)]
+struct FlowLineLoc {
+    column: u32,
+    block: u32,
+    /// Exclusive end of the line's word range; strictly increasing.
+    word_end: u32,
+}
+
+/// Whole-book reflow result: the book flattened into parallel columns of
+/// `col_w` by `col_h` page units. Cheap to share behind an `Arc`; column
+/// scenes are built on first use and cached.
+#[allow(dead_code)]
+pub struct FlowLayout {
+    /// Column content width in page units (clamped to `80..=12000`).
+    pub col_w: f32,
+    /// Column content height in page units (clamped to `100..=40000`).
+    pub col_h: f32,
+    /// Columns per row (clamped to `1..=8`).
+    pub columns: usize,
+    /// Total flow columns (virtual pages); always at least 1.
+    pub column_count: usize,
+    /// `ceil(column_count / columns)`, at least 1.
+    pub rows: usize,
+    /// Total global word (or character-split word fragment) count.
+    pub total_words: u32,
+    /// Original fixed-page count.
+    pub total_source_pages: usize,
+    fonts: Fonts,
+    flow_columns: Vec<FlowColumn>,
+    line_locs: Vec<FlowLineLoc>,
+    scenes: Mutex<HashMap<usize, Arc<Scene>>>,
+}
+
+#[allow(dead_code)]
+impl FlowLayout {
+    /// Build (and cache) the vector scene for one flow column, in local column
+    /// coordinates `(0..col_w, 0..col_h)`. Text is drawn with the fixed pages'
+    /// near-black fill so the renderer maps it to the theme ink; images use
+    /// `Draw::Image`; every draw is clipped to `(0, 0, col_w, col_h)`.
+    /// An out-of-range column yields an empty scene.
+    pub fn scene(&self, column: usize) -> Arc<Scene> {
+        if let Ok(guard) = self.scenes.lock() {
+            if let Some(scene) = guard.get(&column) {
+                return scene.clone();
+            }
+        }
+        let scene = Arc::new(self.build_column_scene(column));
+        if let Ok(mut guard) = self.scenes.lock() {
+            if guard.len() >= FLOW_SCENE_CACHE_MAX {
+                guard.clear();
+            }
+            guard.insert(column, scene.clone());
+        }
+        scene
+    }
+
+    fn build_column_scene(&self, column: usize) -> Scene {
+        let mut scene = Scene { draws: Vec::new(), images: Vec::new() };
+        let Some(col) = self.flow_columns.get(column) else { return scene; };
+        let clip = Rect::new(0.0, 0.0, self.col_w, self.col_h);
+        let ls = self.fonts.letter_spacing();
+        for block in &col.blocks {
+            match &block.kind {
+                FlowBlockKind::Line(line) => {
+                    let baseline = block.y + line.baseline;
+                    let mut wx = 0.0f32;
+                    for (i, word) in line.words.iter().enumerate() {
+                        let (face, upem) = self.fonts.face(word.run.bold, word.run.italic);
+                        let upem = upem.max(1.0);
+                        let scale = word.run.size / upem;
+                        let mut offset = 0.0f32;
+                        let count = word.text.chars().count();
+                        for (ci, c) in word.text.chars().enumerate() {
+                            let gid = face.glyph_id(c);
+                            let m = Affine::translate(wx + offset, baseline).mul(Affine::scale(scale, -scale));
+                            if let Some(path) = glyph_path(face, gid, &m) {
+                                let bounds = path.bounds();
+                                if !bounds.is_empty() {
+                                    scene.draws.push(Draw::Fill {
+                                        path: Arc::new(path),
+                                        color: FLOW_PAINT,
+                                        alpha: 1.0,
+                                        clip,
+                                        bounds,
+                                    });
+                                }
+                            }
+                            offset += face.h_advance_unscaled(gid) / upem * word.run.size;
+                            if ci + 1 < count {
+                                offset += ls;
+                            }
+                        }
+                        if let Some(next) = line.words.get(i + 1) {
+                            wx += word.width + if next.cont { ls } else { next.run.size * SPACE_EM + ls };
+                        }
+                    }
+                }
+                FlowBlockKind::Image(im) => {
+                    let idx = scene.images.len() as u32;
+                    scene.images.push(Arc::new(SceneImage { pix: im.pix.clone(), alpha: 1.0, mask: None }));
+                    let unit = Affine::translate(im.x, block.y).mul(Affine::scale(im.w, im.h));
+                    scene.draws.push(Draw::Image {
+                        index: idx,
+                        unit,
+                        alpha: 1.0,
+                        clip,
+                        bounds: Rect::new(im.x, block.y, im.x + im.w, block.y + im.h),
+                    });
+                }
+            }
+        }
+        scene
+    }
+
+    /// First line/image block intersecting vertical position `y_units` in a
+    /// column (typically the viewport top). If `y_units` falls in a gap the
+    /// next block at/below it is chosen; if none remain, the last block of the
+    /// column is chosen. An empty column falls back to the nearest previous
+    /// non-empty column. Out-of-range columns and fully blank flows return `None`.
+    pub fn anchor_at(&self, column: usize, y_units: f32) -> Option<FlowPos> {
+        if column >= self.flow_columns.len() {
+            return None;
+        }
+        let mut target_col = column;
+        if self.flow_columns[target_col].blocks.is_empty() {
+            target_col = (0..target_col).rev().find(|&ci| !self.flow_columns[ci].blocks.is_empty())?;
+            return self.flow_columns[target_col].blocks.first().map(|b| b.pos(target_col));
+        }
+        // NaN and negative offsets behave like the top of the column.
+        let y = if y_units.is_nan() || y_units < 0.0 { 0.0 } else { y_units };
+        let blocks = &self.flow_columns[target_col].blocks;
+        // Blocks are ordered top-to-bottom and never overlap: the first one
+        // whose bottom lies below `y` is the block intersecting `y` or the
+        // next one down when `y` is in a gap.
+        let idx = blocks.partition_point(|b| b.y + b.height <= y);
+        let block = match blocks.get(idx) {
+            Some(block) => block,
+            None => blocks.last()?,
+        };
+        Some(block.pos(target_col))
+    }
+
+    /// Locate the text line containing global word ordinal `word`. Ordinals
+    /// past the end clamp to the last text line. For a flow without any words
+    /// (image-only cover), the first image block is returned; a blank flow
+    /// returns `None`.
+    pub fn locate_word(&self, word: u32) -> Option<FlowPos> {
+        if self.total_words == 0 || self.line_locs.is_empty() {
+            return self.flow_columns.iter().enumerate().find_map(|(ci, col)| col.blocks.first().map(|b| b.pos(ci)));
+        }
+        let target = word.min(self.total_words - 1);
+        let loc = *self.line_locs.get(self.line_locs.partition_point(|l| l.word_end <= target))?;
+        let block = self.flow_columns.get(loc.column as usize)?.blocks.get(loc.block as usize)?;
+        Some(block.pos(loc.column as usize))
+    }
+
+    /// Jump target for an original fixed page (TOC/notes/search): the first
+    /// block whose `source_page` is `page`, or - when that page has no block
+    /// (blank, or text merged into a neighbouring block) - the first block
+    /// whose `source_page` is greater, else the last available block. Cover
+    /// page 0 resolves to its image block. Returns `None` for a blank flow.
+    pub fn locate_page(&self, page: usize) -> Option<FlowPos> {
+        // Source pages are non-decreasing across columns and blocks.
+        let first_col = self.flow_columns.partition_point(|col| col.info.last_source_page < page);
+        for ci in first_col..self.flow_columns.len() {
+            let col = &self.flow_columns[ci];
+            if col.blocks.is_empty() {
+                continue;
+            }
+            let bi = col.blocks.partition_point(|b| (b.source_page as usize) < page);
+            if let Some(block) = col.blocks.get(bi) {
+                return Some(block.pos(ci));
+            }
+        }
+        for (ci, col) in self.flow_columns.iter().enumerate().rev() {
+            if let Some(block) = col.blocks.last() {
+                return Some(block.pos(ci));
+            }
+        }
+        None
+    }
+
+    /// Word and source-page range covered by `column`.
+    pub fn column_info(&self, column: usize) -> Option<FlowColumnInfo> {
+        self.flow_columns.get(column).map(|c| c.info)
+    }
+}
+
+#[allow(dead_code)]
+fn clamp_flow_dim(value: f32, lo: f32, hi: f32, fallback: f32) -> f32 {
+    if value.is_nan() {
+        fallback.clamp(lo, hi)
+    } else {
+        value.clamp(lo, hi)
+    }
+}
+
+/// Streaming builder for one [`FlowLayout`]: re-breaks original words into
+/// paragraphs, wraps them to the column width and paginates blocks greedily.
+#[allow(dead_code)]
+struct FlowBuilder<'a> {
+    fonts: &'a Fonts,
+    col_w: f32,
+    col_h: f32,
+    columns: usize,
+    spacing: f32,
+    ls: f32,
+    image_gap: f32,
+    flow_columns: Vec<FlowColumn>,
+    /// Y cursor inside the current (last) column.
+    y: f32,
+    /// Next global word ordinal.
+    next_word: u32,
+    /// Words accumulated for the line currently being wrapped.
+    line_words: Vec<FlowWord>,
+    line_w: f32,
+}
+
+#[allow(dead_code)]
+impl<'a> FlowBuilder<'a> {
+    fn new(fonts: &'a Fonts, col_w: f32, col_h: f32, columns: usize) -> Self {
+        Self {
+            fonts,
+            col_w,
+            col_h,
+            columns: columns.clamp(1, FLOW_MAX_COLUMNS),
+            spacing: fonts.spacing(),
+            ls: fonts.letter_spacing(),
+            image_gap: fonts.image_gap(),
+            flow_columns: vec![FlowColumn::empty()],
+            y: 0.0,
+            next_word: 0,
+            line_words: Vec::new(),
+            line_w: 0.0,
+        }
+    }
+
+    /// Horizontal gap before `next` when it follows another word on a line.
+    fn gap_before(&self, next: &FlowWord) -> f32 {
+        if next.cont {
+            // Piece of the same character-split word: only letter spacing.
+            self.ls
+        } else {
+            self.fonts.space_gap(next.run.size)
+        }
+    }
+
+    fn current_column_has_content(&self) -> bool {
+        self.flow_columns.last().map(|c| !c.blocks.is_empty()).unwrap_or(false)
+    }
+
+    /// Feed one original fixed-page word (already measured with `fonts`).
+    fn feed_word(&mut self, run: Run, text: &str, width: f32, cont: bool, source_page: u32) {
+        if text.is_empty() {
+            return;
+        }
+        let token = FlowWord {
+            run,
+            text: text.into(),
+            width: if width.is_finite() { width.max(0.0) } else { 0.0 },
+            cont,
+            source_page,
+        };
+        if token.width > self.col_w + FLOW_FIT_EPS {
+            self.feed_long_token(token);
+        } else {
+            self.push_token(token);
+        }
+    }
+
+    /// Append a token that fits the column width on its own, wrapping first
+    /// when it does not fit after the words already on the current line.
+    fn push_token(&mut self, token: FlowWord) {
+        if self.line_words.is_empty() {
+            self.line_w = token.width;
+            self.line_words.push(token);
+            return;
+        }
+        let gap = self.gap_before(&token);
+        if self.line_w + gap + token.width <= self.col_w + FLOW_FIT_EPS {
+            self.line_w += gap + token.width;
+            self.line_words.push(token);
+        } else {
+            self.finish_line(false);
+            self.line_w = token.width;
+            self.line_words.push(token);
+        }
+    }
+
+    /// Break an over-wide word (or an already character-split piece) into
+    /// fragments that each fit `col_w`, splitting by characters. Every
+    /// fragment after the first is a `cont` token, so no word spaces appear
+    /// inside the original word. A single glyph wider than the whole column is
+    /// emitted on its own (the only case where a fragment can exceed `col_w`).
+    fn feed_long_token(&mut self, token: FlowWord) {
+        // An over-wide token cannot share a line with anything before it.
+        self.finish_line(false);
+        let run = token.run;
+        let source_page = token.source_page;
+        let mut piece = String::new();
+        let mut piece_w = 0.0f32;
+        let mut flushed = false;
+        let mut piece_cont = token.cont;
+        for c in token.text.chars() {
+            let cw = self.fonts.char_advance(&run, c);
+            let next_w = if piece.is_empty() { cw } else { piece_w + self.ls + cw };
+            if !piece.is_empty() && next_w > self.col_w + FLOW_FIT_EPS {
+                let fragment = FlowWord {
+                    run,
+                    text: std::mem::take(&mut piece).into_boxed_str(),
+                    width: piece_w,
+                    cont: piece_cont,
+                    source_page,
+                };
+                flushed = true;
+                piece_cont = true;
+                piece_w = cw;
+                self.push_token(fragment);
+            } else {
+                piece_w = next_w;
+            }
+            piece.push(c);
+        }
+        if !piece.is_empty() {
+            let fragment = FlowWord {
+                run,
+                text: piece.into_boxed_str(),
+                width: piece_w,
+                cont: if flushed { true } else { token.cont },
+                source_page,
+            };
+            self.push_token(fragment);
+        }
+    }
+
+    /// Finish the current paragraph: flush its last line and add the extra
+    /// paragraph spacing after it.
+    fn finish_paragraph(&mut self) {
+        self.finish_line(true);
+    }
+
+    /// Move the words of the current line into a block and paginate it. Lines
+    /// taller than the whole column (only possible with extreme typography or
+    /// a tiny clamped column) are scaled down so no block exceeds `col_h`.
+    fn finish_line(&mut self, paragraph_end: bool) {
+        if self.line_words.is_empty() {
+            self.line_w = 0.0;
+            return;
+        }
+        let mut words = std::mem::take(&mut self.line_words);
+        self.line_w = 0.0;
+
+        let line_spacing = self.fonts.line_spacing();
+        let max_size = words.iter().fold(0.0f32, |m, w| m.max(w.run.size));
+        let size = max_size.max(1.0);
+        let mut height = size * line_spacing;
+        if !height.is_finite() || height > self.col_h {
+            let factor = if height.is_finite() && height > 0.0 { self.col_h / height } else { 0.0 };
+            for word in &mut words {
+                let shrunk = (word.run.size * factor * (1.0 - 1e-4)).max(0.01);
+                if shrunk.is_finite() && shrunk > 0.0 {
+                    word.run.size = shrunk;
+                    let w = self.fonts.word_width(&word.run, &word.text);
+                    word.width = if w.is_finite() { w.max(0.0) } else { 0.0 };
+                }
+            }
+            let shrunk_size = words.iter().fold(0.0f32, |m, w| m.max(w.run.size)).max(0.01);
+            height = shrunk_size * line_spacing;
+            if !height.is_finite() || height > self.col_h {
+                height = self.col_h;
+            }
+        }
+        let baseline = height * BASELINE_RATIO;
+
+        let word_start = self.next_word;
+        let word_end = word_start.saturating_add(words.len() as u32);
+        self.next_word = word_end;
+        // Label the line with the source page of its last word. Labels then
+        // stay non-decreasing in reading order, and every original page whose
+        // text is laid out ends up owning at least the line that finishes it
+        // (a page's tail can share a reflowed line with the next page's head).
+        let source_page = words.last().map(|w| w.source_page).unwrap_or(0);
+
+        if self.y + height > self.col_h && self.current_column_has_content() {
+            self.flow_columns.push(FlowColumn::empty());
+            self.y = 0.0;
+        }
+        let y = self.y;
+        if let Some(column) = self.flow_columns.last_mut() {
+            column.blocks.push(FlowBlock {
+                y,
+                height,
+                word: word_start,
+                word_end,
+                source_page,
+                kind: FlowBlockKind::Line(FlowLine { words, baseline }),
+            });
+        }
+        self.y = y + height + if paragraph_end { self.spacing } else { 0.0 };
+    }
+
+    /// Flow one inline image (covers included): aspect-correct from natural
+    /// pixels, never wider than `col_w` or taller than `col_h`, decorative
+    /// images at natural size, real illustrations up to `MAX_ILLUSTRATION_UPSCALE`.
+    fn emit_image(&mut self, pix: &Arc<Pixmap>, source_page: u32) {
+        let nw = pix.w.max(1) as f32;
+        let nh = pix.h.max(1) as f32;
+        let decorative = nw.max(nh) <= DECORATIVE_MAX_PX;
+        let max_scale = if decorative { 1.0 } else { MAX_ILLUSTRATION_UPSCALE };
+        let mut scale = max_scale.min(self.col_w / nw).min(self.col_h / nh);
+        if !scale.is_finite() || scale <= 0.0 {
+            scale = 1.0;
+        }
+        let w = (nw * scale).min(self.col_w).max(0.0);
+        let h = (nh * scale).min(self.col_h).max(0.0);
+        if self.y + h > self.col_h && self.current_column_has_content() {
+            self.flow_columns.push(FlowColumn::empty());
+            self.y = 0.0;
+        }
+        let y = self.y;
+        let x = ((self.col_w - w) * 0.5).max(0.0);
+        let word = self.next_word;
+        if let Some(column) = self.flow_columns.last_mut() {
+            column.blocks.push(FlowBlock {
+                y,
+                height: h,
+                word,
+                word_end: word,
+                source_page,
+                kind: FlowBlockKind::Image(FlowImage { pix: pix.clone(), x, w, h }),
+            });
+        }
+        // Same breathing room the fixed pagination reserves for an inline image.
+        self.y = y + h + self.image_gap + self.spacing;
+    }
+
+    /// Finalize column info, the word-location index and the public layout.
+    fn finish(mut self, total_source_pages: usize) -> FlowLayout {
+        let mut line_locs: Vec<FlowLineLoc> = Vec::new();
+        for (ci, column) in self.flow_columns.iter_mut().enumerate() {
+            if let (Some(first), Some(last)) = (column.blocks.first(), column.blocks.last()) {
+                column.info = FlowColumnInfo {
+                    first_source_page: first.source_page as usize,
+                    last_source_page: last.source_page as usize,
+                    start_word: first.word,
+                    end_word: last.word_end,
+                };
+                if ci <= u32::MAX as usize {
+                    for (bi, block) in column.blocks.iter().enumerate() {
+                        if matches!(block.kind, FlowBlockKind::Line(_)) && bi <= u32::MAX as usize {
+                            line_locs.push(FlowLineLoc { column: ci as u32, block: bi as u32, word_end: block.word_end });
+                        }
+                    }
+                }
+            }
+        }
+        let column_count = self.flow_columns.len().max(1);
+        let columns = self.columns.clamp(1, FLOW_MAX_COLUMNS);
+        let rows = column_count.div_ceil(columns).max(1);
+        FlowLayout {
+            col_w: self.col_w,
+            col_h: self.col_h,
+            columns,
+            column_count,
+            rows,
+            total_words: self.next_word,
+            total_source_pages,
+            fonts: self.fonts.clone(),
+            flow_columns: std::mem::take(&mut self.flow_columns),
+            line_locs,
+            scenes: Mutex::new(HashMap::new()),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2288,6 +2979,47 @@ mod tests {
         assert!((b.height() - (PAGE_H - 2.0 * SOLO_PAD)).abs() < 0.5, "standalone plate fills the page: {b:?}");
         assert!((b.x0 - (PAGE_W - b.x1)).abs() < 0.05 && (b.y0 - (PAGE_H - b.y1)).abs() < 0.05, "centred: {b:?}");
         assert!(epub.search("picture plate")[0].page == 1);
+    }
+
+    #[test]
+    fn flow_layout_reflows_synthetic_book_and_roundtrips_anchors() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("sample.epub");
+        let epub = Epub::open(&path).expect("fixture EPUB opens");
+        let wide = epub.flow_layout(560.0, 520.0, 1);
+        let narrow = epub.flow_layout(240.0, 360.0, 2);
+        assert_eq!(wide.columns, 1);
+        assert_eq!(narrow.columns, 2);
+        assert_eq!(wide.rows, wide.column_count);
+        assert_eq!(narrow.rows, narrow.column_count.div_ceil(2));
+        assert!(wide.total_words > 500, "fixture has searchable text: {}", wide.total_words);
+        assert!(narrow.column_count > wide.column_count, "narrower columns need more blocks: {} vs {}", narrow.column_count, wide.column_count);
+        assert!(wide.scene(0).draws.iter().any(|d| matches!(d, Draw::Image { .. })), "cover is drawn in the first flow column");
+        assert!(wide.locate_page(0).is_some());
+        let mid = wide.total_words / 2;
+        let pos = wide.locate_word(mid).expect("middle word has a flow position");
+        assert!(pos.column < wide.column_count);
+        assert!(pos.y >= 0.0 && pos.y < wide.col_h);
+        assert!(pos.source_page < wide.total_source_pages);
+        let anchored = wide.anchor_at(pos.column, pos.y).expect("anchor lookup");
+        assert_eq!(anchored.column, pos.column);
+        let again = wide.locate_word(anchored.word).expect("anchor word locatable");
+        assert_eq!(again.column, anchored.column);
+        assert!((again.y - anchored.y).abs() < 0.01);
+        let page = wide.locate_page(pos.source_page).expect("page target");
+        assert!(page.source_page >= pos.source_page.min(wide.total_source_pages - 1));
+        // Scene building is lazy and thread-safe; two calls share content.
+        let s1 = wide.scene(pos.column);
+        let s2 = wide.scene(pos.column);
+        assert_eq!(s1.draws.len(), s2.draws.len());
+        assert!(wide.scene(pos.column).draws.iter().any(|d| matches!(d, Draw::Fill { .. })), "text columns contain glyph fills");
+        // Font size/letter spacing changes are honoured by the flow engine.
+        let mut bigger = EpubStyle::default();
+        bigger.font_size = 44.0;
+        bigger.letter_spacing = 0.8;
+        let styled = Epub::open_styled(&path, &bigger).expect("styled fixture opens");
+        let styled_flow = styled.flow_layout(560.0, 520.0, 1);
+        assert!(styled_flow.total_words > 500);
+        assert!(styled_flow.column_count >= wide.column_count);
     }
 
 }

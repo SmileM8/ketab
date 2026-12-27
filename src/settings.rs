@@ -136,6 +136,10 @@ pub struct AppSettings {
     /// Pages shown together in the multi-page grid (1..=8). 1 is the normal
     /// single-page/continuous reader.
     pub pages_per_view: usize,
+    /// Parallel text columns shown in the whole-screen Flow reading mode
+    /// (1..=8). Kept separate from the multi-page dial so switching modes does
+    /// not unexpectedly multiply pages.
+    pub flow_columns: usize,
     pub font: FontSettings,
     /// The library is opt-in so the reader stays small and launches fast for
     /// people who only want to open files.
@@ -153,6 +157,7 @@ impl Default for AppSettings {
             dim_percent: 0,
             scroll_speed: 1.8,
             pages_per_view: 1,
+            flow_columns: 1,
             font: FontSettings::default(),
             library_enabled: false,
             performance: PerformanceMode::Auto,
@@ -169,6 +174,7 @@ impl AppSettings {
         self.dim_percent = self.dim_percent.min(75);
         self.scroll_speed = clamp_finite(self.scroll_speed, 0.25, 5.0, 1.8);
         self.pages_per_view = self.pages_per_view.clamp(MIN_PAGES_PER_VIEW, MAX_PAGES_PER_VIEW);
+        self.flow_columns = self.flow_columns.clamp(MIN_PAGES_PER_VIEW, MAX_PAGES_PER_VIEW);
         self.font.clamp();
     }
 
@@ -311,6 +317,7 @@ mod tests {
         let s = AppSettings::default();
         assert!(s.scroll_speed > 1.0);
         assert_eq!(s.pages_per_view, 1);
+        assert_eq!(s.flow_columns, 1);
         assert!(!s.library_enabled, "library must stay opt-in");
         assert_eq!(s.theme, ThemePreset::Day);
         assert_eq!(s.dim_alpha(), 0.0);
@@ -322,6 +329,7 @@ mod tests {
             dim_percent: 250,
             scroll_speed: f32::NAN,
             pages_per_view: 99,
+            flow_columns: 0,
             font: FontSettings { family: "custom:gone".into(), size: 4.0, line_spacing: 99.0, ..Default::default() },
             ..Default::default()
         };
@@ -329,6 +337,7 @@ mod tests {
         assert_eq!(s.dim_percent, 75);
         assert_eq!(s.scroll_speed, 1.8);
         assert_eq!(s.pages_per_view, 8);
+        assert_eq!(s.flow_columns, 1);
         assert_eq!(s.font.family, "serif");
         assert_eq!(s.font.size, 16.0);
         assert_eq!(s.font.line_spacing, 2.6);
