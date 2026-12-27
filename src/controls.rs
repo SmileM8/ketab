@@ -518,7 +518,11 @@ fn paint_scrubber_bubble(painter: &egui::Painter, bounds: Rect, thumb: &Rect, bu
 // Edge navigation buttons
 // ---------------------------------------------------------------------------
 
-const NAV_BUTTON_SIZE: Vec2 = vec2(44.0, 72.0);
+/// Preferred size of the edge page-turner buttons on regular windows.
+const NAV_BUTTON_SIZE: Vec2 = vec2(54.0, 92.0);
+/// Compact size used only on very narrow viewers where two regular buttons
+/// plus their gutters would crowd the page.
+const NAV_COMPACT_BUTTON_SIZE: Vec2 = vec2(44.0, 72.0);
 /// Side inset of the two pills. Chosen so the right-hand button clears the
 /// scrubber: the scrubber thumb covers at most `[right - 25, right - 7]`,
 /// while the right button ends at `right - 30`.
@@ -537,8 +541,9 @@ const NAV_MIN_GAP: f32 = 4.0;
 /// `bounds` and keep at least a 4 pt gap between them when
 /// `bounds.width() >= 92` (at exactly 88 pt they touch edge to edge).
 pub fn nav_button_rects(bounds: Rect) -> (Rect, Rect) {
-    let w = NAV_BUTTON_SIZE.x.min(bounds.width().max(0.0));
-    let h = NAV_BUTTON_SIZE.y.min(bounds.height().max(0.0));
+    let preferred = if bounds.width() >= 420.0 { NAV_BUTTON_SIZE } else { NAV_COMPACT_BUTTON_SIZE };
+    let w = preferred.x.min(bounds.width().max(0.0));
+    let h = preferred.y.min(bounds.height().max(0.0));
     let spare = ((bounds.width() - 2.0 * w - NAV_MIN_GAP) * 0.5).max(0.0);
     let margin = NAV_EDGE_INSET.min(spare);
     let top = bounds.center().y - h * 0.5;
