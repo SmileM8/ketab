@@ -1,4 +1,4 @@
-Ketab 1.1.0 - a light, fast reader for PDF, CBZ/ZIP, EPUB and images
+Ketab 1.1.1 - a light, fast reader for PDF, CBZ/ZIP, EPUB and images
 =====================================================================
 
 Packaging notes for a locally built executable
@@ -6,13 +6,14 @@ Packaging notes for a locally built executable
   This folder contains ketab.ico (application icon, 16-256 px), which build.rs
   embeds on Windows. No executable is committed to the repository.
   To make a portable package yourself, run `cargo build --release` and copy
-  target\release\ketab.exe next to ketab.ico and this read-me.
+  target\release\ketab.exe next to ketab.ico, LICENSE and this read-me.
 
 Contents of a locally packed folder
 -----------------------------------
   ketab.exe   the reader (single portable file, no installer, no runtime)
   ketab.ico   application icon (16, 24, 32, 48, 64, 128, 256 px)
   README.txt  this file
+  LICENSE     PolyForm Noncommercial License 1.0.0 (with copyright notice)
 
 Run
 ---
@@ -123,3 +124,13 @@ Notes
   * Typography settings apply to reflowable EPUB books; PDFs stay fixed.
   * The Ketab icon is embedded in ketab.exe for Explorer, shortcuts and the
     taskbar, and is also used for the window and inside the app.
+
+License
+-------
+  Ketab is Copyright (c) 2026 SmileM8 and is source-available under the
+  PolyForm Noncommercial License 1.0.0 (see LICENSE). Personal and other
+  noncommercial use is allowed under those terms. Commercial use, including
+  selling Ketab, modified versions or compiled copies, requires a separate
+  written commercial license from SmileM8. SmileM8 retains all commercial
+  rights. This is not an open-source license.
+  Copies obtained earlier under the MIT License remain governed by MIT.

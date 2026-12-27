@@ -5,7 +5,7 @@
 > **Project status:** source repository only — no packaged binaries or releases are published yet. Build it yourself with `cargo build --release`.
 
 - **Author and maintainer:** [SmileM8](https://github.com/SmileM8)
-- **License:** [MIT](LICENSE)
+- **License:** [PolyForm Noncommercial 1.0.0](LICENSE) — source-available; free for personal and other noncommercial use. Commercial use and resale are not permitted without a separate license from the copyright holder, SmileM8.
 - **Language:** Rust (edition 2021)
 - **UI / renderer:** `eframe` / `egui` with the `glow` OpenGL backend
 
@@ -242,4 +242,14 @@ tests/fixtures/   original synthetic test documents and generator
 
 Created and maintained by **SmileM8**.
 
-Licensed under the [MIT License](LICENSE).
+## License
+
+Copyright © 2026 **SmileM8**. All rights not expressly granted are reserved.
+
+Ketab is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE), not an open-source license. The full terms are in [LICENSE](LICENSE).
+
+- **Allowed without a separate license:** personal use for research, personal study, private entertainment, hobby projects and similar noncommercial purposes; use by charities, educational institutions, public research organizations, public safety or health organizations, environmental protection organizations and government institutions, as defined in the license.
+- **Not allowed:** selling Ketab or any modified version, charging for access to it, or using it in a commercial product or paid service. Commercial use requires a separate written commercial license.
+- **Commercial rights:** the copyright holder, **SmileM8**, retains the exclusive right to commercially license and exploit Ketab. No one else may sell it or represent themselves as authorised to do so.
+
+This license applies to version 1.1.1 and later versions published under it. Copies obtained earlier under the MIT License remain governed by that earlier license; those prior grants cannot be revoked. If you need commercial permission, obtain a separate written license from SmileM8 before using Ketab commercially.
