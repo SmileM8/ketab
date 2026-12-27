@@ -1413,6 +1413,14 @@ impl Ketab {
         if self.is_multi() {
             let idx = self.active_pane();
             self.set_pane_effective_zoom(idx, new_zoom, None, ctx);
+        } else if self.is_scroll() {
+            // In continuous scroll the toolbar/field zoom must preserve the
+            // passage under the viewport centre, not the top-of-column pixel
+            // offset. Otherwise zooming out (e.g. 73% -> 58%) lands on a much
+            // later page because every page just became shorter.
+            if self.scroll_set_zoom(new_zoom, Some(view.center()), view) {
+                self.slot.note_interaction(ctx);
+            }
         } else {
             let old = self.zoom;
             self.set_zoom(new_zoom, Some(view.center()), view);
@@ -1426,6 +1434,10 @@ impl Ketab {
         if self.is_multi() {
             let idx = self.active_pane();
             self.zoom_pane_by(idx, factor, None, ctx);
+        } else if self.is_scroll() {
+            if self.scroll_set_zoom(self.zoom * factor, Some(view.center()), view) {
+                self.slot.note_interaction(ctx);
+            }
         } else {
             let old = self.zoom;
             self.zoom_step(factor, Some(view.center()), view);
@@ -1517,23 +1529,42 @@ impl Ketab {
         false
     }
 
-    /// Zoom in scroll view, keeping the page point under the cursor in place.
-    fn scroll_zoom(&mut self, factor: f32, anchor: Option<egui::Pos2>, view: egui::Rect) -> bool {
-        let pos = anchor.unwrap_or_else(|| view.center());
-        let before = self.scroll_anchor(pos, view).map(|a| (pos, a));
+    /// Set an absolute zoom in continuous scroll view while keeping the exact
+    /// page-space point under `anchor` (cursor, or viewport centre for toolbar
+    /// buttons, the text field and keyboard shortcuts) at the same screen
+    /// position. Returns true when the zoom or current page changed.
+    fn scroll_set_zoom(&mut self, new_zoom: f32, anchor: Option<egui::Pos2>, view: egui::Rect) -> bool {
+        let new = new_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         let old = self.zoom;
-        self.set_zoom(self.zoom * factor, None, view);
-        if (self.zoom - old).abs() < 1e-7 {
+        if !new.is_finite() || (new - old).abs() < 1e-7 {
             return false;
         }
-        if let Some((pos, (page, fy))) = before {
+        let pos = anchor.unwrap_or_else(|| view.center());
+        let before = self.scroll_anchor(pos, view);
+        self.zoom = new;
+        self.fit = Fit::Free;
+        if let Some((page, fy)) = before {
             let (_, ph) = self.page_size_of(page);
             let z = self.zoom;
             let top = self.page_tops.get(page).copied().unwrap_or(0.0) * z + page as f32 * SCROLL_GAP;
             self.scroll_y = view.min.y + top + fy * ph * z - pos.y;
         }
         self.clamp_scroll(view);
+        if self.refresh_current_page(view) {
+            self.record_progress();
+        }
         true
+    }
+
+    /// Zoom in scroll view by a factor, keeping the point under `anchor` fixed.
+    fn scroll_zoom(&mut self, factor: f32, anchor: Option<egui::Pos2>, view: egui::Rect) -> bool {
+        if !factor.is_finite() || factor <= 0.0 {
+            return false;
+        }
+        let before = self.zoom;
+        let before_page = self.page;
+        self.scroll_set_zoom(self.zoom * factor, anchor, view);
+        (self.zoom - before).abs() > 1e-7 || self.page != before_page
     }
 
     fn set_view_mode(&mut self, scroll: bool, ctx: &egui::Context) {
@@ -3963,4 +3994,52 @@ mod tests {
         assert_eq!(app.epoch, stable);
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
+    #[test]
+    fn scroll_zoom_out_keeps_the_same_passage_and_page() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(book_path()), "scrollzoom");
+        app.scroll = true;
+        app.rebuild_layout();
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 720.0));
+        app.view_rect = view;
+        app.center.x = 0.0;
+        app.zoom = 0.73;
+        app.fit = Fit::Free;
+        // Deep in the synthetic fixture, like the reported page-71-at-73% situation.
+        let deep_page = (app.doc.as_ref().unwrap().page_count() * 3 / 4).max(2);
+        app.scroll_to_page(deep_page);
+        app.scroll_y += 120.0;
+        app.clamp_scroll(view);
+        app.refresh_current_page(view);
+        let before_page = app.page;
+        let pos = view.center();
+        let before = app.scroll_anchor(pos, view).expect("passage under viewport centre");
+        assert_eq!(before.0, before_page, "status page should match the passage at the centre");
+        assert_eq!(before_page, deep_page, "test must start deep in the book");
+
+        // The top-bar zoom-out button: 73% -> 58.4%, anchored at viewport centre.
+        app.scale_zoom(1.0 / 1.25, view, &ctx);
+        assert!((app.zoom - 0.584).abs() < 0.002, "zoom should decrease to ~58%, got {}", app.zoom);
+        let after = app.scroll_anchor(pos, view).expect("passage after zoom out");
+        assert_eq!(after.0, before_page, "zoom out must not jump to a later page");
+        assert!((after.1 - before.1).abs() < 0.002, "same passage must stay under centre: {before:?} -> {after:?}");
+        assert_eq!(app.page, before_page, "status page must stay on the passage being read");
+
+        // Editable zoom field: 73% -> 58% anchored the same way.
+        app.scroll_set_zoom(0.73, Some(pos), view);
+        let at73 = app.scroll_anchor(pos, view).unwrap();
+        app.apply_zoom_field(0.58, view, &ctx);
+        let at58 = app.scroll_anchor(pos, view).unwrap();
+        assert_eq!(at58.0, at73.0, "typing 58% from 73% must keep the same page");
+        assert!((at58.1 - at73.1).abs() < 0.002, "typed zoom must keep the passage fixed");
+        assert_eq!(app.page, at73.0);
+
+        // Zoom in again from 58% -> 73% also stays on the passage.
+        app.apply_zoom_field(0.73, view, &ctx);
+        let back = app.scroll_anchor(pos, view).unwrap();
+        assert_eq!(back.0, at58.0);
+        assert!((back.1 - at58.1).abs() < 0.002);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
 }
