@@ -1,11 +1,14 @@
 //! Dedicated compact "Text settings" popup for quick EPUB typography tuning.
 //!
-//! The popup edits `AppSettings::font` in place and reports what happened
-//! through [`TextSettingsOutcome`]. It never saves, reflows or touches files:
-//! the caller owns those side effects. The window fade is UI-only state kept
-//! in [`TextSettingsUi`] and is deliberately not persisted in settings.
+//! The popup edits `AppSettings::font` and the single-column Flow side padding
+//! in place and reports what happened through [`TextSettingsOutcome`]. It
+//! never saves, reflows or touches files: the caller owns those side effects.
+//! The window fade is UI-only state kept in [`TextSettingsUi`] and is
+//! deliberately not persisted in settings.
 
-use crate::settings::{clamp_finite, AppSettings, CustomFont};
+use crate::settings::{
+    clamp_finite, AppSettings, CustomFont, DEFAULT_FLOW_SIDE_PADDING, MAX_FLOW_SIDE_PADDING, MIN_FLOW_SIDE_PADDING,
+};
 use crate::theme::{luma, mix_rgb, ThemeColors};
 use eframe::egui;
 
@@ -16,7 +19,10 @@ const DEFAULT_LINE_SPACING: f32 = 1.42;
 const DEFAULT_LETTER_SPACING: f32 = 0.0;
 const DEFAULT_PARAGRAPH_SPACING: f32 = 4.0;
 const DEFAULT_FADE_PERCENT: u8 = 94;
-const MIN_FADE_PERCENT: u8 = 45;
+/// Low enough to be almost invisible: 10% leaves the frame, title bar, text
+/// and every control at roughly one tenth opacity, so the page behind shows
+/// through clearly while the window can still be found and dragged back up.
+const MIN_FADE_PERCENT: u8 = 10;
 const MAX_FADE_PERCENT: u8 = 100;
 /// Values closer than this are treated as the same setting, as in `FontSettings::layout_eq`.
 const EPSILON: f32 = 1e-4;
@@ -30,23 +36,52 @@ const COL_GAP: f32 = 6.0;
 const ANCHOR_RIGHT: f32 = -14.0;
 const ANCHOR_TOP_MAX: f32 = 92.0;
 const EDGE_MARGIN: f32 = 8.0;
+/// Vertical gap between rows in the normal layout.
+const ITEM_SPACING_Y: f32 = 6.0;
+/// Tighter row gap used only when caller chrome leaves too little height for
+/// the normal layout (a 420 pt window with a 36 pt custom title bar). It keeps
+/// the whole popup, including its bottom margin, on screen below that chrome.
+const COMPACT_ITEM_SPACING_Y: f32 = 3.5;
 /// Outer width: content + frame padding + border on both sides.
 const POPUP_WIDTH: f32 = CONTENT_WIDTH + 2.0 * (12.0 + 1.0);
-/// Measured egui 0.31 outer heights, rounded up, with and without a status line.
-const POPUP_HEIGHT: f32 = 310.0;
-const POPUP_HEIGHT_WITH_STATUS: f32 = 338.0;
+/// Measured egui 0.31 outer heights, rounded up, with and without a status
+/// line. The Flow padding row and its help caption are included: without a
+/// status line the popup is ~370.7 pt tall and with one ~398.7 pt, so on the
+/// 420 pt minimum-height window it slides up to keep a bottom margin.
+const POPUP_HEIGHT: f32 = 372.0;
+const POPUP_HEIGHT_WITH_STATUS: f32 = 400.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextSettingsOutcome {
-    /// Any font setting changed; the caller should save settings.
+    /// Any font setting or the Flow side padding changed; the caller should
+    /// save settings.
     pub changed: bool,
     /// Family, size, line/letter/paragraph spacing changed; reflow the EPUB.
+    /// Padding-only changes leave this false.
     pub typography_changed: bool,
 }
 
-/// Fade state that survives closing and reopening the popup.
+/// Popup state that survives closing and reopening the popup: the chosen fade
+/// (UI-only) plus the bookkeeping that keeps the click which opened the popup
+/// from immediately dismissing it again.
 pub struct TextSettingsUi {
     fade_percent: u8,
+    /// `Context::cumulative_pass_nr` of the last pass in which the popup was
+    /// drawn. Used to tell a brand new open from a repeated pass of the same
+    /// frame or the next frame of an already-open popup.
+    shown_last_pass: Option<u64>,
+    /// `InputState::time` of the frame in which the popup opened. All passes
+    /// of that frame share it and must not dismiss the popup; later frames
+    /// have a larger time and are armed for click-outside dismissal.
+    opened_at_time: Option<f64>,
+    /// Whether the primary button press currently in progress began outside
+    /// every surface of the popup. A dismissal is only honoured when the
+    /// matching release is an actual click, so dragging a slider out of the
+    /// window or starting a drag on the page keeps the popup open.
+    press_started_outside: bool,
+    /// Height reserved at the top of the viewport by caller-painted chrome
+    /// (title bar/toolbar). Zero in fullscreen and by default.
+    top_inset: f32,
 }
 
 impl Default for TextSettingsUi {
@@ -54,12 +89,31 @@ impl Default for TextSettingsUi {
 }
 
 impl TextSettingsUi {
-    pub fn new() -> Self { Self { fade_percent: DEFAULT_FADE_PERCENT } }
+    pub fn new() -> Self {
+        Self {
+            fade_percent: DEFAULT_FADE_PERCENT,
+            shown_last_pass: None,
+            opened_at_time: None,
+            press_started_outside: false,
+            top_inset: 0.0,
+        }
+    }
 
-    /// Current window opacity, `0.45..=1.0`. Default is `0.94`.
+    /// Tells the popup how much space the caller's own chrome occupies at the
+    /// top of the viewport, in logical points. The popup is placed below that
+    /// inset: its top is clamped to `EDGE_MARGIN + inset ..= ANCHOR_TOP_MAX + inset`
+    /// and it still slides up to keep a bottom margin when there is room.
+    /// Pass `0.0` in fullscreen (the default); non-finite or negative values
+    /// are treated as no inset. This is placement-only state: it never edits
+    /// settings, never changes the fade and never sets outcome flags.
+    pub fn set_top_inset(&mut self, inset: f32) {
+        self.top_inset = if inset.is_finite() && inset > 0.0 { inset } else { 0.0 };
+    }
+
+    /// Current window opacity, `0.10..=1.0`. Default is `0.94`.
     pub fn opacity(&self) -> f32 { self.fade_percent as f32 / 100.0 }
 
-    /// Current window opacity as a whole percentage, `45..=100`.
+    /// Current window opacity as a whole percentage, `10..=100`.
     #[allow(dead_code)]
     pub fn fade_percent(&self) -> u8 { self.fade_percent }
 
@@ -80,14 +134,45 @@ impl TextSettingsUi {
         status: Option<&str>,
     ) -> TextSettingsOutcome {
         let mut out = TextSettingsOutcome::default();
-        if !*open { return out; }
+        if !*open {
+            self.shown_last_pass = None;
+            self.opened_at_time = None;
+            self.press_started_outside = false;
+            return out;
+        }
+        // egui may run the same frame's input through several passes (a fresh
+        // Window asks for a sizing pass). eframe stamps every pass of a frame
+        // with the same `time`; consecutive passes are recognised through the
+        // cumulative pass counter. A popup that was not drawn in the previous
+        // pass starts a new open session: the press/release that opened it
+        // belongs to the toolbar, not to the popup, and must not dismiss it.
+        let pass_nr = ctx.cumulative_pass_nr();
+        let now = ctx.input(|i| i.time);
+        let continued_from_last_pass = self.shown_last_pass == Some(pass_nr.wrapping_sub(1));
+        if !continued_from_last_pass {
+            self.opened_at_time = Some(now);
+            self.press_started_outside = false;
+        }
+        self.shown_last_pass = Some(pass_nr);
+        let opening_frame = self.opened_at_time == Some(now);
         let fade = self.opacity().clamp(0.0, 1.0);
         let screen = ctx.screen_rect();
+        let inset = self.top_inset;
         let has_status = status.is_some_and(|text| !text.trim().is_empty());
         let height = if has_status { POPUP_HEIGHT_WITH_STATUS } else { POPUP_HEIGHT };
         // Right side below the toolbar. On the 420 pt minimum-height window
         // with a status notice, slide up just enough to keep it all on screen.
-        let top = (screen.height() - height - EDGE_MARGIN).clamp(EDGE_MARGIN, ANCHOR_TOP_MAX);
+        // The whole allowed range moves down by the caller's top inset so the
+        // popup never covers a custom title bar/toolbar painted there.
+        let top_min = EDGE_MARGIN + inset;
+        let top_max = ANCHOR_TOP_MAX + inset;
+        // If the inset leaves less height than the normal layout needs (the
+        // minimum-size window below a 36 pt custom title bar), tighten only the
+        // vertical row gap so the popup still fits between the inset and the
+        // bottom margin instead of overlapping either edge.
+        let available_height = screen.height() - top_min - EDGE_MARGIN;
+        let compact = available_height < height;
+        let top = (screen.height() - height - EDGE_MARGIN).clamp(top_min, top_max);
         // Explicit top-left: a fresh anchored Window would jump after its first pass.
         let left = (screen.right() + ANCHOR_RIGHT - POPUP_WIDTH).max(EDGE_MARGIN);
 
@@ -95,6 +180,9 @@ impl TextSettingsUi {
         let mut edited = false;
         let mut reset_clicked = false;
         let mut close_requested = false;
+        // Set while the font-family drop-down is visible this frame. Clicks
+        // inside that separate egui popup belong to the text popup.
+        let mut font_popup: Option<(egui::Id, egui::LayerId)> = None;
 
         // egui 0.31 paints the native title bar and frame with the Area's style
         // after the content closure, so Ui::set_opacity cannot reach them.
@@ -108,7 +196,7 @@ impl TextSettingsUi {
         faded_style.visuals.window_highlight_topmost = false;
         ctx.set_style(faded_style);
 
-        egui::Window::new("Text settings")
+        let window_response = egui::Window::new("Text settings")
             .open(open).fixed_pos(egui::pos2(left, top)).resizable(false).collapsible(false)
             .title_bar(true).fade_in(false)
             .frame(popup_frame(colors, fade))
@@ -118,7 +206,7 @@ impl TextSettingsUi {
                 ui.set_opacity(fade);
                 ui.set_width(CONTENT_WIDTH);
                 let spacing = ui.spacing_mut();
-                spacing.item_spacing = egui::vec2(8.0, 6.0);
+                spacing.item_spacing = egui::vec2(8.0, if compact { COMPACT_ITEM_SPACING_Y } else { ITEM_SPACING_Y });
                 spacing.button_padding = egui::vec2(10.0, 4.0);
                 spacing.interact_size.y = ROW_H;
 
@@ -126,7 +214,7 @@ impl TextSettingsUi {
                     status_line(ui, colors, status);
                 }
                 let mut chosen_family: Option<String> = None;
-                font_family_row(ui, colors, &draft.family, &settings.font.custom, &mut chosen_family);
+                font_popup = font_family_row(ui, colors, &draft.family, &settings.font.custom, &mut chosen_family);
                 if let Some(key) = chosen_family { draft.family = key; edited = true; }
                 font_caption(ui, colors, font_label, &settings.font.family, &settings.font.custom);
 
@@ -138,8 +226,12 @@ impl TextSettingsUi {
                 caption(ui, colors, "EPUB text reflows as you adjust. PDFs keep their layout.");
 
                 divider(ui, colors);
+                // Flow side padding is a text-layout setting, not typography:
+                // it widens or narrows single-column Flow without changing glyphs.
+                edited |= percent_row(ui, colors, "Flow side padding", &mut draft.flow_side_padding, MIN_FLOW_SIDE_PADDING, MAX_FLOW_SIDE_PADDING);
+                caption(ui, colors, "Single-column Flow only: less padding = wider text on screen. Default 100%.");
                 // Fade is bound to UI-only state and deliberately excluded from `edited`.
-                let _fade_changed = fade_row(ui, colors, &mut self.fade_percent);
+                let _fade_changed = percent_row(ui, colors, "Fade window", &mut self.fade_percent, MIN_FADE_PERCENT, MAX_FADE_PERCENT);
 
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -151,7 +243,60 @@ impl TextSettingsUi {
             });
 
         ctx.set_style(original_style);
+        if *open && !opening_frame {
+            if let Some(window_layer) = window_response.as_ref().map(|response| response.response.layer_id) {
+                let popup_layer = font_popup.map(|(_, layer)| layer);
+                // Is this position on the popup or on the font drop-down
+                // that belongs to it? The drop-down is a separate egui Area
+                // in the Foreground order, above the window's Middle layer.
+                let owns = |pos: egui::Pos2| match ctx.layer_id_at(pos) {
+                    Some(layer) => layer == window_layer || Some(layer) == popup_layer,
+                    None => false,
+                };
+                // Remember where the primary button went down. Presses inside
+                // the window (sliders, buttons, combo button, title bar) hit
+                // its own layer; presses on the font drop-down hit its layer.
+                let presses: Vec<egui::Pos2> = ctx.input(|i| {
+                    i.events
+                        .iter()
+                        .filter_map(|event| match event {
+                            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => Some(*pos),
+                            _ => None,
+                        })
+                        .collect()
+                });
+                if let Some(pos) = presses.last() {
+                    self.press_started_outside = !owns(*pos);
+                }
+                // Dismiss on the *release* of a click that started outside.
+                // Waiting for the release keeps the toolbar's own toggle
+                // button working: egui reports its click on release, and the
+                // app toggles the popup closed before `show` runs that frame.
+                // It also means a drag that merely passes or ends outside
+                // (sliders, text selection, scrolling) is never mistaken for
+                // a click elsewhere.
+                let clicked = ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Primary));
+                if self.press_started_outside && clicked {
+                    self.press_started_outside = false;
+                    *open = false;
+                    // The drop-down lives in egui's memory; forget it too so
+                    // it does not reappear the next time the popup opens.
+                    if let Some((popup_id, _)) = font_popup {
+                        ctx.memory_mut(|memory| {
+                            if memory.is_popup_open(popup_id) {
+                                memory.close_popup();
+                            }
+                        });
+                    }
+                }
+            }
+        }
         if close_requested { *open = false; }
+        if !*open {
+            self.shown_last_pass = None;
+            self.opened_at_time = None;
+            self.press_started_outside = false;
+        }
         if reset_clicked {
             out = reset_typography(settings);
         } else if edited {
@@ -172,6 +317,8 @@ struct TypographyDraft {
     line_spacing: f32,
     letter_spacing: f32,
     paragraph_spacing: f32,
+    /// Single-column Flow side padding, 0..=100 percent.
+    flow_side_padding: u8,
 }
 
 impl TypographyDraft {
@@ -186,14 +333,17 @@ impl TypographyDraft {
             line_spacing: clamp_finite(font.line_spacing, 1.0, 2.6, DEFAULT_LINE_SPACING),
             letter_spacing: clamp_finite(font.letter_spacing, -1.0, 4.0, DEFAULT_LETTER_SPACING),
             paragraph_spacing: clamp_finite(font.paragraph_spacing, 0.0, 32.0, DEFAULT_PARAGRAPH_SPACING),
+            flow_side_padding: settings.flow_side_padding.clamp(MIN_FLOW_SIDE_PADDING, MAX_FLOW_SIDE_PADDING),
         }
     }
 }
 
 fn nearly_equal(a: f32, b: f32) -> bool { (a - b).abs() < EPSILON }
 
-/// Applies an edited typography draft, clamping every number and accepting
-/// only installed families. Returns changed flags only for real differences.
+/// Applies an edited draft, clamping every number and accepting only installed
+/// families. Returns changed flags only for real differences. `changed` also
+/// covers Flow side padding; `typography_changed` never does, because padding
+/// changes the column geometry, not the type.
 fn apply_changes(settings: &mut AppSettings, draft: &TypographyDraft) -> TextSettingsOutcome {
     let mut typography_changed = false;
     let font = &mut settings.font;
@@ -207,7 +357,12 @@ fn apply_changes(settings: &mut AppSettings, draft: &TypographyDraft) -> TextSet
         font.family = draft.family.clone();
         typography_changed = true;
     }
-    TextSettingsOutcome { changed: typography_changed, typography_changed }
+    let flow_side_padding = draft.flow_side_padding.clamp(MIN_FLOW_SIDE_PADDING, MAX_FLOW_SIDE_PADDING);
+    let padding_changed = settings.flow_side_padding != flow_side_padding;
+    if padding_changed {
+        settings.flow_side_padding = flow_side_padding;
+    }
+    TextSettingsOutcome { changed: typography_changed || padding_changed, typography_changed }
 }
 
 /// Writes a clamped, finite value only when it really differs from the saved one.
@@ -219,22 +374,31 @@ fn apply_number(current: &mut f32, edited: f32, lo: f32, hi: f32, fallback: f32,
     }
 }
 
-/// Restores only the typography defaults. The custom font list, every other
-/// setting and the popup fade are left untouched.
+/// Restores the typography defaults and the default Flow side padding (100%).
+/// The custom font list, every other setting and the popup fade are left
+/// untouched. `typography_changed` is true only when font settings changed; a
+/// reset that only restores default padding reports `changed` alone.
 fn reset_typography(settings: &mut AppSettings) -> TextSettingsOutcome {
-    let font = &mut settings.font;
-    let differs = font.family != DEFAULT_FAMILY
+    let font = &settings.font;
+    let typography_differs = font.family != DEFAULT_FAMILY
         || !nearly_equal(font.size, DEFAULT_SIZE)
         || !nearly_equal(font.line_spacing, DEFAULT_LINE_SPACING)
         || !nearly_equal(font.letter_spacing, DEFAULT_LETTER_SPACING)
         || !nearly_equal(font.paragraph_spacing, DEFAULT_PARAGRAPH_SPACING);
-    if !differs { return TextSettingsOutcome::default(); }
-    font.family = DEFAULT_FAMILY.to_owned();
-    font.size = DEFAULT_SIZE;
-    font.line_spacing = DEFAULT_LINE_SPACING;
-    font.letter_spacing = DEFAULT_LETTER_SPACING;
-    font.paragraph_spacing = DEFAULT_PARAGRAPH_SPACING;
-    TextSettingsOutcome { changed: true, typography_changed: true }
+    let padding_differs = settings.flow_side_padding != DEFAULT_FLOW_SIDE_PADDING;
+    if !typography_differs && !padding_differs { return TextSettingsOutcome::default(); }
+    if typography_differs {
+        let font = &mut settings.font;
+        font.family = DEFAULT_FAMILY.to_owned();
+        font.size = DEFAULT_SIZE;
+        font.line_spacing = DEFAULT_LINE_SPACING;
+        font.letter_spacing = DEFAULT_LETTER_SPACING;
+        font.paragraph_spacing = DEFAULT_PARAGRAPH_SPACING;
+    }
+    if padding_differs {
+        settings.flow_side_padding = DEFAULT_FLOW_SIDE_PADDING;
+    }
+    TextSettingsOutcome { changed: true, typography_changed: typography_differs }
 }
 
 /// Whether `stored` refers to the same font as a combo key ("serif", "sans",
@@ -307,12 +471,17 @@ fn fade_title_bar(visuals: &mut egui::Visuals, fade: f32) {
 
 /// Translucent, theme-aware frame. Alpha is baked into fill, border and shadow
 /// so the page behind stays visible through the popup at low fade values.
+/// The shadow falls off with the square of the fade: it sits underneath the
+/// whole window, so fading it linearly would add a constant dark haze to a
+/// nearly invisible popup (at 10% it would raise the bare background from
+/// 10.2% to 13.7%). Squared, it is still present at comfortable fades but
+/// contributes at most one alpha level at the minimum.
 fn popup_frame(colors: &ThemeColors, fade: f32) -> egui::Frame {
     let fade = fade.clamp(0.0, 1.0);
     let alpha = (fade * 255.0).round() as u8;
     let border = mix_rgb(colors.card, colors.text, 0.20);
     let shadow_strength = if colors.is_dark() { 104.0 } else { 48.0 };
-    let shadow_alpha = (shadow_strength * fade).round().clamp(0.0, 255.0) as u8;
+    let shadow_alpha = if fade > 0.0 { ((shadow_strength * fade * fade).round() as u8).max(1) } else { 0 };
     egui::Frame::new().fill(ThemeColors::with_alpha(colors.card, alpha))
         .stroke(egui::Stroke::new(1.0_f32, ThemeColors::with_alpha(border, alpha)))
         .corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(12, 8))
@@ -336,13 +505,23 @@ fn status_line(ui: &mut egui::Ui, colors: &ThemeColors, status: &str) {
     });
 }
 
-fn font_family_row(ui: &mut egui::Ui, colors: &ThemeColors, current: &str, custom: &[CustomFont], chosen: &mut Option<String>) {
+/// Font family label + combo. Returns the popup id and paint layer of the
+/// open drop-down while it is visible this frame, so click-outside handling
+/// can tell "selecting a font" from "clicking elsewhere".
+fn font_family_row(
+    ui: &mut egui::Ui,
+    colors: &ThemeColors,
+    current: &str,
+    custom: &[CustomFont],
+    chosen: &mut Option<String>,
+) -> Option<(egui::Id, egui::LayerId)> {
+    let mut open_popup = None;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = COL_GAP;
         row_label(ui, colors, "Font family");
         let shown = elide(family_display_name(current, custom), 26);
         let selected = egui::RichText::new(shown).color(rgb(colors.text)).size(13.0);
-        egui::ComboBox::from_id_salt("ketab_text_settings_font_family")
+        let combo = egui::ComboBox::from_id_salt("ketab_text_settings_font_family")
             .selected_text(selected).width((ui.available_width() - 2.0).max(140.0))
             .show_ui(ui, |ui| {
                 for (key, title) in BUILTIN_FONTS {
@@ -357,7 +536,14 @@ fn font_family_row(ui: &mut egui::Ui, colors: &ThemeColors, current: &str, custo
                     }
                 }
             });
+        if combo.inner.is_some() {
+            // egui stores a ComboBox menu under `button_id.with("popup")` and
+            // always paints it in the Foreground order.
+            let popup_id = combo.response.id.with("popup");
+            open_popup = Some((popup_id, egui::LayerId::new(egui::Order::Foreground, popup_id)));
+        }
     });
+    open_popup
 }
 
 fn font_caption(ui: &mut egui::Ui, colors: &ThemeColors, font_label: &str, family: &str, custom: &[CustomFont]) {
@@ -412,17 +598,19 @@ fn value_row(ui: &mut egui::Ui, colors: &ThemeColors, label: &str, value: &mut f
     changed
 }
 
-fn fade_row(ui: &mut egui::Ui, colors: &ThemeColors, percent: &mut u8) -> bool {
+/// Label left, whole-percent slider (value hidden) and numeric `DragValue`
+/// right. Used for the UI-only window fade and the persisted Flow padding.
+fn percent_row(ui: &mut egui::Ui, colors: &ThemeColors, label: &str, percent: &mut u8, min: u8, max: u8) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = COL_GAP;
-        row_label(ui, colors, "Fade window");
+        row_label(ui, colors, label);
         ui.spacing_mut().slider_width = (ui.available_width() - NUM_COL_W - COL_GAP).max(48.0);
-        let slider = egui::Slider::new(percent, MIN_FADE_PERCENT..=MAX_FADE_PERCENT)
+        let slider = egui::Slider::new(percent, min..=max)
             .fixed_decimals(0).suffix("%").show_value(false).clamping(egui::SliderClamping::Always);
         changed |= ui.add(slider).changed();
         let drag = egui::DragValue::new(percent)
-            .range(MIN_FADE_PERCENT..=MAX_FADE_PERCENT).speed(1.0).suffix("%").fixed_decimals(0);
+            .range(min..=max).speed(1.0).suffix("%").fixed_decimals(0);
         changed |= ui.add_sized([NUM_COL_W, ROW_H], drag).changed();
     });
     changed
@@ -482,12 +670,251 @@ mod tests {
         shapes.iter().any(|clipped| inside(&clipped.shape, color))
     }
 
+    // -----------------------------------------------------------------------
+    // Headless popup driver. Every call is one rendered frame at a distinct
+    // synthetic time; `Context::run` still performs its own multi-pass layout
+    // with the same time stamp, exactly like eframe.
+    // -----------------------------------------------------------------------
+
+    struct PopupHarness {
+        ctx: egui::Context,
+        bounds: egui::Rect,
+        settings: AppSettings,
+        colors: ThemeColors,
+        view: TextSettingsUi,
+        open: bool,
+        time: f64,
+        status: Option<String>,
+    }
+
+    struct Rendered {
+        open: bool,
+        outcome: TextSettingsOutcome,
+        output: egui::FullOutput,
+    }
+
+    impl PopupHarness {
+        fn new(preset: ThemePreset, width: f32, height: f32) -> Self {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(1.0);
+            let settings = AppSettings { theme: preset, ..Default::default() };
+            let colors = settings.colors();
+            Self { ctx, bounds: screen(width, height), settings, colors, view: TextSettingsUi::new(), open: false, time: 10.0, status: None }
+        }
+
+        fn step(&mut self, events: Vec<egui::Event>) -> Rendered {
+            self.time += 1.0 / 60.0;
+            let Self { ctx, bounds, settings, colors, view, open, time, status } = self;
+            let mut outcome = TextSettingsOutcome::default();
+            let output = ctx.run(
+                egui::RawInput { screen_rect: Some(*bounds), time: Some(*time), predicted_dt: 1.0 / 60.0, events, ..Default::default() },
+                |ctx| outcome = view.show(ctx, open, settings, colors, "Serif", status.as_deref()),
+            );
+            Rendered { open: *open, outcome, output }
+        }
+
+        /// A few idle frames so sizes and hover state have settled.
+        fn settle(&mut self) -> Rendered {
+            let mut last = self.step(vec![]);
+            for _ in 0..3 {
+                last = self.step(vec![]);
+            }
+            last
+        }
+
+        fn rect(&self) -> egui::Rect {
+            self.ctx.memory(|memory| memory.area_rect(egui::Id::new("Text settings"))).expect("Text settings window remembered")
+        }
+
+        fn move_to(&mut self, pos: egui::Pos2) -> Rendered { self.step(vec![egui::Event::PointerMoved(pos)]) }
+        fn press(&mut self, pos: egui::Pos2) -> Rendered { self.step(vec![primary(pos, true)]) }
+        fn release(&mut self, pos: egui::Pos2) -> Rendered { self.step(vec![primary(pos, false)]) }
+
+        /// Press and release in separate frames, like a normal human click.
+        fn click(&mut self, pos: egui::Pos2) -> Rendered {
+            let _ = self.move_to(pos);
+            let _ = self.press(pos);
+            self.release(pos)
+        }
+    }
+
+    fn primary(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() }
+    }
+
+    fn text_rects(output: &egui::FullOutput, wanted: &str) -> Vec<egui::Rect> {
+        fn walk(shape: &egui::epaint::Shape, wanted: &str, out: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => {
+                    if text.galley.text() == wanted {
+                        out.push(egui::Rect::from_min_size(text.pos, text.galley.size()));
+                    }
+                }
+                egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, wanted, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, wanted, &mut out);
+        }
+        out
+    }
+
+    fn painted_text(output: &egui::FullOutput) -> String {
+        fn walk(shape: &egui::epaint::Shape, out: &mut String) {
+            match shape {
+                egui::epaint::Shape::Text(text) => {
+                    out.push_str(text.galley.text());
+                    out.push('\n');
+                }
+                egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
+                _ => {}
+            }
+        }
+        let mut out = String::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    fn center_of(output: &egui::FullOutput, text: &str) -> egui::Pos2 {
+        text_rects(output, text).first().unwrap_or_else(|| panic!("{text:?} was not painted")).center()
+    }
+
+    // -----------------------------------------------------------------------
+    // Tiny software rasterizer for the actual tessellated egui output.
+    //
+    // It follows what the glow backend does for this popup: sample epaint's
+    // premultiplied vertex colours (and the font atlas coverage for glyph
+    // triangles), clip each primitive, then source-over blend in paint order
+    // into a transparent premultiplied RGBA canvas. Starting transparent makes
+    // the canvas alpha the popup's effective opacity at every pixel.
+    // -----------------------------------------------------------------------
+
+    struct Rasterized {
+        width: usize,
+        height: usize,
+        /// Premultiplied sRGB values in 0..=1, row-major.
+        pixels: Vec<[f32; 4]>,
+    }
+
+    impl Rasterized {
+        fn at(&self, x: usize, y: usize) -> [f32; 4] { self.pixels[y * self.width + x] }
+
+        /// Composite the popup pixels over an opaque page colour (sRGB, 0..255).
+        fn over(&self, x: usize, y: usize, page: [u8; 3]) -> [u8; 3] {
+            let src = self.at(x, y);
+            let mut out = [0u8; 3];
+            for channel in 0..3 {
+                let behind = page[channel] as f32 / 255.0;
+                out[channel] = ((src[channel] + behind * (1.0 - src[3])).clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+            out
+        }
+    }
+
+    fn sample_font_coverage(coverage: &[f32], size: [usize; 2], u: f32, v: f32) -> f32 {
+        let (w, h) = (size[0], size[1]);
+        let x = (u * w as f32 - 0.5).clamp(0.0, (w - 1) as f32);
+        let y = (v * h as f32 - 0.5).clamp(0.0, (h - 1) as f32);
+        let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+        let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+        let (tx, ty) = (x - x0 as f32, y - y0 as f32);
+        let texel = |ix: usize, iy: usize| coverage[iy * w + ix];
+        let top = texel(x0, y0) * (1.0 - tx) + texel(x1, y0) * tx;
+        let bottom = texel(x0, y1) * (1.0 - tx) + texel(x1, y1) * tx;
+        top * (1.0 - ty) + bottom * ty
+    }
+
+    fn rasterize_output(ctx: &egui::Context, output: &egui::FullOutput, region: egui::Rect) -> Rasterized {
+        assert!((output.pixels_per_point - 1.0).abs() < 1e-6, "rasterizer assumes one sample per logical point");
+        let font = ctx.fonts(|fonts| fonts.image());
+        let font_coverage: Vec<f32> = font.srgba_pixels(None).map(|pixel| pixel.a() as f32 / 255.0).collect();
+        assert_eq!(font_coverage.len(), font.size[0] * font.size[1]);
+        let width = region.width().ceil() as usize;
+        let height = region.height().ceil() as usize;
+        let mut pixels = vec![[0.0f32; 4]; width * height];
+
+        for clipped in ctx.tessellate(output.shapes.clone(), output.pixels_per_point) {
+            let clip = clipped.clip_rect.intersect(region);
+            if clip.width() <= 0.0 || clip.height() <= 0.0 {
+                continue;
+            }
+            let egui::epaint::Primitive::Mesh(mesh) = &clipped.primitive else { continue };
+            for triangle in mesh.indices.chunks_exact(3) {
+                let [v0, v1, v2] = [&mesh.vertices[triangle[0] as usize], &mesh.vertices[triangle[1] as usize], &mesh.vertices[triangle[2] as usize]];
+                let (a, b, c) = (v0.pos, v1.pos, v2.pos);
+                let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                if area.abs() < 1e-9 {
+                    continue;
+                }
+                let min_x = a.x.min(b.x).min(c.x).max(clip.left()).max(region.left());
+                let max_x = a.x.max(b.x).max(c.x).min(clip.right()).min(region.right());
+                let min_y = a.y.min(b.y).min(c.y).max(clip.top()).max(region.top());
+                let max_y = a.y.max(b.y).max(c.y).min(clip.bottom()).min(region.bottom());
+                if max_x < min_x || max_y < min_y {
+                    continue;
+                }
+                let px0 = ((min_x - region.left()).floor().max(0.0)) as usize;
+                let px1 = (((max_x - region.left()).ceil()) as usize).min(width);
+                let py0 = ((min_y - region.top()).floor().max(0.0)) as usize;
+                let py1 = (((max_y - region.top()).ceil()) as usize).min(height);
+                let color = |vertex: &egui::epaint::Vertex| {
+                    let rgba = vertex.color.to_array();
+                    [rgba[0] as f32 / 255.0, rgba[1] as f32 / 255.0, rgba[2] as f32 / 255.0, rgba[3] as f32 / 255.0]
+                };
+                let (c0, c1, c2) = (color(v0), color(v1), color(v2));
+                let solid = v0.uv == egui::epaint::WHITE_UV && v1.uv == egui::epaint::WHITE_UV && v2.uv == egui::epaint::WHITE_UV;
+                for py in py0..py1 {
+                    // The sub-pixel offset keeps sampled centres off shared
+                    // triangle edges, so the two halves of a quad never both
+                    // claim the same pixel.
+                    let y = region.top() + py as f32 + 0.5 + 0.000_37;
+                    for px in px0..px1 {
+                        let x = region.left() + px as f32 + 0.5 + 0.000_53;
+                        if x < clip.left() || x > clip.right() || y < clip.top() || y > clip.bottom() {
+                            continue;
+                        }
+                        let w0 = ((b.y - c.y) * (x - c.x) + (c.x - b.x) * (y - c.y)) / area;
+                        let w1 = ((c.y - a.y) * (x - c.x) + (a.x - c.x) * (y - c.y)) / area;
+                        let w2 = 1.0 - w0 - w1;
+                        if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                            continue;
+                        }
+                        let coverage = if solid {
+                            1.0
+                        } else {
+                            let u = v0.uv.x * w0 + v1.uv.x * w1 + v2.uv.x * w2;
+                            let v = v0.uv.y * w0 + v1.uv.y * w1 + v2.uv.y * w2;
+                            sample_font_coverage(&font_coverage, font.size, u, v)
+                        };
+                        let mut src = [0.0f32; 4];
+                        for channel in 0..4 {
+                            src[channel] = (c0[channel] * w0 + c1[channel] * w1 + c2[channel] * w2) * coverage;
+                        }
+                        let dst = &mut pixels[py * width + px];
+                        let keep = 1.0 - src[3];
+                        for channel in 0..4 {
+                            dst[channel] = src[channel] + dst[channel] * keep;
+                        }
+                    }
+                }
+            }
+        }
+        Rasterized { width, height, pixels }
+    }
+
     #[test]
     fn outcome_default_is_inert() {
         let outcome = TextSettingsOutcome::default();
         assert!(!outcome.changed);
         assert!(!outcome.typography_changed);
         assert_eq!(TextSettingsUi::default().fade_percent(), 94);
+        assert_eq!(DEFAULT_FADE_PERCENT, 94);
+        assert_eq!(MIN_FADE_PERCENT, 10, "the fade must be able to go almost invisible");
+        assert_eq!(MAX_FADE_PERCENT, 100);
     }
 
     #[test]
@@ -603,6 +1030,8 @@ mod tests {
         settings.dim_percent = 20;
         settings.scroll_speed = 2.2;
         settings.pages_per_view = 2;
+        settings.flow_columns = 3;
+        settings.flow_side_padding = 35;
         settings.library_enabled = true;
         settings.font.custom = vec![font("vazir", "Vazirmatn"), font("long", "Long Book Face")];
         settings.font.family = "custom:vazir".into();
@@ -616,10 +1045,12 @@ mod tests {
         expected.font.line_spacing = 1.42;
         expected.font.letter_spacing = 0.0;
         expected.font.paragraph_spacing = 4.0;
+        expected.flow_side_padding = DEFAULT_FLOW_SIDE_PADDING;
         let outcome = reset_typography(&mut settings);
         assert_eq!(outcome, TextSettingsOutcome { changed: true, typography_changed: true });
-        assert_eq!(settings, expected, "reset must touch only typography values");
+        assert_eq!(settings, expected, "reset must touch only typography values and Flow side padding");
         assert_eq!(settings.font.custom.len(), 2, "custom fonts survive reset");
+        assert_eq!(settings.flow_columns, 3, "other Flow settings survive reset");
         assert_eq!(reset_typography(&mut settings), TextSettingsOutcome::default());
         assert_eq!(settings, expected);
 
@@ -630,6 +1061,328 @@ mod tests {
         let outcome = reset_typography(&mut settings);
         assert_eq!(outcome, TextSettingsOutcome { changed: true, typography_changed: true });
         assert_eq!(settings.font, FontSettings { custom: vec![font("vazir", "Vazirmatn")], ..FontSettings::default() });
+
+        // Padding alone: reset restores 100% but does not claim typography
+        // changed, so the caller reflows Flow geometry instead of all pages.
+        let mut padding_only = AppSettings { theme: ThemePreset::LightSepia, flow_side_padding: 20, ..Default::default() };
+        let font_before = padding_only.font.clone();
+        let outcome = reset_typography(&mut padding_only);
+        assert_eq!(outcome, TextSettingsOutcome { changed: true, typography_changed: false });
+        assert_eq!(padding_only.flow_side_padding, 100);
+        assert_eq!(padding_only.font, font_before, "default typography is untouched by a padding-only reset");
+        assert_eq!(reset_typography(&mut padding_only), TextSettingsOutcome::default());
+        assert_eq!(padding_only.flow_side_padding, 100);
+    }
+
+    #[test]
+    fn flow_side_padding_edits_are_clamped_persisted_in_settings_and_never_typography() {
+        // Defaults and round trips through every in-range value.
+        assert_eq!(AppSettings::default().flow_side_padding, 100);
+        for percent in [0u8, 1, 50, 99, 100] {
+            let mut settings = AppSettings { flow_side_padding: percent, ..Default::default() };
+            let draft = TypographyDraft::from_settings(&settings);
+            assert_eq!(draft.flow_side_padding, percent, "stored padding must be shown as-is");
+            assert_eq!(apply_changes(&mut settings, &draft), TextSettingsOutcome::default(), "untouched {percent}%");
+            assert_eq!(settings.flow_side_padding, percent);
+        }
+
+        // A padding-only edit is persisted work but not typography work.
+        let mut settings = AppSettings::default();
+        let original = settings.clone();
+        let mut draft = TypographyDraft::from_settings(&settings);
+        draft.flow_side_padding = 25;
+        let outcome = apply_changes(&mut settings, &draft);
+        assert_eq!(outcome, TextSettingsOutcome { changed: true, typography_changed: false });
+        assert_eq!(settings.flow_side_padding, 25);
+        assert_eq!(settings.font, original.font, "padding must not alter font settings");
+        assert_eq!(settings.theme, original.theme);
+        assert_eq!(apply_changes(&mut settings, &draft), TextSettingsOutcome::default(), "same padding again is inert");
+        let reopened = TypographyDraft::from_settings(&settings);
+        assert_eq!(reopened.flow_side_padding, 25, "the popup reopens with the stored padding");
+        assert_eq!(apply_changes(&mut settings, &reopened), TextSettingsOutcome::default(), "reopening without edits changes nothing");
+
+        // Editing padding together with typography reports both kinds of work.
+        let mut mixed = AppSettings::default();
+        let mut draft = TypographyDraft::from_settings(&mixed);
+        draft.flow_side_padding = 0;
+        draft.size = 40.0;
+        assert_eq!(apply_changes(&mut mixed, &draft), TextSettingsOutcome { changed: true, typography_changed: true });
+        assert_eq!((mixed.flow_side_padding, mixed.font.size), (0, 40.0));
+
+        // A typography-only edit keeps the stored padding.
+        let mut typo = AppSettings { flow_side_padding: 60, ..Default::default() };
+        let mut draft = TypographyDraft::from_settings(&typo);
+        draft.line_spacing = 1.9;
+        assert_eq!(apply_changes(&mut typo, &draft), TextSettingsOutcome { changed: true, typography_changed: true });
+        assert_eq!((typo.flow_side_padding, typo.font.line_spacing), (60, 1.9));
+
+        // Malformed in-memory values display safely and are normalised on edit.
+        let broken = AppSettings { flow_side_padding: 250, ..Default::default() };
+        assert_eq!(TypographyDraft::from_settings(&broken).flow_side_padding, 100);
+        let mut fresh = AppSettings { flow_side_padding: 55, ..Default::default() };
+        let mut out_of_range = TypographyDraft::from_settings(&fresh);
+        out_of_range.flow_side_padding = u8::MAX;
+        assert_eq!(apply_changes(&mut fresh, &out_of_range), TextSettingsOutcome { changed: true, typography_changed: false });
+        assert_eq!(fresh.flow_side_padding, 100);
+        // Padding survives a real settings save/load round trip.
+        let path = std::env::temp_dir().join(format!("ketab-text-settings-padding-{}/settings.json", std::process::id()));
+        let saved = AppSettings { flow_side_padding: 33, ..settings };
+        saved.save_to(&path).unwrap();
+        assert_eq!(AppSettings::load_from(&path), saved);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn opening_toolbar_click_never_dismisses_the_popup() {
+        let toolbar = egui::pos2(760.0, 40.0);
+        let outside = egui::pos2(40.0, 650.0);
+
+        // The usual human click: press in one frame, release in the next. The
+        // toolbar toggles `open` on release, so the popup is first drawn on
+        // the very frame that carries the release.
+        let mut h = PopupHarness::new(ThemePreset::Night, 900.0, 700.0);
+        let idle = h.step(vec![]);
+        assert!(!idle.open && idle.output.shapes.is_empty(), "closed popup must not paint");
+        let _ = h.move_to(toolbar);
+        let down = h.press(toolbar);
+        assert!(!down.open && down.output.shapes.is_empty(), "still closed while only the toolbar press arrived");
+        h.open = true;
+        let up = h.release(toolbar);
+        assert!(up.open, "the release that opens the popup must not be treated as a click outside");
+        assert_eq!(up.outcome, TextSettingsOutcome::default());
+        let settled = h.settle();
+        assert!(settled.open, "popup must stay open on the following idle frames");
+        let rect = h.rect();
+        assert!(!rect.contains(toolbar) && !rect.contains(outside), "test points must lie outside the popup: {rect:?}");
+
+        // Close with Done and reopen on the very next frame with a coalesced
+        // press+release (both pointer events delivered in one frame).
+        let done = center_of(&settled.output, "Done");
+        let closed = h.click(done);
+        assert!(!closed.open, "Done must close");
+        h.open = true;
+        let coalesced = h.step(vec![egui::Event::PointerMoved(toolbar), primary(toolbar, true), primary(toolbar, false)]);
+        assert!(coalesced.open, "press+release in the frame that opens the popup is still the opening click");
+        let settled = h.settle();
+        assert!(settled.open, "coalesced opening click must leave the popup open");
+
+        // The guard is only for the opening frame: the next click elsewhere
+        // on a later frame dismisses the popup (again with both events together).
+        let away = h.step(vec![egui::Event::PointerMoved(outside), primary(outside, true), primary(outside, false)]);
+        assert!(!away.open, "a fresh click outside on a later frame must dismiss the popup");
+        assert_eq!(away.outcome, TextSettingsOutcome::default());
+        assert_eq!(h.settings, AppSettings { theme: ThemePreset::Night, ..Default::default() }, "dismissing must not edit settings");
+    }
+
+    #[test]
+    fn clicking_the_toolbar_toggle_while_open_closes_instead_of_reopening() {
+        // The toolbar toggles `open` on the click (release) before `show` is
+        // called for that frame. The popup must not already have closed itself
+        // on the earlier press, or the release would toggle it back on.
+        let toolbar = egui::pos2(760.0, 40.0);
+        let mut h = PopupHarness::new(ThemePreset::Day, 900.0, 700.0);
+        h.open = true;
+        let _ = h.step(vec![]);
+        let settled = h.settle();
+        assert!(settled.open);
+        let rect = h.rect();
+        assert!(!rect.contains(toolbar));
+        let hovered = h.move_to(toolbar);
+        assert!(hovered.open, "hovering the toolbar button must not dismiss");
+        let down = h.press(toolbar);
+        assert!(down.open, "the press alone must leave the popup open so the toolbar's release-click can toggle it");
+        // Frame of release: the toolbar handler flips `open` to false first.
+        h.open = !h.open;
+        assert!(!h.open);
+        let up = h.step(vec![primary(toolbar, false)]);
+        assert!(!up.open, "the toolbar toggle must close the popup, not see it reopened");
+        assert!(up.output.shapes.is_empty(), "nothing may be painted on the closing toggle frame");
+        let idle = h.step(vec![]);
+        assert!(!idle.open && idle.output.shapes.is_empty());
+        // The next full click on the same toolbar button opens it again.
+        let down = h.press(toolbar);
+        assert!(!down.open && down.output.shapes.is_empty(), "still closed during the next opening press");
+        h.open = !h.open;
+        let up = h.step(vec![primary(toolbar, false)]);
+        assert!(up.open, "the next toolbar click opens the popup normally");
+        let settled = h.settle();
+        assert!(settled.open, "opening from the toolbar must not be dismissed by its own click");
+    }
+
+    #[test]
+    fn inside_clicks_and_slider_drags_keep_popup_open_while_outside_press_closes_it() {
+        let mut h = PopupHarness::new(ThemePreset::Night, 900.0, 700.0);
+        h.open = true;
+        let first = h.step(vec![]);
+        assert!(first.open);
+        let settled = h.settle();
+        assert!(settled.open);
+        let rect = h.rect();
+        let text = painted_text(&settled.output);
+        assert!(text.contains("Flow side padding"), "padding row label missing from painted popup");
+        assert!(text.contains("Single-column Flow only"), "padding help text missing: {text}");
+        assert!(text.contains("Default 100%"), "help must state the default: {text}");
+        assert!(text.contains("Fade window"), "fade row missing");
+        let font_before = h.settings.font.clone();
+
+        // A click on a plain label inside the window never dismisses it.
+        let label = center_of(&settled.output, "Font size");
+        assert!(rect.contains(label));
+        let inside = h.click(label);
+        assert!(inside.open, "clicking inside the popup must not close it");
+        assert_eq!(inside.outcome, TextSettingsOutcome::default());
+        assert_eq!(h.settings.font, font_before);
+
+        // Click the middle of the Flow side padding slider. Its row has the
+        // same fixed geometry as the other percent rows: label 120, gap 6,
+        // slider 148 (344 - 120 - 6 - 64 - 6), gap 6, numeric field 64.
+        let padding_label = center_of(&inside.output, "Flow side padding");
+        let content_left = rect.left() + 13.0;
+        let slider_width = CONTENT_WIDTH - LABEL_COL_W - COL_GAP - NUM_COL_W - COL_GAP;
+        let slider_pos = egui::pos2(content_left + LABEL_COL_W + COL_GAP + slider_width * 0.5, padding_label.y);
+        assert!(rect.contains(slider_pos));
+        let _ = h.move_to(slider_pos);
+        let down = h.press(slider_pos);
+        assert!(down.open, "pressing a slider inside the popup must not dismiss it");
+        let up = h.release(slider_pos);
+        assert!(up.open, "releasing a slider inside the popup must not dismiss it");
+        let slider_outcome = if down.outcome.changed { down.outcome } else { up.outcome };
+        assert_eq!(slider_outcome, TextSettingsOutcome { changed: true, typography_changed: false }, "Flow padding slider must persist geometry work without claiming typography changed");
+        let mid_padding = h.settings.flow_side_padding;
+        assert!((25..=75).contains(&mid_padding), "clicking the slider midpoint should set a middle percentage, got {mid_padding}");
+        assert_eq!(h.settings.font, font_before, "padding slider must not touch font settings");
+
+        // Drag the same slider far outside the window and release there. The
+        // press began on the slider, so leaving the window must not dismiss it.
+        let _ = h.move_to(slider_pos);
+        let grabbed = h.press(slider_pos);
+        assert!(grabbed.open);
+        let outside = egui::pos2((rect.left() - 60.0).max(10.0), (rect.bottom() + 80.0).min(690.0));
+        assert!(!rect.contains(outside));
+        let dragged = h.step(vec![egui::Event::PointerMoved(outside)]);
+        assert!(dragged.open, "dragging a slider beyond the popup is not a click outside");
+        assert_eq!(dragged.outcome, TextSettingsOutcome { changed: true, typography_changed: false }, "dragging to the far left should change only Flow padding: {dragged:?}", dragged = dragged.outcome);
+        assert_eq!(h.settings.flow_side_padding, 0, "dragging the padding slider to the far left should reach the 0% minimum");
+        let dropped = h.release(outside);
+        assert!(dropped.open, "releasing a slider drag outside the popup must not dismiss it");
+        assert_eq!(h.settings.font, font_before);
+
+        // Reset text restores the default padding, stays open, reports only
+        // geometry work, and leaves the UI-only fade alone.
+        h.view.set_fade_percent(35);
+        let reset = h.click(center_of(&dropped.output, "Reset text"));
+        assert!(reset.open, "Reset text must not dismiss the popup");
+        assert_eq!(reset.outcome, TextSettingsOutcome { changed: true, typography_changed: false });
+        assert_eq!(h.settings.flow_side_padding, 100);
+        assert_eq!(h.settings.font, font_before, "Reset text must not invent typography changes when only padding differed");
+        assert_eq!(h.view.fade_percent(), 35, "Reset text must leave the UI-only fade untouched");
+
+        // Done closes and leaves the chosen fade intact for the next open.
+        let done = h.click(center_of(&reset.output, "Done"));
+        assert!(!done.open, "Done must close the popup");
+        assert_eq!(done.outcome, TextSettingsOutcome::default());
+        assert_eq!(h.view.fade_percent(), 35);
+        let closed = h.step(vec![]);
+        assert!(!closed.open && closed.output.shapes.is_empty(), "closed popup must paint nothing and stay closed");
+
+        // Reopen: the persisted fade and default padding come back. Hovering
+        // and a half-finished press do nothing; the outside click closes on
+        // its release.
+        h.open = true;
+        let reopened = h.step(vec![]);
+        assert!(reopened.open);
+        let settled = h.settle();
+        assert!(settled.open && h.view.fade_percent() == 35 && (h.view.opacity() - 0.35).abs() < 1e-6);
+        assert_eq!(h.settings.flow_side_padding, 100);
+        let outside = egui::pos2(rect.left() - 80.0, rect.top() + 120.0);
+        let hovered = h.move_to(outside);
+        assert!(hovered.open, "hovering outside must not dismiss the popup");
+        let pressed = h.press(outside);
+        assert!(pressed.open, "a press outside only arms the dismissal; the click completes on release");
+        assert_eq!(pressed.outcome, TextSettingsOutcome::default());
+        assert_eq!(h.settings.flow_side_padding, 100);
+        assert_eq!(h.settings.font, font_before);
+        let released = h.release(outside);
+        assert!(!released.open, "releasing the primary click outside the popup must close it");
+        let closed = h.step(vec![]);
+        assert!(!closed.open && closed.output.shapes.is_empty(), "closed popup must not keep painting after the outside click");
+        assert_eq!(h.view.fade_percent(), 35, "closing by clicking outside keeps the UI-only fade");
+
+        // A press on the page that turns into a drag is not a click: the
+        // popup must stay open. (Scrolling or selecting text behind it works.)
+        h.open = true;
+        let _ = h.step(vec![]);
+        let settled = h.settle();
+        assert!(settled.open);
+        let _ = h.move_to(outside);
+        let pressed = h.press(outside);
+        assert!(pressed.open);
+        let dragged = h.step(vec![egui::Event::PointerMoved(outside + egui::vec2(40.0, 30.0))]);
+        assert!(dragged.open, "moving with the button held outside must not dismiss");
+        let released = h.release(outside + egui::vec2(40.0, 30.0));
+        assert!(released.open, "a press-drag-release on the page is not a click and must not dismiss the popup");
+        // A clean click afterwards still closes it.
+        let clicked = h.click(outside);
+        assert!(!clicked.open, "a clean click outside after the drag must dismiss the popup");
+    }
+
+    #[test]
+    fn font_dropdown_selection_stays_open_and_outside_press_closes_menu_and_popup() {
+        let mut h = PopupHarness::new(ThemePreset::Night, 900.0, 700.0);
+        h.open = true;
+        let _ = h.step(vec![]);
+        let settled = h.settle();
+        assert!(settled.open);
+        let before = h.settings.clone();
+
+        // Open the Font family drop-down by clicking its button.
+        let combo_pos = center_of(&settled.output, "Serif");
+        let opened = h.click(combo_pos);
+        assert!(opened.open && opened.outcome == TextSettingsOutcome::default(), "opening the font menu is not a font change or a dismiss");
+        let menu = h.step(vec![]);
+        assert!(menu.open);
+        assert!(h.ctx.memory(|memory| memory.any_popup_open()), "font drop-down should be open");
+        let item_pos = center_of(&menu.output, "Monospace");
+        let _ = h.move_to(item_pos);
+        let down = h.press(item_pos);
+        assert!(down.open, "pressing an item in the font drop-down must not dismiss the text popup: item at {item_pos:?}, popup {rect:?}", rect = h.rect());
+        assert_eq!(h.settings, before, "a press alone selects nothing yet");
+        let up = h.release(item_pos);
+        assert!(up.open, "selecting from the font drop-down must keep the text popup open");
+        assert_eq!(up.outcome, TextSettingsOutcome { changed: true, typography_changed: true });
+        assert_eq!(h.settings.font.family, "mono");
+        let after = h.settle();
+        assert!(after.open, "popup remains open after choosing a font");
+        assert!(!h.ctx.memory(|memory| memory.any_popup_open()), "egui closes the font menu after selection");
+        assert!(text_rects(&after.output, "Monospace").len() >= 1, "the selected family is shown in the combo");
+
+        // Open the menu again, then press the page far away: both the text
+        // popup and egui's dangling popup state must be dismissed.
+        let combo_pos = center_of(&after.output, "Monospace");
+        let _ = h.click(combo_pos);
+        let menu = h.step(vec![]);
+        assert!(menu.open && h.ctx.memory(|memory| memory.any_popup_open()));
+        let _item_pos = center_of(&menu.output, "Sans Serif");
+        let outside = egui::pos2(40.0, 650.0);
+        assert!(!h.rect().contains(outside));
+        let _ = h.move_to(outside);
+        let pressed = h.press(outside);
+        assert!(pressed.open, "the press alone has not completed the outside click yet");
+        assert!(h.ctx.memory(|memory| memory.any_popup_open()), "the font menu stays until the click completes or the window closes");
+        let released = h.release(outside);
+        assert!(!released.open, "releasing the outside click must dismiss the popup");
+        assert!(!h.ctx.memory(|memory| memory.any_popup_open()), "the font drop-down state must be cleared together with the window");
+        let closed = h.step(vec![]);
+        assert!(!closed.open && closed.output.shapes.is_empty(), "no lingering window or font menu may be painted after dismissal");
+        assert_eq!(h.settings.font.family, "mono", "dismissing must not select anything");
+
+        h.open = true;
+        let reopened = h.step(vec![]);
+        assert!(reopened.open);
+        let settled = h.settle();
+        assert!(settled.open);
+        assert!(!h.ctx.memory(|memory| memory.any_popup_open()), "reopening the text popup must not resurrect the old font menu");
+        assert!(text_rects(&settled.output, "Sans Serif").is_empty(), "drop-down items must not be painted after reopening");
     }
 
     #[test]
@@ -693,7 +1446,7 @@ mod tests {
                     let rect = ctx.memory(|m| m.area_rect(egui::Id::new("Text settings"))).expect("Text settings window remembered");
                     let tag = format!("{} {width}x{height} pass {pass}: {rect:?}", preset.label());
                     assert!(rect.width() >= 350.0 && rect.width() <= 390.0, "compact width expected: {tag}");
-                    assert!(rect.height() <= 360.0, "popup too tall: {tag}");
+                    assert!(rect.height() <= POPUP_HEIGHT_WITH_STATUS + 0.01, "popup too tall for the measured budget: {tag}");
                     assert!(rect.min.x >= -0.01 && rect.min.y >= -0.01, "off screen (top/left): {tag}");
                     assert!(rect.max.x <= bounds.max.x + 0.01 && rect.max.y <= bounds.max.y + 0.01, "off screen (bottom/right): {tag}");
                     assert!((bounds.right() - rect.right() - 14.0).abs() <= 1.0, "not anchored to the right edge: {tag}");
@@ -764,7 +1517,13 @@ mod tests {
 
         // The slider range is enforced in state; a fade-only change never flags work.
         view.set_fade_percent(1);
-        assert!(view.fade_percent() == 45 && (view.opacity() - 0.45).abs() < 1e-6);
+        assert_eq!(view.fade_percent(), 10, "the lowest fade is 10%, nearly invisible");
+        assert!((view.opacity() - 0.10).abs() < 1e-6);
+        let (outcome, output) = render(&mut view, &mut open, &mut settings);
+        assert!(open && outcome == TextSettingsOutcome::default() && settings == before);
+        let alpha10 = max_vertex_alpha(&ctx, &output);
+        assert!((24..=26).contains(&alpha10), "at 10% every vertex must carry at most ~10% alpha, got max {alpha10}/255");
+        assert!(has_rect_fill(&output.shapes, ThemeColors::with_alpha(colors.card, 26)), "frame fill at minimum fade must be ~10% opaque");
         view.set_fade_percent(200);
         assert_eq!(view.fade_percent(), 100);
         let mut untouched = AppSettings::default();
@@ -773,5 +1532,215 @@ mod tests {
         view.set_fade_percent(60);
         assert_eq!(apply_changes(&mut untouched, &draft), TextSettingsOutcome::default());
         assert!(untouched == snapshot && view.fade_percent() == 60);
+    }
+
+    #[test]
+    fn rendered_fade_is_genuinely_translucent_from_default_down_to_ten_percent() {
+        let mut h = PopupHarness::new(ThemePreset::Night, 900.0, 700.0);
+        h.open = true;
+        let first = h.step(vec![]);
+        assert!(first.open);
+        let _ = h.settle();
+        let rect = h.rect();
+        let colors = h.colors;
+        let paper_bg = [246, 235, 211];
+        let night_bg = [10, 12, 16];
+
+        let mut measurements = Vec::new();
+        for fade in [94u8, 50, 10] {
+            h.view.set_fade_percent(fade);
+            let rendered = h.step(vec![]);
+            assert!(rendered.open && rendered.outcome == TextSettingsOutcome::default());
+            let bg_alpha = (fade as f32 / 100.0 * 255.0).round() as u8;
+            let frame_at_fade = popup_frame(&colors, fade as f32 / 100.0);
+            let frame_alpha = bg_alpha as f32 / 255.0;
+            let shadow_alpha = frame_at_fade.shadow.color.a() as f32 / 255.0;
+            // The shadow is painted beneath the whole window, so a bare
+            // background pixel is the translucent frame over the translucent
+            // shadow. It must stay a small, genuinely fading component.
+            let bare_alpha = frame_alpha + shadow_alpha * (1.0 - frame_alpha);
+            assert!(shadow_alpha > 0.0 && shadow_alpha < frame_alpha, "fade {fade}%: shadow must be present but lighter than the frame, got {shadow_alpha}");
+            assert!(shadow_alpha * 255.0 <= match fade { 94 => 92.0, 50 => 26.0, _ => 1.0 } + 0.001, "fade {fade}%: shadow should fall off faster than the frame, got {shadow_alpha}");
+
+            // 1. Every vertex of every primitive (frame, title text, close X,
+            //    stroke, controls, glyph quads) carries at most the fade alpha.
+            let vertex_alpha = max_vertex_alpha(&h.ctx, &rendered.output);
+            assert_eq!(vertex_alpha, bg_alpha, "fade {fade}%: an opaque or differently faded primitive is still being painted");
+            assert!(has_rect_fill(&rendered.output.shapes, ThemeColors::with_alpha(colors.card, bg_alpha)), "fade {fade}%: frame fill must carry the fade alpha");
+
+            // 2. Composite the real tessellated output over a transparent
+            //    canvas and inspect the interior pixels.
+            let canvas = rasterize_output(&h.ctx, &rendered.output, rect);
+            let margin = 5usize;
+            let (mut min, mut max, mut sum, mut count) = (1.0f32, 0.0f32, 0.0f32, 0usize);
+            let (mut at_min, mut at_max) = ((margin, margin), (margin, margin));
+            let mut background_only = 0usize;
+            for y in margin..canvas.height - margin {
+                for x in margin..canvas.width - margin {
+                    let alpha = canvas.at(x, y)[3];
+                    if alpha < min { min = alpha; at_min = (x, y); }
+                    if alpha > max { max = alpha; at_max = (x, y); }
+                    sum += alpha;
+                    count += 1;
+                    if alpha <= bare_alpha + 0.001 { background_only += 1; }
+                }
+            }
+            let mean = sum / count as f32;
+            let over_paper = canvas.over(at_min.0, at_min.1, paper_bg);
+            let over_night = canvas.over(at_min.0, at_min.1, night_bg);
+            let over_max = canvas.over(at_max.0, at_max.1, paper_bg);
+            eprintln!(
+                "fade {fade:>3}%: frame fill alpha {:.4} ({:.1}/255), shadow alpha {:.4} ({:.1}/255), bare background alpha {:.4} ({:.1}/255); rasterized interior min {:.4} at ({},{}), mean {:.4}, max {:.4} at ({},{}); {:.1}% of interior pixels are bare background; bare pixel over warm paper -> {over_paper:?}, over night ink -> {over_night:?}; densest pixel over warm paper -> {over_max:?}",
+                frame_alpha, bg_alpha as f32, shadow_alpha, shadow_alpha * 255.0, bare_alpha, bare_alpha * 255.0,
+                min, at_min.0, at_min.1, mean, max, at_max.0, at_max.1, background_only as f32 * 100.0 / count as f32,
+            );
+            measurements.push((fade, bare_alpha, min, mean, max, over_paper, over_night));
+        }
+
+        // Hover and pressed control states use the same painter opacity: while
+        // the window sits at the minimum fade, hovering and holding a button
+        // must not introduce a brighter or opaque primitive.
+        let idle10 = h.step(vec![]);
+        let reset_pos = center_of(&idle10.output, "Reset text");
+        let hovered = h.move_to(reset_pos);
+        assert!(hovered.open);
+        assert_eq!(max_vertex_alpha(&h.ctx, &hovered.output), 26, "hovered button visuals must stay at the 10% alpha budget");
+        let held = h.press(reset_pos);
+        assert!(held.open);
+        assert_eq!(max_vertex_alpha(&h.ctx, &held.output), 26, "pressed/active button visuals must stay at the 10% alpha budget");
+        let released = h.release(reset_pos);
+        assert!(released.open, "releasing Reset text inside the popup must not dismiss it");
+        assert_eq!(released.outcome, TextSettingsOutcome::default(), "Reset text at defaults is a no-op");
+
+        let (_, bare10, min10, mean10, max10, paper10, night10) = measurements[2];
+        // Frame fill alone is 26/255 = 10.2% opaque: the minimum interior pixel
+        // is the bare frame + one level of shadow, about 10.5% opaque.
+        assert!((bare10 - (26.0 + (1.0 - 26.0 / 255.0)) / 255.0).abs() < 0.0005, "expected ~10.55% bare background, got {bare10}");
+        assert!((min10 - bare10).abs() < 0.004, "measured bare background {min10} should match the expected frame-over-shadow {bare10}");
+        assert!(min10 >= (26.0 / 255.0) - 0.0005, "no interior pixel may be more transparent than the frame fill itself, measured {min10}");
+        assert!(mean10 < 0.16, "average popup opacity at minimum fade must be faint, measured {mean10}");
+        // Stacked layers (button fill + label over the frame) add a little
+        // opacity on top of the 10.2% frame, but no layer may be opaque.
+        assert!(max10 < 0.40, "densest pixel at minimum fade must still be clearly transparent, measured {max10}");
+        assert!(max10 > min10 + 0.02, "controls should remain faintly discernible above the bare frame");
+
+        // 3. What the user actually sees: the same bare-frame pixel over two
+        //    very different pages stays close to the page colour and the two
+        //    results remain clearly different, i.e. the page shows through.
+        let page_share = 1.0 - min10;
+        assert!(page_share > 0.89, "at minimum fade the page behind must contribute ~90% of a background pixel, got {:.1}%", page_share * 100.0);
+        for channel in 0..3 {
+            assert!((paper10[channel] as i32 - paper_bg[channel] as i32).abs() <= 30, "card over warm paper should barely tint it: {paper10:?}");
+            assert!((night10[channel] as i32 - night_bg[channel] as i32).abs() <= 30, "card over night ink should barely tint it: {night10:?}");
+        }
+        let separation = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).map(|(x, y)| (*x as i32 - y as i32).abs()).max().unwrap_or(0);
+        assert!(separation(paper10, night10) > 150, "two different pages must remain clearly distinguishable through the faded popup");
+
+        let (_, bare94, min94, _, max94, _, _) = measurements[0];
+        assert!(bare94 > 0.96 && bare94 < 0.965, "default fade bare background should be ~96.2% opaque, got {bare94}");
+        assert!(min94 > 240.0 / 255.0 && min94 < bare94 + 0.001, "default fade interior must sit between frame and bare background, measured {min94}");
+        assert!(max94 > 0.99, "default fade should remain comfortably readable (densest pixels near opaque), measured {max94}");
+        let (_, bare50, min50, _, max50, _, _) = measurements[1];
+        assert!(min50 > 128.0 / 255.0 && min50 < bare50 + 0.001, "50% fade interior must sit between frame and bare background, measured {min50}");
+        assert!(max50 > min50 && max50 < 0.95, "50% fade should sit between the default and minimum, measured max {max50}");
+    }
+
+    #[test]
+    fn top_inset_places_popup_below_custom_chrome_and_still_fits_the_viewport() {
+        // Setter is defensive and placement-only state.
+        let mut probe = TextSettingsUi::new();
+        assert_eq!(probe.top_inset, 0.0, "default is no inset");
+        probe.set_top_inset(36.0);
+        assert_eq!(probe.top_inset, 36.0);
+        assert_eq!(probe.fade_percent(), 94);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -20.0] {
+            probe.set_top_inset(bad);
+            assert_eq!(probe.top_inset, 0.0, "invalid inset {bad} must fall back to none");
+            probe.set_top_inset(36.0);
+        }
+        probe.set_top_inset(0.0);
+        assert_eq!(probe.top_inset, 0.0);
+
+        // Real egui layout across fullscreen (0), a 36 pt custom title bar,
+        // the minimum 560x420 window, roomy windows and an in-between size,
+        // with and without a status line and with light/dark themes.
+        let cases = [
+            (560.0, 420.0, 0.0, "fullscreen at minimum size"),
+            (560.0, 420.0, 36.0, "windowed minimum size below custom title bar"),
+            (900.0, 700.0, 0.0, "fullscreen default"),
+            (900.0, 700.0, 36.0, "windowed default below custom title bar"),
+            (640.0, 520.0, 36.0, "intermediate windowed size"),
+            (560.0, 452.0, 36.0, "smallest height where normal spacing fits a status line"),
+        ];
+        for (width, height, inset, label) in cases {
+            for preset in [ThemePreset::Day, ThemePreset::Night] {
+                for status in [None, Some("Text updated · 1,204 pages")] {
+                    let mut h = PopupHarness::new(preset, width, height);
+                    h.view.set_top_inset(inset);
+                    h.status = status.map(str::to_owned);
+                    h.open = true;
+                    let first = h.step(vec![]);
+                    assert!(first.open && first.outcome == TextSettingsOutcome::default());
+                    for _ in 0..4 {
+                        let drawn = h.step(vec![]);
+                        assert!(drawn.open && drawn.outcome == TextSettingsOutcome::default());
+                    }
+                    assert_eq!(h.settings, AppSettings { theme: preset, ..Default::default() }, "{label}: placement must not edit settings");
+                    let rect = h.rect();
+                    let tag = format!("{label} ({width}x{height}, inset {inset}, {}, status {}): {rect:?}", preset.label(), status.is_some());
+                    assert!((rect.width() - POPUP_WIDTH).abs() <= 0.6, "width must stay compact: {tag}");
+                    assert!(rect.top() >= EDGE_MARGIN + inset - 0.01, "popup overlaps caller chrome: {tag}");
+                    assert!(rect.top() <= ANCHOR_TOP_MAX + inset + 0.01, "popup is lower than the allowed anchor band: {tag}");
+                    assert!(rect.left() >= EDGE_MARGIN - 0.01, "off screen left: {tag}");
+                    assert!(rect.right() <= width - EDGE_MARGIN + 0.01, "off screen right: {tag}");
+                    assert!(rect.bottom() <= height - EDGE_MARGIN + 0.01, "popup bottom must keep its margin: {tag}");
+                    assert!(rect.height() <= POPUP_HEIGHT_WITH_STATUS + 0.01, "popup taller than its measured budget: {tag}");
+                    if status.is_some() && preset == ThemePreset::Night {
+                        eprintln!("{tag} height {:.1}", rect.height());
+                    }
+
+                    // Toggling between fullscreen and windowed placement moves
+                    // the popup without disturbing the open state or fade.
+                    h.view.set_fade_percent(60);
+                    h.view.set_top_inset(0.0);
+                    let full = h.step(vec![]);
+                    assert!(full.open && h.view.fade_percent() == 60, "changing inset is placement-only: {tag}");
+                    let full_rect = h.rect();
+                    assert!(full_rect.top() >= EDGE_MARGIN - 0.01 && full_rect.top() <= ANCHOR_TOP_MAX + 0.01, "zero inset must restore fullscreen placement: {tag} -> {full_rect:?}");
+                    assert!(full_rect.bottom() <= height - EDGE_MARGIN + 0.01, "fullscreen still keeps bottom margin: {tag}");
+                }
+            }
+        }
+
+        // On a roomy screen the inset simply moves the anchored popup down by
+        // the title-bar height; on the minimum window it moves the top to the
+        // inset margin while compact spacing keeps the bottom margin.
+        let top_for = |width: f32, height: f32, inset: f32, status: Option<&str>| {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(1.0);
+            let colors = ThemeColors::preset(ThemePreset::Night);
+            let mut settings = AppSettings { theme: ThemePreset::Night, ..Default::default() };
+            let mut view = TextSettingsUi::new();
+            view.set_top_inset(inset);
+            let mut open = true;
+            for _ in 0..5 {
+                let _ = frame(&ctx, screen(width, height), |ctx| {
+                    let _ = view.show(ctx, &mut open, &mut settings, &colors, "Serif", status);
+                });
+            }
+            assert!(open);
+            ctx.memory(|memory| memory.area_rect(egui::Id::new("Text settings"))).expect("popup remembered")
+        };
+        let large_full = top_for(900.0, 700.0, 0.0, None);
+        let large_windowed = top_for(900.0, 700.0, 36.0, None);
+        assert!((large_full.top() - ANCHOR_TOP_MAX).abs() <= 0.01, "fullscreen large window anchors at the top band: {large_full:?}");
+        assert!((large_windowed.top() - (ANCHOR_TOP_MAX + 36.0)).abs() <= 0.01, "custom title bar shifts the anchor down: {large_windowed:?}");
+        assert!((large_windowed.top() - large_full.top() - 36.0).abs() <= 0.01);
+        let small_full_status = top_for(560.0, 420.0, 0.0, Some("Text updated"));
+        let small_windowed_status = top_for(560.0, 420.0, 36.0, Some("Text updated"));
+        assert!(small_full_status.top() < ANCHOR_TOP_MAX, "minimum height slides the status layout up: {small_full_status:?}");
+        assert!(small_windowed_status.top() >= EDGE_MARGIN + 36.0 - 0.01, "windowed minimum clears the title bar: {small_windowed_status:?}");
+        assert!(small_windowed_status.bottom() <= 420.0 - EDGE_MARGIN + 0.01, "windowed minimum keeps bottom margin: {small_windowed_status:?}");
+        assert!(small_windowed_status.height() < small_full_status.height() - 20.0, "compact spacing only shrinks the constrained layout: windowed {small_windowed_status:?}, fullscreen {small_full_status:?}");
     }
 }

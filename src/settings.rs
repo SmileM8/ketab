@@ -13,6 +13,11 @@ use std::path::{Path, PathBuf};
 pub const SETTINGS_VERSION: u32 = 1;
 pub const MIN_PAGES_PER_VIEW: usize = 1;
 pub const MAX_PAGES_PER_VIEW: usize = 8;
+/// Flow side padding is a percentage of the default gutter: 100 keeps the
+/// original geometry, 0 removes the gutter entirely.
+pub const MIN_FLOW_SIDE_PADDING: u8 = 0;
+pub const MAX_FLOW_SIDE_PADDING: u8 = 100;
+pub const DEFAULT_FLOW_SIDE_PADDING: u8 = 100;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -140,6 +145,10 @@ pub struct AppSettings {
     /// (1..=8). Kept separate from the multi-page dial so switching modes does
     /// not unexpectedly multiply pages.
     pub flow_columns: usize,
+    /// Side padding of single-column Flow mode, as a percentage of the default
+    /// gutter (`0..=100`). `100` is the original layout; smaller values let
+    /// lines use more of the screen width. Only single-column Flow uses it.
+    pub flow_side_padding: u8,
     pub font: FontSettings,
     /// The library is opt-in so the reader stays small and launches fast for
     /// people who only want to open files.
@@ -158,6 +167,7 @@ impl Default for AppSettings {
             scroll_speed: 1.8,
             pages_per_view: 1,
             flow_columns: 1,
+            flow_side_padding: DEFAULT_FLOW_SIDE_PADDING,
             font: FontSettings::default(),
             library_enabled: false,
             performance: PerformanceMode::Auto,
@@ -175,6 +185,7 @@ impl AppSettings {
         self.scroll_speed = clamp_finite(self.scroll_speed, 0.25, 5.0, 1.8);
         self.pages_per_view = self.pages_per_view.clamp(MIN_PAGES_PER_VIEW, MAX_PAGES_PER_VIEW);
         self.flow_columns = self.flow_columns.clamp(MIN_PAGES_PER_VIEW, MAX_PAGES_PER_VIEW);
+        self.flow_side_padding = self.flow_side_padding.clamp(MIN_FLOW_SIDE_PADDING, MAX_FLOW_SIDE_PADDING);
         self.font.clamp();
     }
 
@@ -318,6 +329,8 @@ mod tests {
         assert!(s.scroll_speed > 1.0);
         assert_eq!(s.pages_per_view, 1);
         assert_eq!(s.flow_columns, 1);
+        assert_eq!(s.flow_side_padding, 100);
+        assert_eq!(s.flow_side_padding, DEFAULT_FLOW_SIDE_PADDING);
         assert!(!s.library_enabled, "library must stay opt-in");
         assert_eq!(s.theme, ThemePreset::Day);
         assert_eq!(s.dim_alpha(), 0.0);
@@ -330,6 +343,7 @@ mod tests {
             scroll_speed: f32::NAN,
             pages_per_view: 99,
             flow_columns: 0,
+            flow_side_padding: 250,
             font: FontSettings { family: "custom:gone".into(), size: 4.0, line_spacing: 99.0, ..Default::default() },
             ..Default::default()
         };
@@ -338,6 +352,7 @@ mod tests {
         assert_eq!(s.scroll_speed, 1.8);
         assert_eq!(s.pages_per_view, 8);
         assert_eq!(s.flow_columns, 1);
+        assert_eq!(s.flow_side_padding, 100);
         assert_eq!(s.font.family, "serif");
         assert_eq!(s.font.size, 16.0);
         assert_eq!(s.font.line_spacing, 2.6);
@@ -351,6 +366,7 @@ mod tests {
         s.theme = ThemePreset::Custom;
         s.custom_theme.accent = [12, 34, 56];
         s.pages_per_view = 3;
+        s.flow_side_padding = 42;
         s.font.size = 38.0;
         s.font.line_spacing = 1.8;
         s.font.letter_spacing = 0.5;
@@ -363,9 +379,41 @@ mod tests {
         let partial = AppSettings::load_from(&path);
         assert_eq!(partial.theme, ThemePreset::Night);
         assert_eq!(partial.pages_per_view, 1);
+        assert_eq!(partial.flow_side_padding, 100, "older settings files get the default Flow padding");
+        assert_eq!(partial.flow_columns, 1);
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(AppSettings::load_from(&path), AppSettings::default());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn flow_side_padding_is_persisted_and_clamped_to_percent_bounds() {
+        let path = std::env::temp_dir().join(format!("ketab-flow-padding-test-{}/settings.json", std::process::id()));
+        // Every in-range percentage survives a save/load round trip.
+        for percent in [0, 1, 37, 99, 100] {
+            let s = AppSettings { flow_side_padding: percent, ..Default::default() };
+            s.save_to(&path).unwrap();
+            let back = AppSettings::load_from(&path);
+            assert_eq!(back.flow_side_padding, percent, "round trip of {percent}%");
+            assert_eq!(back, s);
+        }
+        // The JSON name is stable and human-editable, and out-of-range values
+        // saved by hand are clamped on load rather than rejected.
+        std::fs::write(&path, br#"{"flow_side_padding": 0}"#).unwrap();
+        assert_eq!(AppSettings::load_from(&path).flow_side_padding, 0);
+        std::fs::write(&path, br#"{"flow_side_padding": 150}"#).unwrap();
+        assert_eq!(AppSettings::load_from(&path).flow_side_padding, 100);
+        let saved = serde_json::to_value(AppSettings { flow_side_padding: 64, ..Default::default() }).unwrap();
+        assert_eq!(saved["flow_side_padding"], serde_json::json!(64));
+        // In-memory sanitising is not only a loading concern: save_to and
+        // callers use the same bounds.
+        let mut dirty = AppSettings { flow_side_padding: u8::MAX, ..Default::default() };
+        dirty.sanitize();
+        assert_eq!(dirty.flow_side_padding, 100);
+        // save_to sanitises its copy as well.
+        AppSettings { flow_side_padding: 200, ..Default::default() }.save_to(&path).unwrap();
+        assert_eq!(AppSettings::load_from(&path).flow_side_padding, 100);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
