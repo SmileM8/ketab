@@ -1,4 +1,4 @@
-Ketab 1.1.1 - a light, fast reader for PDF, CBZ/ZIP, EPUB and images
+Ketab 1.2.0 - a light, fast reader for PDF, CBZ/ZIP, EPUB and images
 =====================================================================
 
 Packaging notes for a locally built executable
@@ -43,15 +43,24 @@ Reading controls
                      Each pane zooms/pans on its own; Reset fits them all again.
   Flow mode          Whole-screen reading: the background is the page and
                      there are no page cards. In this mode the bottom-right
-                     dial creates 1-8 parallel text columns ("columns") that
-                     fill the screen. Wheel/drag scrolls; zoom reflows around
-                     the passage you are reading. EPUB books only.
+                     dial creates 1-8 parallel text columns ("columns").
+                     One column is a continuous page; 2 or more columns are
+                     paged - each screen holds one row of columns and turns
+                     as a whole with Prev/Next, Left/Right, PgUp/PgDn, Space,
+                     wheel or edge buttons. Zoom reflows around your passage.
+                     EPUB books only. Crisp Q16.16/pixel-snapped rendering.
   Text settings      Compact window near Settings: font, size, line spacing,
-                     letter spacing, paragraph spacing and a Fade window
-                     slider (45-100%) so you can see the book behind it.
+                     letter spacing, paragraph spacing, Flow side padding
+                     (single-column Flow: 100% default down to 0% for more
+                     text on screen) and Fade window (10-100%; low = almost
+                     invisible see-through). Clicking outside closes it.
   Collapse (top-right chevron button)
                      Hides the top toolbar for a bigger reading view; click
-                     the same small floating button or press Esc to restore.
+                     the same small floating button below the title bar or
+                     press Esc to restore.
+  Title bar          Custom themed in-app window bar: drag to move, double-
+                     click to maximize/restore, custom minimize/maximize/close
+                     buttons and edge/corner resize. Hides in fullscreen.
   Scrubber button    Shows/hides the accurate page scrubber (drag its thumb only)
   Search             Ctrl+F: find text in EPUB/PDF. Enter or F3 = next match,
                      Shift+Enter / Shift+F3 = previous match.
@@ -72,9 +81,14 @@ EPUB, themes and typography
     eight colour pickers. A reading dimmer (0-75%) helps in dark rooms.
   * EPUB font family, font size, line spacing, letter spacing and paragraph
     spacing are editable in Settings and in the dedicated Text settings
-    popup. Changes reflow the current book live after a short pause.
+    popup. Changes reflow the current book live after a short pause and
+    keep the exact passage under your eyes in Single, Scroll and Flow.
   * Zooming in/out in Scroll view keeps the same passage and page under the
     viewport centre - you never lose your place when zooming out.
+  * Opening/closing Contents or Notes never changes Scroll Reset zoom, and a
+    Contents chapter jump stays put when the sidebar closes.
+  * Notes and bookmarks remember the typography used when created and the
+    semantic passage, restoring both when you jump back to them.
   * You can add .ttf/.otf fonts in Settings.
   * PDFs keep their original embedded layout.
 

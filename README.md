@@ -15,16 +15,18 @@
 
 - **Smooth, crisp zoom** — during a wheel or pinch gesture the current tiles are transformed on screen; about 110 ms after zooming stops, fresh tiles are rasterized at the new scale and swapped in without blank flashes or cross-fading. PDF and EPUB vector text stays sharp at any magnification; raster pages use mip pyramids.
 - **Editable zoom percentage** — click the top-bar field, type a number such as `137`, press Enter (or drag it). Range: 1%–51,200%. `+`, `-`, `Reset`, `1:1`, and keyboard shortcuts are also available.
-- **Previous / next navigation** — edge turner buttons on the left and right of the viewer appear only when the pointer comes near them and vanish when it moves away. Top-bar Prev/Next and Left/Right or PgUp/PgDn are always available.
+- **Previous / next navigation** — large translucent edge turner buttons appear as soon as the pointer approaches either side of the viewer (a generous zone reaching far into the page edges) and vanish over the middle. Their click area extends beyond the painted pill, so an easy click near the arrow turns the page. Top-bar Prev/Next and Left/Right or PgUp/PgDn are always available.
 - **Multi-page view, 1–8 pages** — the bottom-right dial (`− [ n ] + pages`) opens up to eight pages in a responsive grid. Prev/Next moves by the whole batch, so three open pages advance from page 1 to page 4 to page 7. Every pane can be zoomed and panned on its own. Reset fits all pages again.
-- **Whole-screen Flow mode (EPUB, 1–8 parallel text blocks)** — a fourth reading mode where there are no page cards, shadows or gaps: the paper-coloured background *is* the page and text fills the screen. In Flow mode the bottom-right dial becomes `− [ n ] + columns`: 1–8 reflow the entire book into parallel text columns side by side. Wheel/drag scrolls continuously through the columns; Ctrl+wheel or pinch and the zoom controls reflow around the passage you are reading. Text settings, Contents, notes, bookmarks and search jumps all keep working. Flow is offered for reflowable EPUBs only.
+- **Whole-screen Flow mode (EPUB, 1–8 parallel text blocks)** — a fourth reading mode where there are no page cards, shadows or gaps: the paper-coloured background *is* the page and text fills the screen. In Flow mode the bottom-right dial becomes `− [ n ] + columns`: 1 column stays a continuous scroll, while **2–8 columns become discrete pages** — each screen shows one complete row of columns and is turned as a whole with Prev/Next, Left/Right, PgUp/PgDn, Space, the mouse wheel, swipe keys or the edge buttons. The next row never bleeds into the current page. Ctrl+wheel or pinch and the zoom controls reflow around the passage you are reading. Single-column Flow defaults to a comfortable 115% physical type size; multi-column layouts default to 80% and switch gently to keep readable column widths. Text settings, Contents, notes, bookmarks and search jumps all keep working. Flow is offered for reflowable EPUBs only.
+- **Crisp Flow and fixed-page text** — tile scales now use Q16.16 precision and every Flow column is snapped to physical pixels, so each tile maps 1:1 onto screen pixels even on 125%/150% displays and across many tiles. This removes the bilinear softness that previously made Flow text look blurry (and sharpens fixed pages too), with no extra GPU memory or supersampling cost.
 - **Single page and continuous Scroll views** — switch with the top bar or `C` (Flow exits to Scroll).
 - **Editable, faster scrolling** — the wheel scrolls at 1.8× the original baseline by default; Settings → Reading adjusts it from 0.5× to 4.0×.
 - **Scroll zoom keeps your place** — zooming in or out in continuous Scroll view (toolbar buttons, the editable zoom field, keyboard, Ctrl+wheel or pinch) anchors the exact passage under the viewport centre or cursor. At 73% on page 71, zooming out to 58% keeps you on the same lines of page 71 instead of drifting to a later page.
 - **Accurate page scrubber** — toggled from the top bar. Only its thumb responds; dragging maps accurately to pages in paged modes and to the real scroll range in Scroll view.
 - **Scroll-mode double-click fix** — resets the view size to fit width while keeping the point under the cursor in place; it never jumps to page 1.
 - **Fullscreen on/off** — top-bar **Fullscreen / Exit fullscreen** button, `F11`, and `Esc` to leave.
-- **Collapse the toolbar for a bigger reading view** — the small button at the top-right folds the entire top toolbar away, giving the page more room. Click the same button (now floating at the top-right) or press `Esc` to bring the toolbar back.
+- **Integrated premium title bar** — the native Windows caption bar is replaced by a custom themed 36 pt title bar that is part of Ketab: logo mark, wordmark, document title, and custom minimize, maximize/restore and close buttons with hover/pressed states, plus drag-to-move, double-click maximize and invisible edge/corner resize grips. It follows every theme and custom palette, and hides automatically in fullscreen.
+- **Collapse the toolbar for a bigger reading view** — the small button at the top-right folds the entire top toolbar away, giving the page more room. Click the same button (now floating below the title bar) or press `Esc` to bring the toolbar back.
 - **Refined top toolbar** — grouped rounded capsules, custom vector-drawn icons (no missing-glyph boxes), accent active states, consistent 30 pt heights and a right-pinned utility cluster that stays aligned while the primary controls wrap on narrow windows.
 - **Drag & drop and built-in file browser** — no native dialog is required to open a book.
 
@@ -53,8 +55,9 @@ Formats are sniffed by content as well as extension. On Windows, other formats s
 - **Custom colours:** eight live colour pickers (app background, panels, cards, chrome text, muted text, accent, page paper, page ink). Editing a colour switches to Custom; selecting Custom from a preset starts from that preset's look.
 - PDF and EPUB text, paper and vector shapes are rasterized directly in the active palette; embedded photographs keep their original colours. Changing the palette invalidates cached tiles automatically.
 - **Reading dimmer:** 0–75% dims the reading area below the toolbar.
-- **EPUB typography:** font family (Serif, Sans Serif, Monospace, or imported fonts), font size, line spacing, letter spacing and paragraph spacing. Changes reflow the current EPUB after a short pause while preserving relative reading position. PDF pages keep their original layout.
-- **Dedicated Text settings window:** the **Text settings** button beside Settings opens a compact popup (about 370 pt wide) with font family, font size, line spacing, letter spacing and paragraph spacing. As you pause or release a slider the book behind reflows live so you can judge comfort directly. A **Fade window** slider (45–100%, default 94%) makes the popup translucent, and Reset text restores comfortable defaults while keeping imported fonts.
+- **EPUB typography:** font family (Serif, Sans Serif, Monospace, or imported fonts), font size, line spacing, letter spacing and paragraph spacing. Changes reflow the current EPUB after a short pause while **keeping the exact passage you were reading under your eyes** in Single, Scroll and Flow modes — the reader no longer loses their line when font size or spacing changes. PDF pages keep their original layout.
+- **Dedicated Text settings window:** the **Text settings** button beside Settings opens a compact popup (about 370 pt wide) with font family, font size, line spacing, letter spacing, paragraph spacing and a **Flow side padding** control. As you pause or release a slider the book behind reflows live so you can judge comfort directly. A **Fade window** slider now spans **10–100%** (default 94%): at low values every part of the popup — background, title, text, controls, border and shadow — fades until it is almost invisible and the page behind shows through. Clicking anywhere outside the popup closes it automatically (clicks inside and in the font dropdown keep it open). Reset text restores comfortable defaults while keeping imported fonts.
+- **Flow side padding (single-column Flow):** the Text settings popup lets you choose the default side padding (100%) or lessen it from 100% down to 0% for single-column Flow. Less padding relaxes the comfortable width cap so more text fits on screen; multi-column Flow keeps its fixed gutters.
 - **User fonts:** add `.ttf` or `.otf` files (up to 48 MB). Each font is validated, copied into Ketab's data folder, and listed in the font selector. Custom fonts can be removed from the same panel.
 
 ### Text search
@@ -69,6 +72,7 @@ Formats are sniffed by content as well as extension. On Windows, other formats s
 - **Contents tab:** EPUB (NCX / EPUB3 nav) and PDF outlines (`/Outlines`, nested entries, named destinations when available), with click-to-jump.
 - **Notes tab:** a note attached to the current page, autosaved shortly after typing and listed under “All notes in this book” with jump links and delete buttons. Marked pages show a small note icon.
 - **Bookmarks tab:** bookmark or unbookmark the current page, see a ribbon marker on bookmarked pages, jump to bookmarks, and remove them.
+- **Notes and bookmarks remember your text settings:** each EPUB note/bookmark saves the typography used when it was created plus a typography-independent semantic passage token. Clicking it later restores those font/spacing settings, reflows if necessary, and lands precisely on the saved passage — even after you have changed font size or spacing in the meantime. Legacy page-only notes/bookmarks still work.
 - Notes and bookmarks are saved per document by canonical path and work even with the library disabled.
 
 ### Optional library
@@ -89,17 +93,18 @@ The library is **off by default** to keep the reader light. Open **Library** and
 | Input | Action |
 |-------|--------|
 | Mouse wheel (single / multi-page) | Zoom at the cursor |
-| Wheel (Scroll or Flow view) | Scroll the column / text blocks at the configured speed |
+| Wheel (Scroll, or single-column Flow) | Scroll the column at the configured speed |
+| Wheel (paged Flow, 2–8 columns) | Turn one whole screen/page at a time |
 | Ctrl + wheel or pinch | Zoom at the cursor |
-| Drag | Pan; in Scroll/Flow views scrolls the column and pans horizontally when zoomed in Scroll |
-| Double-click | Reset / fit view. In Scroll view keeps the page point under the cursor; in Flow returns to the default 80% flow zoom |
+| Drag | Pan; in Scroll and single-column Flow scrolls the column; paged multi-column Flow stays on its screen |
+| Double-click | Reset / fit view. In Scroll view keeps the page point under the cursor; in Flow returns to the default zoom (115% single column, 80% multi-column) |
 | `+` / `-` | Zoom in / out |
 | Zoom field | Click, type percentage, Enter (Esc cancels); drag also works |
 | `0` or `R` | Reset fit (all panes in multi-page view) |
 | `1` | 100% |
 | `F` / `W` | Fit page / fit width (in Flow, return to default flow zoom) |
 | `C` | Toggle Single ↔ Scroll (leaves multi-page view; from Flow enters Scroll) |
-| `←` `→`, PgUp/PgDn, Space | Previous/next page, batch or screenful; scroll in Scroll/Flow view |
+| `←` `→`, PgUp/PgDn, Space | Previous/next page, batch, screen or whole Flow spread; scroll in Scroll view and single-column Flow |
 | `Home` / `End` | First / last page (or first/last text position in Flow) |
 | `O` / `Ctrl+O` | Open file browser (drag & drop also works) |
 | `Ctrl+F` | Find in document |
@@ -107,13 +112,13 @@ The library is **off by default** to keep the reader light. Open **Library** and
 | Contents / Notes / Bookmarks buttons | Open the document sidebar tabs |
 | Text settings button | Open the compact, fade-able typography popup |
 | Collapse toolbar button (top-right) | Hide the top toolbar for a larger reading view; the same button or `Esc` restores it |
-| Near left/right edges | Edge page turners fade in only near or over them; click to turn page or screen |
+| Near left/right edges | Large edge turners fade in from far in advance; click the pill or just beside it to turn page/screen. The scrubber thumb keeps priority |
 | Scrubber button | Show/hide page scrubber; drag its thumb only |
 | Fullscreen button / `F11` | Turn fullscreen on/off; `Esc` exits fullscreen or closes dialogs |
 | `Ctrl+,` | Open Settings |
 | Drag & drop | Open a dropped file in the reader |
 
-The primary controls wrap inside the left side of the first row and the reading tools wrap on the second row, while the small utility cluster (Library, Text settings, Settings, Help and Collapse) stays pinned to the top-right. The app remains usable at its minimum window size (560×420).
+The custom title bar sits above the primary controls, which wrap inside the left side of the first row while the reading tools wrap on the second row. The small utility cluster (Library, Text settings, Settings, Help and Collapse) stays pinned to the top-right, and the app remains usable at its minimum window size (560×420).
 
 ## Performance and older PCs
 
@@ -122,6 +127,8 @@ The primary controls wrap inside the left side of the first row and the reading 
 - **Faster sampling:** the bilinear/mip sampler has a 100% copy fast path and a compact integer-friendly path. The included dev-profile benchmark (`cargo test --offline decode::tests::perf_ -- --nocapture`) measured bilinear `sample_into` at 150% at ~0.35 ms per 256×256 tile versus ~1.85 ms for the original floating-point reference, and `halve` on 2048×2048 at ~2.65 ms versus ~22.24 ms. Timings depend on your CPU and are printed by the test.
 - **Fast Flow reflow:** the whole-book column layout re-breaks paragraphs in a single pass, caches no glyph scenes until a column is visible, and only reflows after a zoom gesture settles. On a real full-length novel the dev-profile build computes a complete new column layout in roughly 13–20 ms; tiles are still rendered lazily on the existing worker pool and old layouts are previewed during the brief settle delay.
 - **Unified scroll zoom anchoring:** toolbar/field zoom in Scroll view converts the viewport centre to page coordinates before changing scale, adjusts the scroll offset to keep that point fixed, and updates the current page from the same anchor. There is no jump to a different page when pages become shorter or taller.
+- **Sidebar-safe Reset zoom and Contents navigation:** Scroll-mode Fit Width is tied to the full reader window rather than the temporary width left beside Contents/Notes. Opening or closing the sidebar therefore never changes the Reset zoom, and a Contents jump to a chapter stays on that chapter when the sidebar closes. Fit-driven changes from real window resizes or toolbar collapse still re-project the same passage under the viewport centre.
+- **Typographic anchoring:** EPUB notes, bookmarks and live typography changes use canonical word/image tokens (`w:<word>:<offset>` / `i:<image>`) that survive pagination, font changes and Flow reflow; lookups use lazy indexes and binary search with no extra layout pass.
 - **Settings → Performance:**
   - **Automatic** — selects the low-memory profile on machines with 2 or fewer logical CPUs or ≤4 GB RAM; otherwise balanced.
   - **Low memory (older PCs)** — one render worker, smaller tile/page caches, decoded image edge limit 4096 px, pyramid depth 8.
@@ -205,7 +212,7 @@ src/
   pdf/            PDF parser, fonts, content interpreter, search, outlines
   epub.rs         EPUB package parsing, fixed-page layout, whole-book Flow column layout, images, TOC and search
   theme.rs        colour themes and render palette
-  settings.rs     persistent settings (including Flow column count) and data paths
+  settings.rs     persistent settings (including Flow columns and single-column Flow side padding) and data paths
   fonts.rs        font resolution and custom font import
   library.rs      optional library backend, persistence, export/import
   library_ui.rs   library sidebar, virtualised card grid, lazy covers
@@ -213,7 +220,8 @@ src/
   doc_panel.rs    Contents / Notes / Bookmarks sidebar
   controls.rs     editable zoom field, pages dial, scrubber, nav buttons
   ui_kit.rs       theme-aware toolbar buttons, capsules and 28 vector icons
-  text_settings.rs compact fade-able typography popup
+  text_settings.rs compact 10–100% fade-able typography + Flow padding popup
+  title_bar.rs    custom themed client-side window title bar and resize grips
   prefs_ui.rs     Settings window
   dialogs.rs      native Windows file dialogs
   logo.rs         vector mark, window icon and multi-size ICO writer
@@ -230,10 +238,11 @@ tests/fixtures/   original synthetic test documents and generator
 ## Scope and limitations
 
 - Typography controls reflow **EPUB** only. PDF, CBZ and image pages keep their fixed layout; replacing PDF fonts would break page geometry.
-- **Flow mode** applies to reflowable EPUB books. Its columns are left-aligned without hyphenation; the entire book is reflowed whenever the zoom, column count or viewport shape changes, and a short settle delay keeps zoom gestures smooth. In Flow, search and Contents jumps bring the matching source page into view, but search highlight rectangles and note/bookmark edge markers are drawn only in paged and Scroll modes (the sidebar lists still work).
+- **Flow mode** applies to reflowable EPUB books. Its columns are left-aligned without hyphenation; the entire book is reflowed whenever the zoom, column count, single-column padding or viewport shape changes, and a short settle delay keeps zoom gestures smooth. With 2–8 columns Flow is paged: each screen is one row of columns and turns as a whole (mouse wheel, Left/Right, PgUp/PgDn, Space, top-bar Prev/Next or edge buttons). In Flow, search and Contents jumps bring the matching source page/screen into view, but search highlight rectangles and note/bookmark edge markers are drawn only in paged and Scroll modes (the sidebar lists still work).
 - PDF search depends on embedded text / Unicode maps. Type3 fonts and two-byte CID fonts without `/ToUnicode` or a recognized Unicode encoding are not searchable; scanned image PDFs require OCR, which Ketab does not include. Matches are within visual lines; phrases split across a line break or end-of-line hyphenation are not joined. Reading order is baseline/direction based, not full multi-column analysis.
 - In-document search applies to EPUB and PDF; comics and standalone images have no text layer.
-- Notes and bookmarks are stored by document path and page index. Moving/renaming a document, or changing EPUB typography (which re-paginates), can make previous page numbers point to different content. In Flow mode the displayed source page follows the passage near the reading focus line and is approximate at column boundaries.
+- Notes and bookmarks are stored by document path and page index plus, for EPUB, a saved typography snapshot and semantic anchor; returning to a marked passage restores the saved typography and relocates the passage. Moving or renaming a document can still make its old path key point at the previous location. In Flow mode the displayed source page follows the passage near the reading focus line and is approximate at column boundaries.
+- The custom title bar replaces native window decorations on all platforms. Windows remains opaque with square outer corners (no transparent-window artifacts); dragging, double-click maximize/restore, caption buttons and edge/corner resize grips are provided by the app.
 - Library progress is page-based. Import merges by id/canonical path; files moved to a different path show as missing until re-added. Export embeds covers that are already cached; missing covers regenerate lazily after import.
 - Native file dialogs (Add books, Import/Export library, Add font) are Windows dialogs. The main Open browser and drag-and-drop are cross-platform.
 - Kernel/OS-level features such as PDF encryption support only empty user/owner passwords. Unsupported or corrupt files produce an error instead of crashing; some malformed or exotic documents may render incompletely.
