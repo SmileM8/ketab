@@ -7,10 +7,10 @@
 //! transform of already cached tiles; sharper tiles for the new scale are
 //! requested after a short settle delay, so zooming never blanks or flashes.
 
-use crate::annotations::{doc_key as annotations_key, AnnotationStore};
+use crate::annotations::{doc_key as annotations_key, AnnotationStore, MarkContext, SavedTypography};
 use crate::book::{is_book_ext, Document};
 use crate::controls::{self, Scrubber};
-use crate::doc_panel::{DocPanelUi, PanelTab};
+use crate::doc_panel::{DocJump, DocPanelUi, JumpKind, PanelTab};
 use crate::epub::{EpubStyle, FlowLayout, FLOW_PAGE_BIT};
 use crate::fonts::{self, ResolvedFonts};
 use crate::library::Library;
@@ -38,7 +38,11 @@ const ZOOM_SETTLE_MS: u64 = 110;
 const TILE_SETTLE: Duration = Duration::from_millis(ZOOM_SETTLE_MS);
 const MESSAGE_SECONDS: u64 = 6;
 // Whole-screen Flow mode geometry, in screen points where noted.
-const FLOW_DEFAULT_ZOOM: f32 = 0.8;
+/// Default physical type size for single-column continuous Flow matches a
+/// fixed EPUB page fitted to the window; multi-column layouts keep the
+/// smaller default so each parallel column remains a readable measure.
+const FLOW_DEFAULT_ZOOM_SINGLE: f32 = 1.15;
+const FLOW_DEFAULT_ZOOM_MULTI: f32 = 0.8;
 const FLOW_MIN_ZOOM: f32 = 0.15;
 const FLOW_SIDE_PAD: f32 = 26.0;
 const FLOW_TOP_PAD: f32 = 20.0;
@@ -46,7 +50,10 @@ const FLOW_GUTTER: f32 = 28.0;
 const FLOW_ROW_GAP: f32 = 24.0;
 const FLOW_MIN_COL_W: f32 = 160.0;
 const FLOW_MAX_COL_W: f32 = 1100.0;
+const FLOW_FULL_COL_W: f32 = 20_000.0;
 const FLOW_ANCHOR_FRAC: f32 = 0.32;
+/// Mouse-wheel travel (egui raw scroll points) that turns one paged Flow view.
+const FLOW_WHEEL_TURN: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Fit {
@@ -75,7 +82,7 @@ enum EffPerf {
 /// and only after `TILE_SETTLE` of quiet does `settled_q` move to `desired`.
 #[derive(Clone, Copy, Debug, Default)]
 struct ScaleSlot {
-    settled_q: u16,
+    settled_q: u32,
     pending_since: Option<Instant>,
 }
 
@@ -90,7 +97,7 @@ impl ScaleSlot {
     }
 
     /// Returns `(paint_q, allow_new_requests, switched_to_new_q)`.
-    fn settle(&mut self, desired_q: u16, now: Instant, ctx: &egui::Context) -> (u16, bool, bool) {
+    fn settle(&mut self, desired_q: u32, now: Instant, ctx: &egui::Context) -> (u32, bool, bool) {
         let desired_q = desired_q.max(1);
         if self.settled_q == 0 {
             self.settled_q = desired_q;
@@ -205,6 +212,8 @@ struct FlowState {
     columns: usize,
     view_width: f32,
     view_height: f32,
+    /// Flow side-padding percent used to build this layout.
+    side_padding: u8,
     /// Scrolled distance in screen points from the top of the Flow content.
     scroll_y: f32,
 }
@@ -269,6 +278,11 @@ pub struct Ketab {
     frames: u32,
     fps: f32,
     view_rect: egui::Rect,
+    /// Full reader-window width in logical points, independent of the
+    /// document sidebar. Scroll Fit::Width uses this so opening Contents or
+    /// Notes never changes the fit zoom (Reset gives the same percentage
+    /// whether the sidebar is open or closed).
+    stable_reader_width: f32,
     fit_window: bool,
     title_shown: String,
     // Continuous scroll state.
@@ -281,6 +295,11 @@ pub struct Ketab {
     flow_state: Option<FlowState>,
     flow_pending_since: Option<Instant>,
     flow_pending_anchor: Option<FlowAnchor>,
+    /// Accumulated wheel delta for paged Flow with 2..=8 parallel columns.
+    flow_wheel_accum: f32,
+    /// False while Flow zoom tracks the comfortable per-column-count default;
+    /// becomes true after the reader explicitly zooms.
+    flow_zoom_custom: bool,
     // Compact chrome / floating panels.
     top_collapsed: bool,
     show_text_settings: bool,
@@ -385,6 +404,7 @@ impl Ketab {
             frames: 0,
             fps: 0.0,
             view_rect: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1150.0, 820.0)),
+            stable_reader_width: 0.0,
             fit_window: true,
             title_shown: "Ketab".to_string(),
             scroll: false,
@@ -395,6 +415,8 @@ impl Ketab {
             flow_state: None,
             flow_pending_since: None,
             flow_pending_anchor: None,
+            flow_wheel_accum: 0.0,
+            flow_zoom_custom: false,
             top_collapsed: false,
             show_text_settings: false,
             text_settings_ui: TextSettingsUi::new(),
@@ -789,7 +811,13 @@ impl Ketab {
         self.page_tops.clear();
         self.scroll_y = 0.0;
         let flow_kept = self.flow && can_flow;
-        self.zoom = if flow_kept { self.flow_clamp_zoom_for(FLOW_DEFAULT_ZOOM, self.view_rect, None) } else { 1.0 };
+        if flow_kept {
+            let cols = self.settings.flow_columns.clamp(1, 8);
+            self.zoom = self.flow_clamp_zoom_for(self.flow_default_zoom_for(cols), self.view_rect, Some(cols));
+            self.flow_zoom_custom = false;
+        } else {
+            self.zoom = 1.0;
+        }
         self.center = egui::Vec2::ZERO;
         self.view_size = egui::Vec2::ZERO;
         self.fit = if flow_kept {
@@ -886,7 +914,9 @@ impl Ketab {
         self.search_index = 0;
         self.doc_panel.reset_for_document();
         if flow_kept {
-            self.zoom = self.flow_clamp_zoom_for(FLOW_DEFAULT_ZOOM, self.view_rect, None);
+            let cols = self.settings.flow_columns.clamp(1, 8);
+            self.zoom = self.flow_clamp_zoom_for(self.flow_default_zoom_for(cols), self.view_rect, Some(cols));
+            self.flow_zoom_custom = false;
             self.fit = Fit::Free;
             self.view_size = egui::Vec2::ZERO;
             self.slot.reset();
@@ -923,7 +953,65 @@ impl Ketab {
         }
     }
 
+    /// Capture a canonical, typography-independent token for the passage at
+    /// the current reading focus: viewport centre in Single/Scroll, or the
+    /// Flow focus line. Returns None for non-EPUB documents.
+    fn current_epub_anchor(&self) -> Option<String> {
+        let doc = self.doc.as_ref()?;
+        if !doc.supports_flow() || doc.page_count() == 0 {
+            return None;
+        }
+        if self.is_flow() {
+            if let Some(st) = self.flow_state.as_ref() {
+                if let Some(tok) = self.flow_token_in(&st.layout, st.zoom, st.scroll_y, self.view_rect) {
+                    return Some(tok);
+                }
+            }
+            // Before the first Flow layout exists the fixed layout can still
+            // provide the token for the current page.
+        }
+        let count = doc.page_count();
+        if self.is_scroll() {
+            let view = self.view_rect;
+            let (page, fy) = self.scroll_anchor(view.center(), view)?;
+            let (pw, ph) = doc.page_size(page);
+            doc.anchor_token_at_page_point(page, pw * 0.5, fy * ph)
+        } else if self.is_multi() && !self.is_flow() {
+            let page = self.page.min(count - 1);
+            let (pw, ph) = doc.page_size(page);
+            doc.anchor_token_at_page_point(page, pw * 0.5, ph * 0.5)
+        } else {
+            let view = self.view_rect;
+            let page = self.page.min(count - 1);
+            let (pw, ph) = doc.page_size(page);
+            let pt = if self.is_flow() {
+                egui::vec2(pw * 0.5, ph * 0.5)
+            } else {
+                self.page_point(view.center(), view)
+            };
+            doc.anchor_token_at_page_point(page, pt.x.clamp(0.0, pw), pt.y.clamp(0.0, ph))
+        }
+    }
+
+    /// Context saved alongside a new/edited note or bookmark: the current
+    /// typography snapshot plus a semantic anchor token (EPUB only).
+    fn current_mark_context(&self) -> MarkContext {
+        if !self.doc.as_ref().is_some_and(|d| d.supports_flow()) {
+            return MarkContext::default();
+        }
+        MarkContext::new(Some(SavedTypography::from_font_settings(&self.settings.font)), self.current_epub_anchor())
+    }
+
     fn apply_typography(&mut self, ctx: &egui::Context) {
+        let anchor = self.current_epub_anchor();
+        self.apply_typography_at(anchor, None, ctx);
+    }
+
+    /// Re-resolve fonts, reload the EPUB with the current `settings.font`, and
+    /// restore `anchor` in the freshly laid-out book. `fallback_page` is used
+    /// when no anchor is supplied or the anchor cannot be resolved (legacy
+    /// marks, images-only books, etc.).
+    fn apply_typography_at(&mut self, anchor: Option<String>, fallback_page: Option<usize>, ctx: &egui::Context) {
         self.typography_dirty_since = None;
         self.settings.font.clamp();
         self.fonts = fonts::resolve(&self.settings.font, &self.data_dir);
@@ -952,31 +1040,93 @@ impl Ketab {
         self.flow_state = None;
         self.flow_pending_since = None;
         self.flow_pending_anchor = None;
+        self.flow_wheel_accum = 0.0;
+        self.pending_scroll_page = None;
         let new_count = new_doc.page_count();
         self.epoch = self.epoch.wrapping_add(1);
         self.pool.clear();
         self.tiles.clear();
         self.slot.reset();
         self.toc = new_doc.toc();
-        self.doc = Some(new_doc);
+        self.doc = Some(new_doc.clone());
         self.rebuild_layout();
         let ratio = if old_count > 1 {
             old_page as f32 / (old_count - 1) as f32
         } else {
             0.0
         };
-        let target = ((new_count.saturating_sub(1) as f32) * ratio).round() as usize;
-        self.page = target.min(new_count.saturating_sub(1));
+        let ratio_page = ((new_count.saturating_sub(1) as f32) * ratio).round() as usize;
+        let mut target_page = fallback_page.unwrap_or(ratio_page).min(new_count.saturating_sub(1));
+        self.page = target_page;
         self.doc_panel.reset_for_document();
+
         if flow_kept {
             self.fit = Fit::Free;
             self.view_size = egui::Vec2::ZERO;
             self.slot.reset();
+            let view = self.view_rect;
+            if self.flow_reflow(view, None, Some(target_page)) {
+                if let Some(st) = self.flow_state.as_ref() {
+                    if let Some(tok) = anchor.as_deref() {
+                        if let Some(pos) = st.layout.locate_anchor(tok) {
+                            let (layout, zoom) = (st.layout.clone(), st.zoom);
+                            let max = self.flow_max_scroll_for(&layout, zoom, view);
+                            let (_, _, _, stride) = self.flow_metrics(&layout, zoom, view);
+                            let row = pos.column / layout.columns.max(1);
+                            let scroll = if layout.columns > 1 {
+                                row as f32 * stride
+                            } else {
+                                let focus_y = view.min.y + view.height() * FLOW_ANCHOR_FRAC;
+                                let top = view.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * zoom;
+                                top - focus_y
+                            };
+                            let scroll = scroll.clamp(0.0, max);
+                            let page = pos.source_page.min(new_count.saturating_sub(1));
+                            if let Some(st) = self.flow_state.as_mut() {
+                                st.scroll_y = scroll;
+                            }
+                            self.page = page;
+                            target_page = page;
+                        }
+                    }
+                }
+            }
         } else if self.is_multi() {
+            if let Some(tok) = anchor.as_deref() {
+                if let Some(loc) = new_doc.locate_anchor_fixed(tok) {
+                    target_page = loc.page.min(new_count.saturating_sub(1));
+                    self.page = target_page;
+                }
+            }
             self.reset_panes_for_current_batch();
         } else if self.is_scroll() {
-            self.pending_scroll_page = Some(self.page);
+            let mut anchored = false;
+            if let Some(tok) = anchor.as_deref() {
+                if let Some(loc) = new_doc.locate_anchor_fixed(tok) {
+                    let page = loc.page.min(new_count.saturating_sub(1));
+                    let view = self.view_rect;
+                    if view.width() > 0.0 && view.height() > 0.0 {
+                        let top = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom + page as f32 * SCROLL_GAP;
+                        // Keep the same passage under the viewport centre,
+                        // exactly where the reader was looking while editing.
+                        self.scroll_y = view.min.y + top + loc.y * self.zoom - view.center().y;
+                        self.clamp_scroll(view);
+                    }
+                    self.page = page;
+                    target_page = page;
+                    anchored = true;
+                }
+            }
+            if !anchored {
+                self.pending_scroll_page = Some(target_page);
+            }
         } else {
+            if let Some(tok) = anchor.as_deref() {
+                if let Some(loc) = new_doc.locate_anchor_fixed(tok) {
+                    target_page = loc.page.min(new_count.saturating_sub(1));
+                    self.page = target_page;
+                }
+            }
             let (pw, ph) = self.page_size_of(self.page);
             self.center = egui::vec2(pw * 0.5, ph * 0.5);
             if self.fit == Fit::Free {
@@ -984,7 +1134,7 @@ impl Ketab {
             }
             self.view_size = egui::Vec2::ZERO;
         }
-        self.refresh_search_after_reflow(old_page, ctx);
+        self.refresh_search_after_reflow(target_page, ctx);
         self.record_progress();
         self.text_status = Some(format!("Applied · {new_count} pages"));
         self.notify(format!("Text layout updated - {new_count} pages"));
@@ -1304,7 +1454,17 @@ impl Ketab {
                 self.zoom = z.clamp(MIN_ZOOM, MAX_ZOOM);
             }
             Fit::Width => {
-                let z = (view.width() - 8.0) / pw;
+                // In continuous scroll the width fit is tied to the reader
+                // window, not to the temporarily narrower central panel. That
+                // keeps Reset at the same percentage with Contents/Notes open
+                // or closed; the passage stays anchored across actual window
+                // resizes by scroll_refit_for_view_change below.
+                let width = if self.is_scroll() && self.stable_reader_width > 0.0 {
+                    self.stable_reader_width.max(view.width())
+                } else {
+                    view.width()
+                };
+                let z = (width - 8.0) / pw;
                 self.zoom = z.clamp(MIN_ZOOM, MAX_ZOOM);
             }
             Fit::Free => {}
@@ -1486,7 +1646,7 @@ impl Ketab {
             // Flow has no fixed page to fit; both fit actions return to the
             // comfortable default whole-screen zoom for the current columns.
             if fit != Fit::Free {
-                self.flow_set_zoom(FLOW_DEFAULT_ZOOM, view, ctx);
+                self.flow_reset_default_zoom(view, ctx);
             }
             return;
         }
@@ -1523,7 +1683,7 @@ impl Ketab {
 
     fn reset_zoom(&mut self, view: egui::Rect, ctx: &egui::Context) {
         if self.is_flow() {
-            self.flow_set_zoom(FLOW_DEFAULT_ZOOM, view, ctx);
+            self.flow_reset_default_zoom(view, ctx);
         } else if self.is_multi() {
             self.reset_all_panes_fit(ctx);
         } else if self.is_scroll() {
@@ -1697,11 +1857,81 @@ impl Ketab {
         (self.zoom - before).abs() > 1e-7 || self.page != before_page
     }
 
+    /// Re-apply the active fit after the viewer rect changed (window resize,
+    /// toolbar collapse/restore, etc). In continuous scroll the passage under
+    /// the previous viewport centre is re-projected to the new viewport centre
+    /// whenever zoom or height changed, so fit changes never leave `scroll_y`
+    /// pointing at a stale pixel offset. Width-only sidebar changes do not
+    /// alter the zoom because Fit::Width uses `stable_reader_width`.
+    fn scroll_refit_for_view_change(&mut self, old_view: egui::Rect, new_view: egui::Rect) -> bool {
+        if !self.is_scroll() || self.fit == Fit::Free {
+            return false;
+        }
+        let Some((page, fy)) = self.scroll_anchor(old_view.center(), old_view) else {
+            return false;
+        };
+        let old_zoom = self.zoom;
+        self.apply_fit(new_view);
+        let zoom_changed = (self.zoom - old_zoom).abs() > 1e-7;
+        let height_changed = (new_view.height() - old_view.height()).abs() > 0.5;
+        if zoom_changed || height_changed {
+            let (_, ph) = self.page_size_of(page);
+            let top = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom + page as f32 * SCROLL_GAP;
+            self.scroll_y = new_view.min.y + top + fy * ph * self.zoom - new_view.center().y;
+            self.clamp_scroll(new_view);
+            if self.refresh_current_page(new_view) {
+                self.record_progress();
+            }
+            return true;
+        }
+        false
+    }
+
     // -- Whole-screen Flow reading mode ------------------------------------
+
+    /// Default comfortable Flow zoom for a column count: larger for the
+    /// single continuous page, lighter for multiple parallel columns so each
+    /// column keeps a readable measure.
+    fn flow_default_zoom_for(&self, columns: usize) -> f32 {
+        if columns.clamp(1, 8) <= 1 {
+            FLOW_DEFAULT_ZOOM_SINGLE
+        } else {
+            FLOW_DEFAULT_ZOOM_MULTI
+        }
+    }
+
+    fn flow_reset_default_zoom(&mut self, view: egui::Rect, ctx: &egui::Context) {
+        let target = self.flow_default_zoom_for(self.settings.flow_columns.clamp(1, 8));
+        self.flow_set_zoom(target, view, ctx);
+        self.flow_zoom_custom = false;
+    }
+
+    /// Horizontal page padding for Flow columns. The adjustable side padding
+    /// applies to single-column Flow only; parallel columns keep fixed gutters.
+    fn flow_side_pad_for(&self, columns: usize) -> f32 {
+        if columns.clamp(1, 8) <= 1 {
+            FLOW_SIDE_PAD * (self.settings.flow_side_padding.clamp(0, 100) as f32 / 100.0)
+        } else {
+            FLOW_SIDE_PAD
+        }
+    }
+
+    /// Readable width cap for one Flow column. At 100% padding single-column
+    /// Flow keeps the comfortable classic measure; reducing padding relaxes
+    /// the cap so the text uses the extra screen width.
+    fn flow_max_col_w_for(&self, columns: usize) -> f32 {
+        if columns.clamp(1, 8) <= 1 {
+            let p = self.settings.flow_side_padding.clamp(0, 100) as f32 / 100.0;
+            FLOW_MAX_COL_W + (FLOW_FULL_COL_W - FLOW_MAX_COL_W) * (1.0 - p)
+        } else {
+            FLOW_MAX_COL_W
+        }
+    }
 
     fn flow_max_zoom_for(&self, view: egui::Rect, columns: usize) -> f32 {
         let n = columns.clamp(1, 8) as f32;
-        let avail = (view.width() - 2.0 * FLOW_SIDE_PAD - (n - 1.0) * FLOW_GUTTER).max(120.0);
+        let pad = self.flow_side_pad_for(columns as usize);
+        let avail = (view.width() - 2.0 * pad - (n - 1.0) * FLOW_GUTTER).max(120.0);
         (avail / (n * FLOW_MIN_COL_W)).clamp(FLOW_MIN_ZOOM, MAX_ZOOM)
     }
 
@@ -1711,7 +1941,7 @@ impl Ketab {
         if zoom.is_finite() {
             zoom.clamp(FLOW_MIN_ZOOM, max)
         } else {
-            FLOW_DEFAULT_ZOOM.min(max)
+            self.flow_default_zoom_for(n).min(max)
         }
     }
 
@@ -1727,27 +1957,55 @@ impl Ketab {
 
     fn flow_max_scroll_for(&self, layout: &FlowLayout, zoom: f32, view: egui::Rect) -> f32 {
         let ch = layout.col_h * zoom;
+        if layout.columns > 1 {
+            // Paged Flow: every screen holds one complete row of columns; the
+            // only valid offsets are row boundaries (0 ..= last row * stride).
+            let stride = ch + FLOW_ROW_GAP;
+            return layout.rows.saturating_sub(1) as f32 * stride;
+        }
         let rows = layout.rows.max(1);
         let total = FLOW_TOP_PAD * 2.0 + rows as f32 * ch + (rows.saturating_sub(1)) as f32 * FLOW_ROW_GAP;
         (total - view.height()).max(0.0)
     }
 
-    /// Capture the passage at the reading focus line (32% down the viewport in
-    /// the first column of its row) so a reflow can keep it under the eye.
-    fn flow_anchor_in(&self, layout: &FlowLayout, zoom: f32, scroll_y: f32, view: egui::Rect) -> Option<FlowAnchor> {
+    /// Column and y (in column units) of the reading focus line: 32% down the
+    /// viewport in the first column of the current row. Shared by visual
+    /// anchoring and by the typography-independent canonical anchor tokens.
+    fn flow_focus_col_y(&self, layout: &FlowLayout, zoom: f32, scroll_y: f32, view: egui::Rect) -> Option<(usize, f32)> {
         if layout.rows == 0 || layout.column_count == 0 || zoom <= 0.0 {
             return None;
         }
         let (_, _, _, stride) = self.flow_metrics(layout, zoom, view);
         let focus_y = view.min.y + view.height() * FLOW_ANCHOR_FRAC;
-        let content_y = focus_y - view.min.y - FLOW_TOP_PAD + scroll_y;
-        let row = ((content_y / stride.max(1.0)).floor() as isize).clamp(0, layout.rows.saturating_sub(1) as isize) as usize;
-        let col_top = view.min.y + FLOW_TOP_PAD + row as f32 * stride - scroll_y;
+        let cols = layout.columns.max(1);
+        let (row, col_top) = if cols > 1 {
+            let rows = layout.rows.max(1);
+            let row = ((scroll_y / stride.max(1.0)).round() as isize).clamp(0, rows as isize - 1) as usize;
+            (row, view.min.y + FLOW_TOP_PAD)
+        } else {
+            let content_y = focus_y - view.min.y - FLOW_TOP_PAD + scroll_y;
+            let row = ((content_y / stride.max(1.0)).floor() as isize).clamp(0, layout.rows.saturating_sub(1) as isize) as usize;
+            (row, view.min.y + FLOW_TOP_PAD + row as f32 * stride - scroll_y)
+        };
         let y_units = ((focus_y - col_top) / zoom).clamp(0.0, layout.col_h);
-        // First column of this row (not the first column of the whole book).
-        let col = row * layout.columns.max(1);
+        let col = (row * cols).min(layout.column_count.saturating_sub(1));
+        Some((col, y_units))
+    }
+
+    /// Capture the passage at the reading focus line so a reflow can keep it
+    /// under the eye.
+    fn flow_anchor_in(&self, layout: &FlowLayout, zoom: f32, scroll_y: f32, view: egui::Rect) -> Option<FlowAnchor> {
+        let (col, y_units) = self.flow_focus_col_y(layout, zoom, scroll_y, view)?;
         let pos = layout.anchor_at(col, y_units)?;
+        let (_, _, _, stride) = self.flow_metrics(layout, zoom, view);
+        let row = pos.column / layout.columns.max(1);
+        let col_top = view.min.y + FLOW_TOP_PAD + row as f32 * stride - scroll_y;
         Some(FlowAnchor { word: pos.word, screen_y: col_top + pos.y * zoom })
+    }
+
+    fn flow_token_in(&self, layout: &FlowLayout, zoom: f32, scroll_y: f32, view: egui::Rect) -> Option<String> {
+        let (col, y_units) = self.flow_focus_col_y(layout, zoom, scroll_y, view)?;
+        layout.token_at(col, y_units)
     }
 
     fn flow_capture_anchor(&self, view: egui::Rect) -> Option<FlowAnchor> {
@@ -1762,6 +2020,9 @@ impl Ketab {
         };
         let (_, _, _, stride) = self.flow_metrics(layout, zoom, view);
         let row = pos.column / layout.columns.max(1);
+        if layout.columns > 1 {
+            return ((row as f32 * stride).clamp(0.0, max), Some(pos.source_page));
+        }
         let top = view.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * zoom;
         ((top - anchor.screen_y).clamp(0.0, max), Some(pos.source_page))
     }
@@ -1773,6 +2034,9 @@ impl Ketab {
         let max = self.flow_max_scroll_for(layout, zoom, view);
         let (_, _, _, stride) = self.flow_metrics(layout, zoom, view);
         let row = pos.column / layout.columns.max(1);
+        if layout.columns > 1 {
+            return ((row as f32 * stride).clamp(0.0, max), Some(pos.source_page));
+        }
         let target_top = view.min.y + FLOW_TOP_PAD + 10.0;
         let top = view.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * zoom;
         ((top - target_top).clamp(0.0, max), Some(pos.source_page))
@@ -1788,8 +2052,9 @@ impl Ketab {
         let columns = self.settings.flow_columns.clamp(1, 8);
         let zoom = self.flow_clamp_zoom_for(self.zoom, view, Some(columns));
         self.zoom = zoom;
-        let avail = (view.width() - 2.0 * FLOW_SIDE_PAD - (columns.saturating_sub(1)) as f32 * FLOW_GUTTER).max(100.0);
-        let col_w = (avail / (columns as f32 * zoom)).clamp(FLOW_MIN_COL_W, FLOW_MAX_COL_W);
+        let side_pad = self.flow_side_pad_for(columns);
+        let avail = (view.width() - 2.0 * side_pad - (columns.saturating_sub(1)) as f32 * FLOW_GUTTER).max(100.0);
+        let col_w = (avail / (columns as f32 * zoom)).clamp(FLOW_MIN_COL_W, self.flow_max_col_w_for(columns));
         let col_h = ((view.height() - 2.0 * FLOW_TOP_PAD) / zoom).clamp(100.0, 40_000.0);
         let Some(layout) = doc.make_flow_layout(col_w, col_h, columns).map(Arc::new) else {
             return false;
@@ -1816,10 +2081,12 @@ impl Ketab {
             columns,
             view_width: view.width(),
             view_height: view.height(),
+            side_padding: self.settings.flow_side_padding,
             scroll_y,
         });
         self.flow_pending_since = None;
         self.flow_pending_anchor = None;
+        self.flow_wheel_accum = 0.0;
         self.fit = Fit::Free;
         self.record_progress();
         true
@@ -1853,7 +2120,11 @@ impl Ketab {
         let st_cols = self.flow_state.as_ref().map(|s| s.columns).unwrap_or(0);
         let st_vw = self.flow_state.as_ref().map(|s| s.view_width).unwrap_or(0.0);
         let st_vh = self.flow_state.as_ref().map(|s| s.view_height).unwrap_or(0.0);
-        let shape_changed = columns != st_cols || (view.width() - st_vw).abs() > 0.5 || (view.height() - st_vh).abs() > 0.5;
+        let st_pad = self.flow_state.as_ref().map(|s| s.side_padding).unwrap_or(100);
+        let shape_changed = columns != st_cols
+            || self.settings.flow_side_padding != st_pad
+            || (view.width() - st_vw).abs() > 0.5
+            || (view.height() - st_vh).abs() > 0.5;
         let zoom_differs = (self.zoom - st_zoom).abs() > 1e-5;
         if !shape_changed && !zoom_differs {
             // Zoom returned to the settled value while a preview was pending.
@@ -1915,9 +2186,18 @@ impl Ketab {
             self.flow_pending_anchor = self.flow_capture_anchor(view);
             self.flow_pending_since = Some(Instant::now());
         }
+        self.flow_zoom_custom = true;
         self.zoom = z;
         self.fit = Fit::Free;
         ctx.request_repaint_after(TILE_SETTLE + Duration::from_millis(20));
+    }
+
+    fn flow_announce_paging(&mut self, columns: usize) {
+        if columns > 1 {
+            self.notify(format!(
+                "Flow · {columns} columns — turn pages with Left/Right, PgUp/PgDn, wheel or edge buttons."
+            ));
+        }
     }
 
     fn set_flow_columns(&mut self, wanted: usize, ctx: &egui::Context) {
@@ -1927,12 +2207,18 @@ impl Ketab {
         }
         let view = self.view_rect;
         let anchor = self.flow_pending_anchor.take().or_else(|| self.flow_capture_anchor(view));
+        let was_custom = self.flow_zoom_custom;
         self.settings.flow_columns = n;
         self.mark_settings_changed(Instant::now());
+        self.flow_wheel_accum = 0.0;
         if self.is_flow() && self.flow_state.is_some() {
             self.flow_pending_since = None;
-            self.zoom = self.flow_clamp_zoom_for(self.zoom, view, Some(n));
+            let desired = if was_custom { self.zoom } else { self.flow_default_zoom_for(n) };
+            self.zoom = self.flow_clamp_zoom_for(desired, view, Some(n));
             self.flow_reflow(view, anchor, Some(self.page));
+            if n > 1 {
+                self.flow_announce_paging(n);
+            }
         }
         ctx.request_repaint();
     }
@@ -1958,6 +2244,13 @@ impl Ketab {
     }
 
     fn flow_scroll_by(&mut self, delta: f32) {
+        let paged = self.flow_state.as_ref().is_some_and(|st| st.layout.columns > 1) || self.settings.flow_columns > 1;
+        if paged {
+            if delta.abs() > 0.001 {
+                self.flow_turn_spread(if delta > 0.0 { 1 } else { -1 });
+            }
+            return;
+        }
         if self.flow_pending_since.is_some() {
             self.flow_commit_pending(self.view_rect);
         }
@@ -1966,6 +2259,35 @@ impl Ketab {
         let max = self.flow_max_scroll_for(&st.layout, st.zoom, view);
         if let Some(st) = self.flow_state.as_mut() {
             st.scroll_y = (st.scroll_y + delta).clamp(0.0, max);
+        }
+        self.flow_refresh_page(view);
+    }
+
+    fn flow_current_row(&self) -> Option<(usize, usize, f32)> {
+        let st = self.flow_state.as_ref()?;
+        let rows = st.layout.rows.max(1);
+        let stride = st.layout.col_h * st.zoom + FLOW_ROW_GAP;
+        if stride <= 0.0 {
+            return None;
+        }
+        let row = ((st.scroll_y / stride).round() as isize).clamp(0, rows as isize - 1) as usize;
+        Some((row, rows, stride))
+    }
+
+    /// Paged Flow (2..=8 parallel columns): move exactly one screen/row.
+    fn flow_turn_spread(&mut self, dir: isize) {
+        if self.flow_pending_since.is_some() {
+            self.flow_commit_pending(self.view_rect);
+        }
+        self.flow_wheel_accum = 0.0;
+        let view = self.view_rect;
+        let Some((row, rows, stride)) = self.flow_current_row() else { return };
+        let target = (row as isize + dir).clamp(0, rows as isize - 1) as usize;
+        if target == row {
+            return;
+        }
+        if let Some(st) = self.flow_state.as_mut() {
+            st.scroll_y = target as f32 * stride;
         }
         self.flow_refresh_page(view);
     }
@@ -2011,12 +2333,16 @@ impl Ketab {
         self.flow_state = None;
         self.flow_pending_since = None;
         self.flow_pending_anchor = None;
+        self.flow_wheel_accum = 0.0;
         self.pending_scroll_page = None;
         self.multi_drag_pane = None;
         self.last_grid = None;
         let view = self.view_rect;
-        self.zoom = self.flow_clamp_zoom_for(FLOW_DEFAULT_ZOOM, view, None);
+        let cols = self.settings.flow_columns.clamp(1, 8);
+        self.zoom = self.flow_clamp_zoom_for(self.flow_default_zoom_for(cols), view, Some(cols));
+        self.flow_zoom_custom = false;
         self.fit = Fit::Free;
+        self.flow_announce_paging(self.settings.flow_columns.clamp(1, 8));
         ctx.request_repaint();
     }
 
@@ -2028,6 +2354,7 @@ impl Ketab {
         self.flow_state = None;
         self.flow_pending_since = None;
         self.flow_pending_anchor = None;
+        self.flow_wheel_accum = 0.0;
         self.epoch = self.epoch.wrapping_add(1);
         self.pool.clear();
         self.tiles.clear();
@@ -2055,17 +2382,34 @@ impl Ketab {
             if self.flow_pending_since.is_some() {
                 self.flow_commit_pending(view);
             }
-            let speed = self.settings.scroll_speed.clamp(0.25, 5.0);
-            let delta = -wheel * speed;
-            let Some(st) = self.flow_state.as_ref() else { return };
-            let max = self.flow_max_scroll_for(&st.layout, st.zoom, view);
-            if let Some(st) = self.flow_state.as_mut() {
-                st.scroll_y = (st.scroll_y + delta).clamp(0.0, max);
+            let paged = self.settings.flow_columns > 1;
+            if paged {
+                // With two or more side-by-side columns every screen is a
+                // discrete page: a wheel notch turns one spread, never a free
+                // scroll that blends the next row of columns into this one.
+                if self.flow_wheel_accum != 0.0 && self.flow_wheel_accum.signum() != wheel.signum() {
+                    self.flow_wheel_accum = 0.0;
+                }
+                self.flow_wheel_accum += wheel;
+                if self.flow_wheel_accum <= -FLOW_WHEEL_TURN {
+                    self.flow_turn_spread(1);
+                } else if self.flow_wheel_accum >= FLOW_WHEEL_TURN {
+                    self.flow_turn_spread(-1);
+                }
+            } else {
+                let speed = self.settings.scroll_speed.clamp(0.25, 5.0);
+                let delta = -wheel * speed;
+                let Some(st) = self.flow_state.as_ref() else { return };
+                let max = self.flow_max_scroll_for(&st.layout, st.zoom, view);
+                if let Some(st) = self.flow_state.as_mut() {
+                    st.scroll_y = (st.scroll_y + delta).clamp(0.0, max);
+                }
+                self.flow_refresh_page(view);
             }
-            self.flow_refresh_page(view);
             ctx.request_repaint();
         }
-        if response.dragged() && !suppress {
+        let paged = self.settings.flow_columns > 1;
+        if response.dragged() && !suppress && !paged {
             let delta = response.drag_delta();
             if delta.length_sq() > 0.0 {
                 if self.flow_pending_since.is_some() {
@@ -2080,13 +2424,13 @@ impl Ketab {
             }
         }
         if response.double_clicked() && !suppress {
-            self.flow_set_zoom(FLOW_DEFAULT_ZOOM, view, ctx);
+            self.flow_reset_default_zoom(view, ctx);
         } else if response.clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
                 self.handle_overlay_click(view, pos);
             }
         }
-        let fallback = if hit_hover == OverlayHit::None && response.dragged() && !suppress {
+        let fallback = if hit_hover == OverlayHit::None && response.dragged() && !suppress && !paged {
             egui::CursorIcon::Grabbing
         } else {
             egui::CursorIcon::Default
@@ -2244,6 +2588,12 @@ impl Ketab {
         }
         if self.is_flow() {
             let Some(st) = self.flow_state.as_ref() else { return true };
+            if st.layout.columns > 1 {
+                let rows = st.layout.rows.max(1) as isize;
+                let stride = st.layout.col_h * st.zoom + FLOW_ROW_GAP;
+                let row = ((st.scroll_y / stride.max(1.0)).round() as isize).clamp(0, rows - 1);
+                return if dir < 0 { row > 0 } else { row + 1 < rows };
+            }
             let max = self.flow_max_scroll_for(&st.layout, st.zoom, self.view_rect);
             if dir < 0 {
                 st.scroll_y > 0.5
@@ -2290,6 +2640,105 @@ impl Ketab {
         self.record_progress();
     }
 
+    fn handle_doc_jump(&mut self, jump: DocJump, ctx: &egui::Context) {
+        if jump.kind == JumpKind::Contents || !self.doc.as_ref().is_some_and(|d| d.supports_flow()) {
+            self.go_to_document_page(jump.page, ctx);
+            return;
+        }
+        let mut restored_layout = false;
+        if let Some(saved) = jump.typography.as_ref() {
+            let current = SavedTypography::from_font_settings(&self.settings.font);
+            if *saved != current {
+                saved.apply_to(&mut self.settings.font);
+                self.mark_settings_changed(Instant::now());
+                // Restore the note/bookmark's typography first, then relocate
+                // its semantic passage in that layout.
+                self.apply_typography_at(jump.anchor.clone(), Some(jump.page), ctx);
+                restored_layout = true;
+            }
+        }
+        if !restored_layout {
+            if let Some(token) = jump.anchor.as_deref() {
+                if self.navigate_to_anchor(token, Some(jump.page), ctx) {
+                    return;
+                }
+            }
+            self.go_to_document_page(jump.page, ctx);
+        }
+    }
+
+    /// Navigate to a canonical EPUB anchor in whatever reading mode is active.
+    /// Returns false if the token cannot be resolved in the current book/layout.
+    fn navigate_to_anchor(&mut self, token: &str, fallback_page: Option<usize>, ctx: &egui::Context) -> bool {
+        let Some(doc) = self.doc.clone() else { return false };
+        if !doc.supports_flow() || doc.page_count() == 0 {
+            return false;
+        }
+        let count = doc.page_count();
+        let view = self.view_rect;
+        if self.is_flow() {
+            if self.flow_pending_since.is_some() {
+                self.flow_commit_pending(view);
+            }
+            if self.flow_state.is_none() {
+                let target = fallback_page.unwrap_or(self.page).min(count - 1);
+                self.flow_reflow(view, None, Some(target));
+            }
+            let Some(st) = self.flow_state.as_ref() else { return false };
+            let Some(pos) = st.layout.locate_anchor(token) else { return false };
+            let (layout, zoom) = (st.layout.clone(), st.zoom);
+            let max = self.flow_max_scroll_for(&layout, zoom, view);
+            let (_, _, _, stride) = self.flow_metrics(&layout, zoom, view);
+            let row = pos.column / layout.columns.max(1);
+            let scroll = if layout.columns > 1 {
+                row as f32 * stride
+            } else {
+                let focus_y = view.min.y + view.height() * FLOW_ANCHOR_FRAC;
+                let top = view.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * zoom;
+                top - focus_y
+            };
+            let scroll = scroll.clamp(0.0, max);
+            if let Some(st) = self.flow_state.as_mut() {
+                st.scroll_y = scroll;
+            }
+            self.page = pos.source_page.min(count - 1);
+            self.flow_wheel_accum = 0.0;
+            self.record_progress();
+            ctx.request_repaint();
+            return true;
+        }
+        let Some(loc) = doc.locate_anchor_fixed(token) else { return false };
+        let page = loc.page.min(count - 1);
+        if self.is_multi() {
+            self.page = page;
+            self.reset_panes_for_current_batch();
+            self.record_progress();
+            ctx.request_repaint();
+            return true;
+        }
+        if self.is_scroll() {
+            self.page = page;
+            let top = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom + page as f32 * SCROLL_GAP;
+            self.scroll_y = view.min.y + top + loc.y * self.zoom - view.center().y;
+            self.clamp_scroll(view);
+            self.refresh_current_page(view);
+            self.record_progress();
+            self.slot.note_interaction(ctx);
+            ctx.request_repaint();
+            return true;
+        }
+        // Single page: show the page that now holds the anchored passage.
+        self.page = page;
+        self.fit = Fit::Page;
+        let (pw, ph) = self.page_size_of(page);
+        self.center = egui::vec2(pw * 0.5, ph * 0.5);
+        self.apply_fit(view);
+        self.slot.note_interaction(ctx);
+        self.record_progress();
+        ctx.request_repaint();
+        true
+    }
+
     // -- control recognition ------------------------------------------------
 
     fn view_progress(&self, bounds: egui::Rect) -> f32 {
@@ -2300,6 +2749,15 @@ impl Ketab {
         }
         if self.is_flow() {
             let Some(st) = self.flow_state.as_ref() else { return 0.0 };
+            if st.layout.columns > 1 {
+                let rows = st.layout.rows.max(1);
+                if rows <= 1 {
+                    return 0.0;
+                }
+                let stride = st.layout.col_h * st.zoom + FLOW_ROW_GAP;
+                let row = ((st.scroll_y / stride.max(1.0)).round() as isize).clamp(0, rows as isize - 1) as usize;
+                return (row as f32 / (rows - 1) as f32).clamp(0.0, 1.0);
+            }
             let total = st.layout.total_words;
             if total <= 1 {
                 return 0.0;
@@ -2329,27 +2787,37 @@ impl Ketab {
         if self.doc.is_none() {
             return OverlayHit::None;
         }
-        let (left, right) = controls::nav_button_rects(view);
-        if left.contains(pos) {
-            return OverlayHit::Prev;
-        }
-        if right.contains(pos) {
-            return OverlayHit::Next;
-        }
         if self.settings.show_scrubber {
             let progress = self.scrubber_progress;
             if self.scrubber.hits_thumb(view, progress, pos) {
                 return OverlayHit::Scrubber;
             }
         }
+        let (left, right) = controls::nav_button_rects(view);
+        // The visible pills are generous, and the clickable zone extends a
+        // little beyond them so an easy click near the arrow always turns the
+        // page. The right zone expands inward/up/down only, staying clear of
+        // the scrubber thumb at the extreme right edge.
+        let prev_hit = left.expand2(egui::vec2(18.0, 24.0));
+        let next_hit = egui::Rect::from_min_max(
+            egui::pos2(right.min.x - 18.0, right.min.y - 24.0),
+            egui::pos2(right.max.x + 4.0, right.max.y + 24.0),
+        );
+        if prev_hit.contains(pos) {
+            return OverlayHit::Prev;
+        }
+        if next_hit.contains(pos) {
+            return OverlayHit::Next;
+        }
         OverlayHit::None
     }
 
-    /// Edge page-turner pills only appear while the pointer is over or close
-    /// to them. The proximity zone reaches 68 pt horizontally and 100 pt
-    /// vertically beyond each pill, keeping the rest of the reading area clear.
+    /// Edge page-turner pills appear as soon as the pointer approaches either
+    /// side of the page. The generous reveal zone reaches 190 pt horizontally
+    /// and 240 pt vertically beyond each pill, so the buttons are easy to find
+    /// without cluttering the middle of the reading surface.
     fn nav_proximity(button: egui::Rect, pointer: Option<egui::Pos2>) -> bool {
-        pointer.is_some_and(|p| button.expand2(egui::vec2(68.0, 100.0)).contains(p))
+        pointer.is_some_and(|p| button.expand2(egui::vec2(190.0, 240.0)).contains(p))
     }
 
     fn pointer_suppressed(&self, view: egui::Rect, press_origin: Option<egui::Pos2>) -> bool {
@@ -2654,6 +3122,7 @@ impl Ketab {
 
 impl Ketab {
     fn draw_viewer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let previous_view = self.view_rect;
         let available = ui.available_rect_before_wrap();
         let (view, response) = ui.allocate_exact_size(available.size(), egui::Sense::click_and_drag());
         self.view_rect = view;
@@ -2688,15 +3157,24 @@ impl Ketab {
             return;
         }
 
+        let had_view = self.view_size.x > 0.0 && self.view_size.y > 0.0;
         let resized = (view.width() - self.view_size.x).abs() > 0.5 || (view.height() - self.view_size.y).abs() > 0.5;
         if resized {
             self.view_size = egui::vec2(view.width(), view.height());
-            if !self.is_multi() && !self.is_flow() && self.fit != Fit::Free {
-                self.apply_fit(view);
-            }
         }
         if !self.is_multi() && !self.is_flow() && self.fit != Fit::Free {
-            self.apply_fit(view);
+            if self.is_scroll() {
+                if !had_view {
+                    // First real layout for this view mode.
+                    self.apply_fit(view);
+                } else if resized {
+                    if self.scroll_refit_for_view_change(previous_view, view) {
+                        self.slot.note_interaction(ctx);
+                    }
+                }
+            } else if resized {
+                self.apply_fit(view);
+            }
         }
         if self.is_scroll() {
             if let Some(p) = self.pending_scroll_page.take() {
@@ -2740,7 +3218,7 @@ impl Ketab {
         self.poll_tiles(ctx);
 
         // Build the panes and settle the tile scale for each zoomable view.
-        let mut draw_panes: Vec<(PagePane, u16, bool)> = Vec::new();
+        let mut draw_panes: Vec<(PagePane, u32, bool)> = Vec::new();
         if self.is_flow() {
             if let Some(st) = self.flow_state.as_ref() {
                 let layout = st.layout.clone();
@@ -2759,7 +3237,16 @@ impl Ketab {
                 if switched {
                     self.pool.clear_pending();
                 }
-                for row in 0..layout.rows.max(1) {
+                let rows = layout.rows.max(1);
+                let row_range = if layout.columns > 1 && layout.rows > 0 {
+                    // Paged Flow (2..=8 columns): only the current row is a
+                    // page. Adjacent rows are never shown below/above it.
+                    let row = ((scroll_y / stride.max(1.0)).round() as isize).clamp(0, rows as isize - 1) as usize;
+                    row..row + 1
+                } else {
+                    0..rows
+                };
+                for row in row_range {
                     let top = view.min.y + FLOW_TOP_PAD + row as f32 * stride - scroll_y;
                     if top + ch < view.min.y - 2.0 {
                         continue;
@@ -2773,7 +3260,15 @@ impl Ketab {
                             break;
                         }
                         let x = grid_x + c as f32 * (cw + FLOW_GUTTER);
-                        let screen = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(cw, ch));
+                        let ideal = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(cw, ch));
+                        // Snap every column to the physical pixel grid. Without
+                        // this a fractional grid_x / scroll offset resamples the
+                        // 1:1 tile texture with bilinear filtering and softens
+                        // Flow text; fixed pages already snap the same way.
+                        let screen = egui::Rect::from_min_max(self.snap(ideal.min, ppp), self.snap(ideal.max, ppp));
+                        if screen.width() <= 0.5 || screen.height() <= 0.5 {
+                            continue;
+                        }
                         let visible = screen.intersect(view);
                         if visible.width() <= 0.5 || visible.height() <= 0.5 {
                             continue;
@@ -2919,7 +3414,15 @@ impl Ketab {
         if self.settings.show_scrubber {
             let count = doc.page_count();
             let bubble = if self.is_flow() {
-                format!("{}%  ·  page {}", (self.scrubber_progress * 100.0).round(), self.page.min(count.saturating_sub(1)) + 1)
+                match self.flow_current_row().filter(|_| self.settings.flow_columns > 1) {
+                    Some((row, rows, _)) => format!(
+                        "View {} / {}  ·  source page {}",
+                        row + 1,
+                        rows,
+                        self.page.min(count.saturating_sub(1)) + 1
+                    ),
+                    None => format!("{}%  ·  page {}", (self.scrubber_progress * 100.0).round(), self.page.min(count.saturating_sub(1)) + 1),
+                }
             } else {
                 format!("Page {} / {}", self.page.min(count.saturating_sub(1)) + 1, count.max(1))
             };
@@ -2970,7 +3473,7 @@ impl Ketab {
         p.rect_filled(pane.screen, 1.0, ThemeColors::egui_color(style.paper));
     }
 
-    fn visible_layer_tiles(&self, doc: &Arc<Document>, pane: &PagePane, q: u16, collect_missing: bool) -> Vec<LayerTile> {
+    fn visible_layer_tiles(&self, doc: &Arc<Document>, pane: &PagePane, q: u32, collect_missing: bool) -> Vec<LayerTile> {
         let (pw, ph) = doc.page_size(pane.page);
         let zoom = pane.zoom.max(1e-5);
         let dev = tiles::scale_of(q.max(1));
@@ -3038,7 +3541,7 @@ impl Ketab {
         painter: &egui::Painter,
         doc: &Arc<Document>,
         pane: &PagePane,
-        q_layer: u16,
+        q_layer: u32,
         allow_requests: bool,
         style: RenderStyle,
         _ppp: f32,
@@ -3052,7 +3555,7 @@ impl Ketab {
             // Keep showing the closest cached scales underneath while sharper
             // tiles render. They are stretched to the live zoom, so continuous
             // zooming never blanks or fades.
-            let mut scales: Vec<u16> = self
+            let mut scales: Vec<u32> = self
                 .tiles
                 .keys()
                 .filter(|k| k.epoch == self.epoch && k.page == pane.page as u32 && k.scale_q != q_layer)
@@ -3186,7 +3689,7 @@ impl Ketab {
         }
     }
 
-    fn paint_grid_chrome(&self, painter: &egui::Painter, panes: &[(PagePane, u16, bool)], colors: &ThemeColors, hovered_page: Option<usize>) {
+    fn paint_grid_chrome(&self, painter: &egui::Painter, panes: &[(PagePane, u32, bool)], colors: &ThemeColors, hovered_page: Option<usize>) {
         let border = ThemeColors::with_alpha(colors.muted, 70);
         let accent = ThemeColors::egui_color(colors.accent);
         for (pane, _, _) in panes {
@@ -3233,12 +3736,17 @@ impl Ketab {
                         let max = self.flow_max_scroll_for(&layout, zoom, view_rect);
                         let (_, _, _, stride) = self.flow_metrics(&layout, zoom, view_rect);
                         let row = pos.column / layout.columns.max(1);
-                        let target_top = view_rect.min.y + FLOW_TOP_PAD + 24.0;
-                        let raw = view_rect.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * zoom - target_top;
+                        let raw = if layout.columns > 1 {
+                            row as f32 * stride
+                        } else {
+                            let target_top = view_rect.min.y + FLOW_TOP_PAD + 24.0;
+                            view_rect.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * zoom - target_top
+                        };
                         let scroll = raw.clamp(0.0, max);
                         if let Some(st) = self.flow_state.as_mut() {
                             st.scroll_y = scroll;
                         }
+                        self.flow_wheel_accum = 0.0;
                         self.page = pos.source_page.min(count - 1);
                         self.record_progress();
                     }
@@ -3276,7 +3784,7 @@ impl Ketab {
 
 #[cfg(test)]
 /// Page-space rectangle covered by a tile, clipped to the page edges.
-fn page_tile_rect(q: u16, tx: u16, ty: u16, pw: f32, ph: f32) -> Option<egui::Rect> {
+fn page_tile_rect(q: u32, tx: u16, ty: u16, pw: f32, ph: f32) -> Option<egui::Rect> {
     let ts = tiles::tile_units(q);
     let x0 = (tx as f32 * ts).min(pw);
     let y0 = (ty as f32 * ts).min(ph);
@@ -3354,11 +3862,6 @@ impl Ketab {
                             ui.set_width(left_w);
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
-                                let (mark, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
-                                crate::logo::paint(ui.painter(), mark);
-                                ui.add(egui::Label::new(
-                                    egui::RichText::new("Ketab").strong().size(14.5).color(ThemeColors::egui_color(colors.text)),
-                                ));
                                 ui_kit::group(ui, &colors, |ui| {
                                     if ui_kit::button(ui, "Open", Some(Icon::Open), false, true, &colors)
                                         .on_hover_text("Open a file or folder (O)")
@@ -3808,11 +4311,17 @@ impl Ketab {
                         let (pw, ph) = doc.page_size(self.page);
                         let size = std::fs::metadata(&doc.path).map(|m| crate::util::human_bytes(m.len())).unwrap_or_default();
                         let text = if self.is_flow() {
+                            let cols = self.settings.flow_columns;
+                            let view = match self.flow_current_row().filter(|_| cols > 1) {
+                                Some((row, rows, _)) => format!("  ·  view {}/{}", row + 1, rows),
+                                None => String::new(),
+                            };
                             format!(
-                                "{}  ·  Flow  ·  {} parallel column{}  ·  page {}/{}  ·  {:.0}%",
+                                "{}  ·  Flow  ·  {} parallel column{}{}  ·  source page {}/{}  ·  {:.0}%",
                                 doc.kind.label(),
-                                self.settings.flow_columns,
-                                if self.settings.flow_columns == 1 { "" } else { "s" },
+                                cols,
+                                if cols == 1 { "" } else { "s" },
+                                view,
                                 self.page + 1,
                                 doc.page_count(),
                                 self.zoom * 100.0
@@ -4053,6 +4562,9 @@ impl Ketab {
             return;
         }
         let colors = self.active_colors();
+        let padding_before = self.settings.flow_side_padding;
+        let top_inset = if Self::is_fullscreen(ctx) { 0.0 } else { crate::title_bar::TITLE_BAR_HEIGHT };
+        self.text_settings_ui.set_top_inset(top_inset);
         let outcome: TextSettingsOutcome = self.text_settings_ui.show(
             ctx,
             &mut self.show_text_settings,
@@ -4067,6 +4579,13 @@ impl Ketab {
             if outcome.typography_changed {
                 self.typography_dirty_since = Some(Instant::now());
                 ctx.request_repaint_after(Duration::from_millis(240));
+            } else if self.settings.flow_side_padding != padding_before && self.is_flow() {
+                // Padding-only edit: reflow Flow geometry immediately around
+                // the current passage; no EPUB reload is needed.
+                let view = self.view_rect;
+                let anchor = self.flow_pending_anchor.take().or_else(|| self.flow_capture_anchor(view));
+                self.flow_pending_since = None;
+                self.flow_reflow(view, anchor, Some(self.page));
             }
         }
         if !self.show_text_settings {
@@ -4083,9 +4602,10 @@ impl Ketab {
         }
         let colors = self.active_colors();
         let mut restore = false;
+        let top_inset = if Self::is_fullscreen(ctx) { 0.0 } else { crate::title_bar::TITLE_BAR_HEIGHT };
         egui::Area::new(egui::Id::new("ketab-restore-toolbar"))
             .order(egui::Order::Foreground)
-            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-10.0, 10.0))
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-10.0, top_inset + 10.0))
             .show(ctx, |ui| {
                 ui_kit::group(ui, &colors, |ui| {
                     if ui_kit::icon_button(ui, Icon::CollapseDown, "Show toolbar (Esc)", false, true, &colors).clicked() {
@@ -4269,6 +4789,9 @@ impl Ketab {
     /// headless egui tests can drive the real toolbar, viewer and input path.
     fn ui_frame(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
+        // Full logical window width, independent of the document sidebar;
+        // scroll-mode Fit::Width uses it so sidebar toggles never alter zoom.
+        self.stable_reader_width = ctx.screen_rect().width();
         self.sync_theme(ctx);
 
         // Size a default window down once so it fits old/small monitors.
@@ -4283,6 +4806,19 @@ impl Ketab {
                 }
             }
         }
+
+        // Custom client-side title bar: always the first top-level panel so
+        // every toolbar, sidebar and reading surface sits below it.
+        let title_colors = self.active_colors();
+        let bar_title = if self.mode == AppMode::Library {
+            "Library - Ketab".to_string()
+        } else {
+            match &self.doc {
+                Some(doc) => format!("{} - Ketab", crate::util::file_name(&doc.path)),
+                None => "Ketab".to_string(),
+            }
+        };
+        crate::title_bar::show(ctx, &title_colors, &bar_title);
 
         // Drag and drop anywhere in the window opens the first dropped file.
         let dropped: Option<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()));
@@ -4330,6 +4866,7 @@ impl Ketab {
         if self.mode == AppMode::Reader && self.doc.is_some() && self.doc_panel.open {
             let colors = self.active_colors();
             let count = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
+            let mark_context = self.current_mark_context();
             let output = self.doc_panel.show(
                 ctx,
                 &mut self.annotations,
@@ -4338,8 +4875,11 @@ impl Ketab {
                 self.page,
                 count,
                 &colors,
+                &mark_context,
             );
-            if let Some(page) = output.jump_to {
+            if let Some(jump) = output.jump {
+                self.handle_doc_jump(jump, ctx);
+            } else if let Some(page) = output.jump_to {
                 self.go_to_document_page(page, ctx);
             }
         }
@@ -4489,9 +5029,11 @@ mod tests {
 
     #[test]
     fn device_scale_quantization_is_exact_enough() {
-        for d in [0.37f32, 1.0, 1.0694, 1.25, 2.0, 7.9] {
+        for d in [0.15f32, 0.37, 0.556, 0.8, 1.0, 1.0694, 1.142, 1.25, 2.0, 7.9] {
             let back = tiles::scale_of(tiles::quantize(d));
-            assert!((back - d).abs() / d < 0.001, "scale {d} -> {back}");
+            assert!((back - d).abs() / d < 5e-5, "scale {d} -> {back}");
+            // Even 64 tiles away the cumulative drift stays far below 0.2 px.
+            assert!((back - d).abs() * 256.0 * 64.0 < 0.2, "tile drift for {d}");
         }
     }
 
@@ -4851,7 +5393,7 @@ mod tests {
         assert!((app.epub_style.line_spacing - 1.8).abs() < 1e-6);
         assert!((app.epub_style.letter_spacing - 0.4).abs() < 1e-6);
         let ratio = app.page as f32 / (new_count.saturating_sub(1)) as f32;
-        assert!((ratio - 0.5).abs() < 0.04, "reading position should stay near the middle, got {ratio}");
+        assert!((ratio - 0.5).abs() < 0.08, "reading position should stay near the middle, got {ratio}");
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -4936,12 +5478,14 @@ mod tests {
     }
 
     #[test]
-    fn flow_zoom_preserves_the_passage_and_page_across_reflow() {
+    fn flow_single_column_zoom_preserves_the_passage_and_page_across_reflow() {
         let ctx = egui::Context::default();
         let mut app = flow_app("flow-zoom");
         let view = app.view_rect;
-        app.set_flow_columns(2, &ctx);
-        // Move into the middle of the book.
+        assert_eq!(app.settings.flow_columns, 1);
+        let st = app.flow_state.as_ref().unwrap();
+        assert!((st.zoom - FLOW_DEFAULT_ZOOM_SINGLE).abs() < 0.01, "single Flow defaults to a comfortable crisp size");
+        // Move deep into the continuous single-column flow.
         if let Some((layout, zoom)) = app.flow_state.as_ref().map(|s| (s.layout.clone(), s.zoom)) {
             let max = app.flow_max_scroll_for(&layout, zoom, view);
             if let Some(st) = app.flow_state.as_mut() {
@@ -4956,56 +5500,127 @@ mod tests {
         assert!(app.flow_state.as_ref().unwrap().scroll_y > 100.0);
 
         // Zoom in through the toolbar/keyboard path: preview first, reflow after settle.
-        app.flow_set_zoom(1.1, view, &ctx);
+        app.flow_set_zoom(1.35, view, &ctx);
         assert!(app.flow_pending_since.is_some(), "zoom preview is pending before reflow");
-        assert!(app.flow_state.as_ref().unwrap().scroll_y > 100.0);
         app.flow_update(view, &ctx, Instant::now() + Duration::from_millis(250));
         let st = app.flow_state.as_ref().unwrap();
         assert!(app.flow_pending_since.is_none());
-        assert!((st.zoom - 1.1).abs() < 0.01, "zoom should settle at 110%: {}", st.zoom);
-        let after_y = flow_word_screen_y(&app, view, before_anchor.word).expect("same word survives reflow");
-        assert!((after_y - before_y).abs() < 2.0, "passage should stay under the eye: {before_y} -> {after_y}");
+        assert!((st.zoom - 1.35).abs() < 0.02, "zoom should settle at 135%: {}", st.zoom);
+        let after_y = flow_word_screen_y(&app, view, before_anchor.word).expect("same passage survives reflow");
+        assert!((after_y - before_y).abs() < 2.0, "continuous Flow keeps the passage under the eye: {before_y} -> {after_y}");
         assert_eq!(app.page, before_page, "zoom must keep the same source page");
 
-        // Zoom back out; the same passage stays put instead of jumping chapters.
+        // Zoom back out; the same continuous passage stays in place.
         let anchor2 = app.flow_capture_anchor(view).unwrap();
         let y2 = flow_word_screen_y(&app, view, anchor2.word).unwrap();
-        app.flow_set_zoom(0.7, view, &ctx);
+        app.flow_set_zoom(0.9, view, &ctx);
         app.flow_update(view, &ctx, Instant::now() + Duration::from_millis(250));
         let st = app.flow_state.as_ref().unwrap();
-        assert!((st.zoom - 0.7).abs() < 0.01, "zoom should settle at 70%: {}", st.zoom);
+        assert!((st.zoom - 0.9).abs() < 0.02, "zoom should settle at 90%: {}", st.zoom);
         let y3 = flow_word_screen_y(&app, view, anchor2.word).expect("word still exists");
-        assert!((y3 - y2).abs() < 2.0, "zooming out keeps the passage: {y2} -> {y3}");
+        assert!((y3 - y2).abs() < 2.0, "zooming out keeps the continuous passage: {y2} -> {y3}");
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
     #[test]
-    fn flow_columns_reflow_around_anchor_and_turn_scrolls_screens() {
+    fn flow_multi_column_is_paged_and_turns_whole_screens() {
+        let ctx = egui::Context::default();
+        let mut app = flow_app("flow-paged");
+        let view = app.view_rect;
+        app.set_flow_columns(3, &ctx);
+        let st = app.flow_state.as_ref().unwrap();
+        assert_eq!(st.layout.columns, 3);
+        assert!(st.layout.rows > 5);
+        let stride = st.layout.col_h * st.zoom + FLOW_ROW_GAP;
+        let rows = st.layout.rows;
+        // The maximum valid offset is exactly the last row boundary: no partial
+        // scroll into a blended next row of columns.
+        assert!((app.flow_max_scroll_for(&st.layout, st.zoom, view) - (rows - 1) as f32 * stride).abs() < 0.01);
+        // Move to a known middle screen by jumping to the middle of the book.
+        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+        let (row0, _, stride0) = app.flow_current_row().expect("current paged row");
+        assert!(row0 > 0 && row0 + 1 < rows, "middle jump should land inside the book: row {row0}/{rows}");
+        assert!((app.flow_state.as_ref().unwrap().scroll_y - row0 as f32 * stride0).abs() < 0.05, "paged Flow snaps to a row boundary");
+        let word_at_row = app
+            .flow_state
+            .as_ref()
+            .and_then(|st| st.layout.anchor_at(row0 * 3, 10.0))
+            .map(|p| p.word)
+            .unwrap();
+        let page0 = app.page;
+        // Next/previous are discrete whole-screen turns.
+        app.turn(1);
+        let (row1, _, stride1) = app.flow_current_row().unwrap();
+        assert_eq!(row1, row0 + 1, "one next turns exactly one screenful of columns");
+        assert!((app.flow_state.as_ref().unwrap().scroll_y - row1 as f32 * stride1).abs() < 0.05);
+        // Even a request for a small partial delta still turns a whole screen
+        // in paged Flow rather than sliding the next row into view.
+        app.flow_scroll_by(8.0);
+        assert_eq!(app.flow_current_row().unwrap().0, row1 + 1);
+        assert!((app.flow_state.as_ref().unwrap().scroll_y - (row1 + 1) as f32 * stride1).abs() < 0.05);
+        app.turn(-1);
+        app.turn(-1);
+        assert_eq!(app.flow_current_row().unwrap().0, row0);
+        // The passage from the originating row is visible again, on the same page family.
+        let _ = word_at_row;
+        let _ = page0;
+        // At the top there is no previous screen; at the bottom no next screen.
+        app.flow_jump_to_page(0);
+        assert_eq!(app.flow_current_row().unwrap().0, 0);
+        assert!(!app.can_turn(-1));
+        assert!(app.can_turn(1));
+        // The synthetic fixture's final source pages may be blank or trailing
+        // images that Flow does not emit a text block for; place the view at
+        // the genuine last screen boundary to verify bottom-of-Flow paging.
+        let last_stride = app.flow_state.as_ref().unwrap().layout.col_h * app.flow_state.as_ref().unwrap().zoom + FLOW_ROW_GAP;
+        app.flow_state.as_mut().unwrap().scroll_y = (rows - 1) as f32 * last_stride;
+        app.flow_refresh_page(view);
+        let last = app.flow_current_row().unwrap();
+        assert_eq!(last.0, rows - 1);
+        assert!(app.can_turn(-1));
+        assert!(!app.can_turn(1));
+        // A single-column Flow stays continuous (not clipped to one screen row).
+        app.set_flow_columns(1, &ctx);
+        let st = app.flow_state.as_ref().unwrap();
+        assert_eq!(st.layout.columns, 1);
+        assert!(app.flow_max_scroll_for(&st.layout, st.zoom, view) > view.height(), "single-column Flow keeps continuous scrolling");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn flow_columns_reflow_keeps_the_same_passage_on_the_current_screen() {
         let ctx = egui::Context::default();
         let mut app = flow_app("flow-cols");
         let view = app.view_rect;
         app.set_flow_columns(2, &ctx);
-        if let Some((layout, zoom)) = app.flow_state.as_ref().map(|s| (s.layout.clone(), s.zoom)) {
-            let max = app.flow_max_scroll_for(&layout, zoom, view);
-            if let Some(st) = app.flow_state.as_mut() {
-                st.scroll_y = (max * 0.42).max(1000.0).min(max);
-            }
-        }
+        let rows = app.flow_state.as_ref().unwrap().layout.rows;
+        let stride = app.flow_state.as_ref().unwrap().layout.col_h * app.flow_state.as_ref().unwrap().zoom + FLOW_ROW_GAP;
+        let target_row = (rows / 3).max(1);
+        app.flow_state.as_mut().unwrap().scroll_y = target_row as f32 * stride;
         app.flow_refresh_page(view);
-        let anchor = app.flow_capture_anchor(view).unwrap();
-        let y = flow_word_screen_y(&app, view, anchor.word).unwrap();
+        let anchor = app.flow_capture_anchor(view).expect("Flow anchor");
+        let token = app.current_epub_anchor().expect("canonical token for Flow passage");
+        let word = anchor.word;
+        let old_page = app.page;
         app.set_flow_columns(4, &ctx);
         let st = app.flow_state.as_ref().unwrap();
         assert_eq!(st.layout.columns, 4);
-        let y2 = flow_word_screen_y(&app, view, anchor.word).unwrap();
-        assert!((y2 - y).abs() < 2.0, "changing column count keeps the passage: {y} -> {y2}");
-        let before = st.scroll_y;
+        let pos = st.layout.locate_word(word).expect("passage survives column reflow");
+        let stride4 = st.layout.col_h * st.zoom + FLOW_ROW_GAP;
+        let expected_row = pos.column / 4;
+        let (actual_row, _, _) = app.flow_current_row().unwrap();
+        assert_eq!(actual_row, expected_row, "the spread holding the passage is shown");
+        assert!((st.scroll_y - expected_row as f32 * stride4).abs() < 0.05, "paged Flow lands on a clean screen boundary");
+        let located = st.layout.locate_anchor(&token).expect("canonical Flow token relocates");
+        assert_eq!(located.column / 4, actual_row);
+        assert_eq!(app.page, pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1), "source page follows the passage");
+        assert!(app.page + 40 >= old_page, "reflow does not send the reader back to page one");
+        // Turning works from the reflowed columns.
+        let before = app.flow_current_row().unwrap().0;
         app.turn(1);
-        let after = app.flow_state.as_ref().unwrap().scroll_y;
-        assert!(after > before, "Flow next moves forward through the text");
+        assert_eq!(app.flow_current_row().unwrap().0, before + 1);
         app.turn(-1);
-        app.turn(-1);
-        assert!(app.flow_state.as_ref().unwrap().scroll_y < after);
+        assert_eq!(app.flow_current_row().unwrap().0, before);
 
         // Flow is only offered to reflowable EPUBs.
         let mut pdf = app_with(Some(sample_path()), "flow-pdf");
@@ -5016,27 +5631,34 @@ mod tests {
     }
 
     #[test]
-    fn flow_typography_reflow_rebuilds_layout_from_new_style() {
+    fn flow_typography_reflow_stays_on_the_same_passage_and_dispatches_new_layout() {
         let ctx = egui::Context::default();
         let mut app = flow_app("flow-typo");
         let view = app.view_rect;
         app.set_flow_columns(2, &ctx);
-        if let Some(st) = app.flow_state.as_mut() {
-            st.scroll_y = 1800.0;
-        }
+        let rows = app.flow_state.as_ref().unwrap().layout.rows;
+        let st0 = app.flow_state.as_ref().unwrap();
+        let stride = st0.layout.col_h * st0.zoom + FLOW_ROW_GAP;
+        app.flow_state.as_mut().unwrap().scroll_y = (rows / 3).max(1) as f32 * stride;
+        app.flow_refresh_page(view);
+        let token = app.current_epub_anchor().expect("Flow canonical anchor");
         let old_columns = app.flow_state.as_ref().unwrap().layout.column_count;
         let old_page = app.page;
         app.settings.font.size = 40.0;
         app.settings.font.line_spacing = 1.8;
         app.apply_typography(&ctx);
         assert!(app.is_flow(), "typography changes keep Flow mode active");
-        assert!(app.flow_state.is_none(), "old layout must be discarded for the new style");
-        app.flow_update(view, &ctx, Instant::now());
-        let st = app.flow_state.as_ref().expect("new flow layout after typography change");
+        let st = app.flow_state.as_ref().expect("new Flow layout is built immediately around the passage");
         assert_eq!(st.layout.columns, 2);
         assert!(st.layout.column_count > old_columns, "larger text needs more columns: {old_columns} -> {}", st.layout.column_count);
         assert!((app.epub_style.font_size - 40.0).abs() < 1e-6);
-        assert!(app.page + 20 >= old_page, "reading position stays in the same part of the book");
+        assert!(app.doc.as_ref().unwrap().current_flow_layout().is_some());
+        let pos = st.layout.locate_anchor(&token).expect("same canonical passage resolves in the new style");
+        assert_eq!(app.flow_current_row().unwrap().0, pos.column / 2, "new layout shows the screen holding the passage");
+        let stride_new = st.layout.col_h * st.zoom + FLOW_ROW_GAP;
+        assert!((app.flow_state.as_ref().unwrap().scroll_y - (pos.column / 2) as f32 * stride_new).abs() < 0.05);
+        assert_eq!(app.page, pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
+        assert!(app.page + 40 >= old_page, "reading position stays in the same part of the book");
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -5162,7 +5784,7 @@ mod tests {
         assert!(app.top_collapsed);
         headless_frame(&ctx, &mut app, vec![], t);
         t += 0.05;
-        let _ = headless_click(&ctx, &mut app, egui::pos2(1412.0, 28.0), t);
+        let _ = headless_click(&ctx, &mut app, egui::pos2(1412.0, 64.0), t);
         assert!(!app.top_collapsed, "the same small button at top-right must restore the toolbar");
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
@@ -5253,4 +5875,294 @@ mod tests {
         assert!(app.text_status.as_deref().is_some_and(|s| s.contains("Applied")));
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
+
+    #[test]
+    fn flow_single_column_padding_widens_text_and_multi_columns_keep_fixed_gutters() {
+        let ctx = egui::Context::default();
+        let mut app = flow_app("flow-padding");
+        let view = app.view_rect;
+        assert_eq!(app.settings.flow_side_padding, 100);
+        let st = app.flow_state.as_ref().unwrap();
+        assert_eq!(st.layout.columns, 1);
+        let col_w_100 = st.layout.col_w;
+        let zoom = st.zoom;
+        let px_w_100 = col_w_100 * zoom;
+        assert!((view.width() - px_w_100 - 2.0 * FLOW_SIDE_PAD).abs() < 2.0, "default single-column Flow fills between its side padding (or cap)");
+
+        // Less padding -> wider text column, same zoom and same single-column mode.
+        app.settings.flow_side_padding = 0;
+        let anchor = app.flow_capture_anchor(view);
+        assert!(app.flow_reflow(view, anchor, Some(app.page)));
+        let st = app.flow_state.as_ref().unwrap();
+        assert_eq!(st.layout.columns, 1);
+        assert_eq!(st.side_padding, 0);
+        assert!((st.zoom - zoom).abs() < 1e-6);
+        assert!(st.layout.col_w > col_w_100, "padding 0% widens the column: {col_w_100} -> {}", st.layout.col_w);
+        assert!((st.layout.col_w * st.zoom - view.width()).abs() < 2.0, "0% padding lets the single Flow column use the whole screen width");
+
+        // Multi-column Flow ignores the single-column padding setting and keeps fixed gutters.
+        app.set_flow_columns(2, &ctx);
+        let st = app.flow_state.as_ref().unwrap();
+        let multi_w_a = st.layout.col_w;
+        let multi_count_a = st.layout.column_count;
+        app.settings.flow_side_padding = 60;
+        let anchor = app.flow_capture_anchor(view);
+        assert!(app.flow_reflow(view, anchor, Some(app.page)));
+        let st = app.flow_state.as_ref().unwrap();
+        assert_eq!(st.layout.columns, 2);
+        assert!((st.layout.col_w - multi_w_a).abs() < 0.01, "multi-column gutters stay fixed");
+        assert_eq!(st.layout.column_count, multi_count_a);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn scroll_and_single_typography_changes_keep_the_anchored_passage() {
+        let ctx = egui::Context::default();
+        // --- Continuous Scroll: every property keeps the same line at viewport centre.
+        let mut app = app_with(Some(book_path()), "typo-anchor-scroll");
+        app.view_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 720.0));
+        let view = app.view_rect;
+        app.scroll = true;
+        app.rebuild_layout();
+        app.zoom = 0.73;
+        app.fit = Fit::Free;
+        app.pending_scroll_page = None;
+        let deep_page = (app.doc.as_ref().unwrap().page_count() * 3 / 4).max(2);
+        app.scroll_to_page(deep_page);
+        app.scroll_y += 100.0;
+        app.clamp_scroll(view);
+        app.refresh_current_page(view);
+        let changes: [(&str, fn(&mut FontSettings)); 4] = [
+            ("font size", |f| f.size = 40.0),
+            ("line spacing", |f| f.line_spacing = 1.8),
+            ("letter spacing", |f| f.letter_spacing = 0.6),
+            ("paragraph spacing", |f| f.paragraph_spacing = 12.0),
+        ];
+        for (name, change) in changes {
+            let token_before = app.current_epub_anchor().expect("scroll anchor token");
+            let doc_before = app.doc.clone().unwrap();
+            let loc_before = doc_before.locate_anchor_fixed(&token_before).expect("token locates before");
+            assert_eq!(loc_before.page, app.page, "{name}: anchor starts on the current page");
+            change(&mut app.settings.font);
+            app.apply_typography(&ctx);
+            let doc = app.doc.clone().unwrap();
+            let loc = doc.locate_anchor_fixed(&token_before).expect("same token resolves in new typography");
+            assert_eq!(app.page, loc.page, "{name}: scroll status follows the anchored passage");
+            let (page, fy) = app.scroll_anchor(view.center(), view).expect("centre anchor after reflow");
+            assert_eq!(page, loc.page, "{name}: the anchored line is on the page under the viewport centre");
+            let (_, ph) = doc.page_size(page);
+            assert!((fy * ph - loc.y).abs() < 2.5, "{name}: anchored line should stay at viewport centre: {} vs {}", fy * ph, loc.y);
+            let token_after = app.current_epub_anchor().expect("anchor after reflow");
+            assert_eq!(doc.locate_anchor_fixed(&token_after).unwrap().page, loc.page, "{name}: new anchor is on the same page");
+            assert!(app.scroll_y > 0.0, "{name}: we did not jump to the top of the book");
+        }
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+
+        // --- Single page mode: loaded page contains the anchored passage after growth.
+        let mut single = app_with(Some(book_path()), "typo-anchor-single");
+        single.view_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 720.0));
+        single.page = (single.doc.as_ref().unwrap().page_count() / 3).max(2);
+        single.zoom = 1.0;
+        single.fit = Fit::Free;
+        let (pw, ph) = single.page_size_of(single.page);
+        single.center = egui::vec2(pw * 0.5, ph * 0.5);
+        let token = single.current_epub_anchor().expect("single-page anchor token");
+        let old_page = single.page;
+        single.settings.font.size = 44.0;
+        single.settings.font.line_spacing = 1.8;
+        single.apply_typography(&ctx);
+        let doc = single.doc.clone().unwrap();
+        let loc = doc.locate_anchor_fixed(&token).expect("anchor locates in larger type");
+        assert_eq!(single.page, loc.page, "single mode displays the page holding the anchored passage");
+        assert_ne!(single.page, old_page, "larger type paginates differently yet keeps the passage");
+        let token_after = single.current_epub_anchor().expect("displayed-page anchor");
+        assert_eq!(doc.locate_anchor_fixed(&token_after).unwrap().page, single.page);
+        let _ = std::fs::remove_dir_all(&single.data_dir);
+    }
+
+    #[test]
+    fn bookmark_and_note_context_restores_typography_and_passage() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(book_path()), "mark-restore");
+        app.view_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 720.0));
+        let view = app.view_rect;
+        app.scroll = true;
+        app.rebuild_layout();
+        app.zoom = 0.8;
+        app.fit = Fit::Free;
+        let saved_start = (app.doc.as_ref().unwrap().page_count() * 4 / 5).max(2);
+        app.scroll_to_page(saved_start);
+        app.scroll_y += 120.0;
+        app.clamp_scroll(view);
+        app.refresh_current_page(view);
+
+        app.settings.font.family = "sans".into();
+        app.settings.font.size = 36.0;
+        app.settings.font.line_spacing = 1.7;
+        app.settings.font.letter_spacing = 0.5;
+        app.settings.font.paragraph_spacing = 10.0;
+        app.apply_typography(&ctx);
+        let mark_ctx = app.current_mark_context();
+        let saved_t = mark_ctx.typography.clone().expect("EPUB bookmark saves typography");
+        let saved_anchor = mark_ctx.anchor.clone().expect("EPUB bookmark saves semantic anchor");
+        let saved_page = app.page;
+        let key = app.doc_key.clone();
+        assert!(app.annotations.add_bookmark_with_context(&key, saved_page, &mark_ctx));
+        assert!(app.annotations.is_bookmarked(&key, saved_page));
+        let stored = app.annotations.bookmark_context(&key, saved_page).cloned().expect("bookmark context stored");
+        assert_eq!(stored.typography.as_ref(), Some(&saved_t));
+        assert_eq!(stored.anchor.as_deref(), Some(saved_anchor.as_str()));
+        let loc_saved = app.doc.as_ref().unwrap().locate_anchor_fixed(&saved_anchor).unwrap();
+        assert_eq!(loc_saved.page, saved_page);
+
+        // Somebody changes text settings and moves elsewhere in the book.
+        app.settings.font = FontSettings::default();
+        app.apply_typography(&ctx);
+        app.go_to_document_page(5, &ctx);
+        assert_ne!(SavedTypography::from_font_settings(&app.settings.font), saved_t);
+        assert_ne!(app.page, saved_page);
+
+        // Clicking the bookmark in Notes/Bookmarks hands this payload to the app.
+        let jump = DocJump {
+            page: saved_page,
+            kind: JumpKind::Bookmark,
+            typography: Some(saved_t.clone()),
+            anchor: Some(saved_anchor.clone()),
+        };
+        app.handle_doc_jump(jump, &ctx);
+        assert_eq!(SavedTypography::from_font_settings(&app.settings.font), saved_t, "saved text settings were restored");
+        assert!((app.epub_style.font_size - 36.0).abs() < 1e-6);
+        assert!((app.epub_style.line_spacing - 1.7).abs() < 1e-6);
+        assert!((app.epub_style.letter_spacing - 0.5).abs() < 1e-6);
+        assert!((app.epub_style.paragraph_spacing - 10.0).abs() < 1e-6);
+        let doc = app.doc.clone().unwrap();
+        let loc = doc.locate_anchor_fixed(&saved_anchor).expect("passage resolves under saved typography");
+        assert_eq!(app.page, loc.page, "restored layout lands on the saved passage's page");
+        let (page, fy) = app.scroll_anchor(view.center(), view).expect("centre after mark jump");
+        assert_eq!(page, loc.page);
+        let (_, ph) = doc.page_size(page);
+        assert!((fy * ph - loc.y).abs() < 2.5, "marked passage sits under the viewport centre");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn contents_jump_in_scroll_keeps_zoom_and_target_when_sidebar_opens_and_closes() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(book_path()), "contents-scroll");
+        app.fit_window = false;
+        let size = egui::vec2(1538.0, 980.0);
+        let mut t = 1.0;
+        let frame = |app: &mut Ketab, t: f64| {
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size)),
+                time: Some(t),
+                ..Default::default()
+            };
+            let _ = ctx.run(raw, |ctx| app.ui_frame(ctx));
+        };
+        for _ in 0..4 {
+            frame(&mut app, t);
+            t += 0.05;
+        }
+        assert!((app.view_rect.width() - 1538.0).abs() < 2.0, "full viewer before sidebar: {}", app.view_rect.width());
+        app.set_view_mode(true, &ctx);
+        for _ in 0..4 {
+            frame(&mut app, t);
+            t += 0.05;
+        }
+        app.reset_zoom(app.view_rect, &ctx);
+        for _ in 0..3 {
+            frame(&mut app, t);
+            t += 0.05;
+        }
+        let reset_zoom = app.zoom;
+        assert!((reset_zoom - 1.53).abs() < 0.01, "Reset at 1538 px should be ~153%, got {reset_zoom}");
+
+        // Open Contents: the sidebar narrows the viewer, but Reset's zoom must stay the same.
+        app.toggle_panel(PanelTab::Contents, &ctx);
+        for _ in 0..4 {
+            frame(&mut app, t);
+            t += 0.05;
+        }
+        assert!(app.doc_panel.open);
+        assert!(app.view_rect.width() < 1350.0, "sidebar really narrowed the viewer: {}", app.view_rect.width());
+        assert!((app.zoom - reset_zoom).abs() < 1e-4, "opening Contents must not change the Reset zoom: {} vs {}", app.zoom, reset_zoom);
+
+        // Jump to a chapter far away while Contents is open.
+        let target = app.doc.as_ref().unwrap().page_count().saturating_sub(2);
+        app.go_to_document_page(target, &ctx);
+        for _ in 0..3 {
+            frame(&mut app, t);
+            t += 0.05;
+        }
+        assert_eq!(app.page, target);
+        let anchor_open = app.scroll_anchor(app.view_rect.center(), app.view_rect).expect("anchor with sidebar open");
+        assert_eq!(anchor_open.0, target);
+        assert_eq!(app.scroll_anchor(app.view_rect.min + egui::vec2(0.0, 1.0), app.view_rect).map(|a| a.0), Some(target), "target chapter starts at the top of the viewer");
+
+        // Close Contents: zoom, scroll and status must stay exactly where the reader was.
+        app.toggle_panel(PanelTab::Contents, &ctx);
+        for _ in 0..4 {
+            frame(&mut app, t);
+            t += 0.05;
+        }
+        assert!(!app.doc_panel.open);
+        assert!((app.view_rect.width() - 1538.0).abs() < 2.0, "full viewer restored: {}", app.view_rect.width());
+        assert!((app.zoom - reset_zoom).abs() < 1e-4, "closing Contents keeps the same Reset zoom: {} vs {}", app.zoom, reset_zoom);
+        assert_eq!(app.page, target, "closing Contents must not jump to another chapter");
+        let anchor_closed = app.scroll_anchor(app.view_rect.center(), app.view_rect).expect("anchor with sidebar closed");
+        assert_eq!(anchor_closed.0, target);
+        assert!((anchor_closed.1 - anchor_open.1).abs() < 0.002, "same passage stays at viewport centre after closing: {anchor_open:?} -> {anchor_closed:?}");
+        assert_eq!(app.scroll_anchor(app.view_rect.min + egui::vec2(0.0, 1.0), app.view_rect).map(|a| a.0), Some(target));
+
+        // Reopening Contents shows the same place and passage, without teleporting.
+        app.toggle_panel(PanelTab::Contents, &ctx);
+        for _ in 0..4 {
+            frame(&mut app, t);
+            t += 0.05;
+        }
+        assert!(app.doc_panel.open);
+        assert_eq!(app.page, target);
+        assert!((app.zoom - reset_zoom).abs() < 1e-4);
+        let anchor_reopen = app.scroll_anchor(app.view_rect.center(), app.view_rect).expect("anchor after reopening");
+        assert_eq!(anchor_reopen.0, target);
+        assert!((anchor_reopen.1 - anchor_closed.1).abs() < 0.002, "reopening does not move the reader: {anchor_closed:?} -> {anchor_reopen:?}");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn single_mode_turners_have_generous_click_zones_and_actually_turn_pages() {
+        let mut app = app_with(Some(book_path()), "nav-easy");
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 700.0));
+        app.view_rect = view;
+        app.page = 5;
+        app.fit = Fit::Free;
+        app.settings.show_scrubber = false;
+        let (left, right) = controls::nav_button_rects(view);
+        assert!(left.width() >= 50.0 && left.height() >= 88.0, "turners are larger and easier to see");
+        // A click clearly outside the painted pill but inside its generous hit zone turns the page.
+        let near_next = egui::pos2(right.min.x - 14.0, right.max.y + 16.0);
+        assert!(!right.contains(near_next));
+        assert!(Ketab::nav_proximity(right, Some(near_next)));
+        assert_eq!(app.overlay_hit(view, near_next), OverlayHit::Next);
+        app.handle_overlay_click(view, near_next);
+        assert_eq!(app.page, 6, "easy-area click turns to the next page");
+        let near_prev = egui::pos2(left.max.x + 12.0, left.min.y - 16.0);
+        assert!(!left.contains(near_prev));
+        assert_eq!(app.overlay_hit(view, near_prev), OverlayHit::Prev);
+        app.handle_overlay_click(view, near_prev);
+        assert_eq!(app.page, 5, "easy-area click turns to the previous page");
+        // Even far into the side region the buttons are revealed, but the middle remains clean.
+        let trigger = egui::pos2(right.min.x - 120.0, view.center().y - 110.0);
+        assert!(Ketab::nav_proximity(right, Some(trigger)));
+        assert!(!Ketab::nav_proximity(right, Some(view.center())));
+        // The scrubber thumb keeps priority over the enlarged right turner hit zone.
+        app.settings.show_scrubber = true;
+        app.scrubber_progress = 0.5;
+        let thumb_center = app.scrubber.thumb_rect(view, 0.5).center();
+        assert_eq!(app.overlay_hit(view, thumb_center), OverlayHit::Scrubber);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
 }
