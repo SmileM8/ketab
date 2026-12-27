@@ -637,6 +637,12 @@ fn tile_caps(perf: EffPerf) -> (usize, usize) {
 }
 
 fn apply_decode_profile(perf: EffPerf) {
+    // Unit tests create many app instances in parallel; the active decode
+    // limits are process-global, so app tests must not race the dedicated
+    // decode-limit tests that own and restore those limits.
+    if cfg!(test) {
+        return;
+    }
     match perf {
         EffPerf::Low => crate::decode::configure_limits(crate::decode::LOW_MEMORY_MAX_EDGE, crate::decode::LOW_MEMORY_PYRAMID_LEVELS),
         _ => crate::decode::configure_limits(8192, 12),
@@ -693,7 +699,10 @@ fn apply_egui_theme(ctx: &egui::Context, c: &ThemeColors) {
     v.widgets.noninteractive.weak_bg_fill = chrome;
     v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, border);
     v.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0_f32, text);
-    v.widgets.inactive.bg_fill = card;
+    // Sliders draw their rail with `inactive.bg_fill`, while buttons use
+    // `weak_bg_fill`; keeping these separate makes slider tracks clearly
+    // visible on card-coloured surfaces while buttons stay clean.
+    v.widgets.inactive.bg_fill = ThemeColors::egui_color(mix_rgb(c.card, c.muted, 0.38));
     v.widgets.inactive.weak_bg_fill = card;
     v.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, border);
     v.widgets.inactive.fg_stroke = egui::Stroke::new(1.0_f32, text);
@@ -709,6 +718,7 @@ fn apply_egui_theme(ctx: &egui::Context, c: &ThemeColors) {
     v.widgets.open.weak_bg_fill = ThemeColors::egui_color(mix_rgb(c.card, c.accent, 0.20));
     v.widgets.open.bg_stroke = egui::Stroke::new(1.0_f32, accent);
     v.widgets.open.fg_stroke = egui::Stroke::new(1.0_f32, text);
+    v.slider_trailing_fill = true;
     v.error_fg_color = egui::Color32::from_rgb(228, 111, 111);
     v.warn_fg_color = egui::Color32::from_rgb(225, 172, 74);
     style.visuals = v;
@@ -921,6 +931,7 @@ impl Ketab {
         self.epub_style = make_epub_style(&self.fonts, &self.settings.font);
         let Some(doc) = self.doc.as_ref() else { return };
         if doc.kind != crate::book::Kind::Epub {
+            self.text_status = Some("PDFs and comics keep their original layout.".into());
             return;
         }
         let path = doc.path.clone();
@@ -975,6 +986,7 @@ impl Ketab {
         }
         self.refresh_search_after_reflow(old_page, ctx);
         self.record_progress();
+        self.text_status = Some(format!("Applied · {new_count} pages"));
         self.notify(format!("Text layout updated - {new_count} pages"));
     }
 
@@ -2333,6 +2345,13 @@ impl Ketab {
         OverlayHit::None
     }
 
+    /// Edge page-turner pills only appear while the pointer is over or close
+    /// to them. The proximity zone reaches 68 pt horizontally and 100 pt
+    /// vertically beyond each pill, keeping the rest of the reading area clear.
+    fn nav_proximity(button: egui::Rect, pointer: Option<egui::Pos2>) -> bool {
+        pointer.is_some_and(|p| button.expand2(egui::vec2(68.0, 100.0)).contains(p))
+    }
+
     fn pointer_suppressed(&self, view: egui::Rect, press_origin: Option<egui::Pos2>) -> bool {
         self.scrubber.is_dragging() || press_origin.is_some_and(|p| self.overlay_hit(view, p) != OverlayHit::None)
     }
@@ -2881,11 +2900,19 @@ impl Ketab {
             self.paint_grid_chrome(&painter, &draw_panes, &colors, hovered);
         }
 
-        // Edge buttons for previous/next page (or batch in the grid).
+        // Edge buttons for previous/next page (or batch in the grid). They are
+        // deliberately invisible until the pointer approaches or enters their
+        // side of the viewer, keeping the reading surface uncluttered.
         let (left_nav, right_nav) = controls::nav_button_rects(view);
-        let hover_hit = ctx.input(|i| i.pointer.hover_pos()).map(|p| self.overlay_hit(view, p)).unwrap_or(OverlayHit::None);
-        controls::paint_nav_button(&painter, left_nav, false, hover_hit == OverlayHit::Prev, self.can_turn(-1), &colors);
-        controls::paint_nav_button(&painter, right_nav, true, hover_hit == OverlayHit::Next, self.can_turn(1), &colors);
+        let pointer_now = ctx.input(|i| i.pointer.hover_pos());
+        let hover_hit = pointer_now.map(|p| self.overlay_hit(view, p)).unwrap_or(OverlayHit::None);
+        let near = |rect: egui::Rect| Self::nav_proximity(rect, pointer_now);
+        if hover_hit == OverlayHit::Prev || near(left_nav) {
+            controls::paint_nav_button(&painter, left_nav, false, hover_hit == OverlayHit::Prev, self.can_turn(-1), &colors);
+        }
+        if hover_hit == OverlayHit::Next || near(right_nav) {
+            controls::paint_nav_button(&painter, right_nav, true, hover_hit == OverlayHit::Next, self.can_turn(1), &colors);
+        }
 
         // Page scrubber (optional, top-bar toggle).
         self.scrubber_progress = self.view_progress(view);
@@ -3290,23 +3317,6 @@ fn crop_to_view(screen: egui::Rect, view: egui::Rect, uv: egui::Rect) -> Option<
 // Chrome: toolbar, search bar, status bar, browser, help, library onboarding
 // ---------------------------------------------------------------------------
 
-fn pill_button(ui: &mut egui::Ui, label: &str, active: bool, enabled: bool, colors: &ThemeColors) -> egui::Response {
-    let accent = ThemeColors::egui_color(colors.accent);
-    let card = ThemeColors::egui_color(colors.card);
-    let text = ThemeColors::egui_color(colors.text);
-    let muted = ThemeColors::egui_color(colors.muted);
-    let on_accent = contrast_color(colors.accent);
-    let (fill, fg, border) = if !enabled {
-        (ThemeColors::egui_color(mix_rgb(colors.card, colors.chrome, 0.5)), muted, ThemeColors::with_alpha(colors.muted, 45))
-    } else if active {
-        (accent, on_accent, accent)
-    } else {
-        (card, text, ThemeColors::with_alpha(colors.muted, 70))
-    };
-    let button = egui::Button::new(egui::RichText::new(label).color(fg)).fill(fill).stroke(egui::Stroke::new(1.0_f32, border));
-    ui.add_enabled(enabled, button)
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SearchAct {
     None,
@@ -3323,171 +3333,211 @@ impl Ketab {
         let has_doc = self.doc.is_some();
         let in_reader = self.mode == AppMode::Reader;
         let can_search = self.doc.as_ref().is_some_and(|d| d.supports_search());
+        let can_flow = self.doc.as_ref().is_some_and(|d| d.supports_flow());
+        let doc_pages = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
+        let fullscreen = Self::is_fullscreen(ctx);
         egui::TopBottomPanel::top("ketab-top")
-            .frame(egui::Frame::NONE.fill(ThemeColors::egui_color(colors.chrome)).inner_margin(egui::Margin::symmetric(10, 6)))
+            .frame(egui::Frame::NONE.fill(ThemeColors::egui_color(colors.chrome)).inner_margin(egui::Margin::symmetric(10, 7)))
             .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.horizontal_wrapped(|ui| {
-                    let (mark, _) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::hover());
-                    crate::logo::paint(ui.painter(), mark);
-                    if ui.button("Open").on_hover_text("Open a file or folder (O)").clicked() {
-                        self.show_browser = true;
-                        self.browser.needs_refresh = true;
-                    }
-                    ui.separator();
-                    let doc_pages = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
-                    if ui
-                        .add_enabled(in_reader && self.can_turn(-1), egui::Button::new("Prev"))
-                        .on_hover_text("Previous page (or previous set of pages) - Left arrow")
-                        .clicked()
-                    {
-                        self.turn(-1);
-                    }
-                    if doc_pages > 0 {
-                        let mut page = self.page.min(doc_pages - 1) + 1;
-                        let resp = ui.add(egui::DragValue::new(&mut page).range(1..=doc_pages).speed(0.35));
-                        if resp.changed() && in_reader {
-                            self.goto(page as isize - 1);
-                        }
-                        ui.label(format!("/ {doc_pages}"));
-                    } else {
-                        ui.label("- / -");
-                    }
-                    if ui
-                        .add_enabled(in_reader && self.can_turn(1), egui::Button::new("Next"))
-                        .on_hover_text("Next page (or next set of pages) - Right arrow")
-                        .clicked()
-                    {
-                        self.turn(1);
-                    }
-                    ui.separator();
-                    if ui
-                        .add_enabled(in_reader && has_doc, egui::Button::new("−"))
-                        .on_hover_text("Zoom out (-)")
-                        .clicked()
-                    {
-                        self.scale_zoom(1.0 / 1.25, self.view_rect, ctx);
-                    }
-                    // `controls::zoom_field` edits a zoom *factor* (0.01..=512)
-                    // and renders it itself as a percentage.
-                    let mut zoom_value = if in_reader && has_doc { self.current_zoom_display() } else { 1.0 };
-                    let zoomed = controls::zoom_field(ui, &mut zoom_value) && in_reader && has_doc;
-                    if zoomed {
-                        self.apply_zoom_field(zoom_value, self.view_rect, ctx);
-                    }
-                    if ui
-                        .add_enabled(in_reader && has_doc, egui::Button::new("+"))
-                        .on_hover_text("Zoom in (+)")
-                        .clicked()
-                    {
-                        self.scale_zoom(1.25, self.view_rect, ctx);
-                    }
-                    if ui
-                        .add_enabled(in_reader && has_doc, egui::Button::new("Reset"))
-                        .on_hover_text("Reset zoom to fit (0 or R). In the multi-page view this fits all pages again.")
-                        .clicked()
-                    {
-                        self.reset_zoom(self.view_rect, ctx);
-                    }
-                    if ui
-                        .add_enabled(in_reader && has_doc, egui::Button::new("1:1"))
-                        .on_hover_text("Zoom to 100% (1)")
-                        .clicked()
-                    {
-                        self.apply_zoom_field(1.0, self.view_rect, ctx);
-                    }
-                    ui.separator();
-                    let search_on = self.show_search && in_reader;
-                    if pill_button(ui, "Search", search_on, in_reader && can_search, &colors)
-                        .on_hover_text(if can_search { "Find text in this document (Ctrl+F). Enter jumps to the next match." } else { "Text search is available for EPUB and PDF documents." })
-                        .clicked()
-                    {
-                        self.toggle_search(ctx);
-                    }
-                    if pill_button(ui, "Scrubber", self.settings.show_scrubber, has_doc && in_reader, &colors)
-                        .on_hover_text("Show or hide the accurate page scrubber. Drag its thumb only.")
-                        .clicked()
-                    {
-                        self.settings.show_scrubber = !self.settings.show_scrubber;
-                        self.mark_settings_changed(now);
-                    }
-                    let fullscreen = Self::is_fullscreen(ctx);
-                    if pill_button(
-                        ui,
-                        if fullscreen { "Exit fullscreen" } else { "Fullscreen" },
-                        fullscreen,
-                        true,
-                        &colors,
-                    )
-                    .on_hover_text("Turn fullscreen mode on or off (F11). Press Esc to leave fullscreen.")
-                    .clicked()
-                    {
-                        self.toggle_fullscreen(ctx);
-                    }
-                    ui.separator();
-                    if pill_button(ui, "Library", self.mode == AppMode::Library, true, &colors)
-                        .on_hover_text("Open the optional local library")
-                        .clicked()
-                    {
-                        self.toggle_library_mode(ctx);
-                    }
-                    if pill_button(ui, "Settings", self.show_settings, true, &colors)
-                        .on_hover_text("Appearance, reading, typography, library and performance")
-                        .clicked()
-                    {
-                        self.show_settings = !self.show_settings;
-                    }
-                    if ui.button("?").on_hover_text("Keyboard shortcuts and help").clicked() {
-                        self.show_help = !self.show_help;
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if let Some(doc) = &self.doc {
-                            if ui.available_width() > 120.0 {
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(crate::util::file_name(&doc.path)).color(ThemeColors::egui_color(colors.muted)),
-                                    )
-                                    .truncate(),
-                                );
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                // Row 1: brand and primary document controls on the left; the
+                // compact utility cluster stays pinned to the top-right.
+                ui.horizontal_top(|ui| {
+                    let total_w = ui.available_width();
+                    let wide = total_w >= 1040.0;
+                    let right_w = if wide { 384.0 } else { 196.0 };
+                    let left_w = (total_w - right_w - 8.0).max(220.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(left_w, 0.0),
+                        egui::Layout::left_to_right(egui::Align::Min),
+                        |ui| {
+                            ui.set_width(left_w);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                                let (mark, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
+                                crate::logo::paint(ui.painter(), mark);
+                                ui.add(egui::Label::new(
+                                    egui::RichText::new("Ketab").strong().size(14.5).color(ThemeColors::egui_color(colors.text)),
+                                ));
+                                ui_kit::group(ui, &colors, |ui| {
+                                    if ui_kit::button(ui, "Open", Some(Icon::Open), false, true, &colors)
+                                        .on_hover_text("Open a file or folder (O)")
+                                        .clicked()
+                                    {
+                                        self.show_browser = true;
+                                        self.browser.needs_refresh = true;
+                                    }
+                                });
+                                ui_kit::group(ui, &colors, |ui| {
+                                    let can_prev = in_reader && self.can_turn(-1);
+                                    if ui_kit::icon_button(ui, Icon::ChevronLeft, "Previous page or screen (Left arrow)", false, can_prev, &colors).clicked() {
+                                        self.turn(-1);
+                                    }
+                                    if doc_pages > 0 {
+                                        let mut page = self.page.min(doc_pages - 1) + 1;
+                                        let resp = ui.add(egui::DragValue::new(&mut page).range(1..=doc_pages).speed(0.35));
+                                        if resp.changed() && in_reader {
+                                            self.goto(page as isize - 1);
+                                        }
+                                        ui.add(egui::Label::new(
+                                            egui::RichText::new(format!("/ {doc_pages}")).color(ThemeColors::egui_color(colors.muted)).size(12.5),
+                                        ));
+                                    } else {
+                                        ui.label(egui::RichText::new("- / -").color(ThemeColors::egui_color(colors.muted)));
+                                    }
+                                    let can_next = in_reader && self.can_turn(1);
+                                    if ui_kit::icon_button(ui, Icon::ChevronRight, "Next page or screen (Right arrow)", false, can_next, &colors).clicked() {
+                                        self.turn(1);
+                                    }
+                                });
+                                ui_kit::group(ui, &colors, |ui| {
+                                    let can_zoom = in_reader && has_doc;
+                                    if ui_kit::icon_button(ui, Icon::Minus, "Zoom out (-)", false, can_zoom, &colors).clicked() {
+                                        self.scale_zoom(1.0 / 1.25, self.view_rect, ctx);
+                                    }
+                                    // `controls::zoom_field` edits a zoom *factor* (0.01..=512) and renders it as a percentage.
+                                    let mut zoom_value = if can_zoom { self.current_zoom_display() } else { 1.0 };
+                                    let zoomed = controls::zoom_field(ui, &mut zoom_value) && can_zoom;
+                                    if zoomed {
+                                        self.apply_zoom_field(zoom_value, self.view_rect, ctx);
+                                    }
+                                    if ui_kit::icon_button(ui, Icon::Plus, "Zoom in (+)", false, can_zoom, &colors).clicked() {
+                                        self.scale_zoom(1.25, self.view_rect, ctx);
+                                    }
+                                    if ui_kit::button(ui, "Reset", Some(Icon::Reset), false, can_zoom, &colors)
+                                        .on_hover_text("Reset zoom (0 or R). Fits all panes in multi-page view.")
+                                        .clicked()
+                                    {
+                                        self.reset_zoom(self.view_rect, ctx);
+                                    }
+                                    if ui_kit::button(ui, "100%", None, false, can_zoom, &colors)
+                                        .on_hover_text("Zoom to 100% (1)")
+                                        .clicked()
+                                    {
+                                        self.apply_zoom_field(1.0, self.view_rect, ctx);
+                                    }
+                                });
+                            });
+                        },
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        ui_kit::group(ui, &colors, |ui| {
+                            if ui_kit::icon_button(ui, Icon::CollapseUp, "Collapse toolbar for a bigger reading view", false, in_reader, &colors).clicked() {
+                                self.top_collapsed = true;
+                                self.show_text_settings = false;
+                                ctx.request_repaint();
                             }
-                        }
+                            if ui_kit::icon_button(ui, Icon::Help, "Keyboard shortcuts and help", self.show_help, true, &colors).clicked() {
+                                self.show_help = !self.show_help;
+                            }
+                            let settings_label = if wide { "Settings" } else { "" };
+                            if ui_kit::button(ui, settings_label, Some(Icon::Settings), self.show_settings, true, &colors)
+                                .on_hover_text("Appearance, reading, typography, library and performance")
+                                .clicked()
+                            {
+                                self.show_settings = !self.show_settings;
+                            }
+                            let text_label = if wide { "Text settings" } else { "" };
+                            if ui_kit::button(ui, text_label, Some(Icon::TextSettings), self.show_text_settings, true, &colors)
+                                .on_hover_text("Text settings: font, size and spacing")
+                                .clicked()
+                            {
+                                self.show_text_settings = !self.show_text_settings;
+                            }
+                            let library_label = if wide { "Library" } else { "" };
+                            if ui_kit::button(ui, library_label, Some(Icon::Library), self.mode == AppMode::Library, true, &colors)
+                                .on_hover_text("Open the optional local library")
+                                .clicked()
+                            {
+                                self.toggle_library_mode(ctx);
+                            }
+                        });
                     });
                 });
+                // Row 2: reading modes, fits, reader tools and document tabs.
                 if in_reader && has_doc {
-                    ui.add_space(2.0);
                     ui.horizontal_wrapped(|ui| {
-                        let single_on = !self.is_multi() && !self.scroll;
-                        let scroll_on = self.is_scroll();
-                        if pill_button(ui, "Single", single_on, true, &colors)
-                            .on_hover_text("One page at a time (C toggles scroll mode)")
-                            .clicked()
-                        {
-                            self.set_view_mode(false, ctx);
-                        }
-                        if pill_button(ui, "Scroll", scroll_on, true, &colors)
-                            .on_hover_text("Continuous column: wheel scrolls, Ctrl+wheel or pinch zooms")
-                            .clicked()
-                        {
-                            self.set_view_mode(true, ctx);
-                        }
-                        ui.separator();
-                        if ui.button("Fit width").on_hover_text("Fit page width (W)").clicked() {
-                            self.set_fit(Fit::Width, self.view_rect, None, ctx);
-                        }
-                        if ui.button("Fit page").on_hover_text("Fit whole page (F)").clicked() {
-                            self.set_fit(Fit::Page, self.view_rect, None, ctx);
-                        }
-                        ui.separator();
-                        for (tab, label, hint) in [
-                            (PanelTab::Contents, "Contents", "Table of contents (when available)"),
-                            (PanelTab::Notes, "Notes", "Notes saved to each page"),
-                            (PanelTab::Bookmarks, "Bookmarks", "Bookmarked pages"),
-                        ] {
-                            let on = self.doc_panel.open && self.doc_panel.active == tab;
-                            if pill_button(ui, label, on, true, &colors).on_hover_text(hint).clicked() {
-                                self.toggle_panel(tab, ctx);
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+                        ui_kit::group(ui, &colors, |ui| {
+                            let single_on = !self.is_multi() && !self.is_scroll() && !self.is_flow();
+                            let scroll_on = self.is_scroll();
+                            let flow_on = self.is_flow();
+                            if ui_kit::button(ui, "Single", Some(Icon::Single), single_on, true, &colors)
+                                .on_hover_text("One page at a time")
+                                .clicked()
+                            {
+                                self.set_view_mode(false, ctx);
                             }
-                        }
+                            if ui_kit::button(ui, "Scroll", Some(Icon::Scroll), scroll_on, true, &colors)
+                                .on_hover_text("Continuous column: wheel scrolls, Ctrl+wheel or pinch zooms")
+                                .clicked()
+                            {
+                                self.set_view_mode(true, ctx);
+                            }
+                            let flow = ui_kit::button(ui, "Flow", Some(Icon::Flow), flow_on, can_flow, &colors)
+                                .on_hover_text(if can_flow {
+                                    "Whole-screen reading: the background is the page and the bottom dial creates parallel text columns"
+                                } else {
+                                    "Flow mode is available for reflowable EPUB books"
+                                });
+                            if flow.clicked() && !flow_on {
+                                self.enter_flow(ctx);
+                            }
+                        });
+                        ui_kit::group(ui, &colors, |ui| {
+                            if ui_kit::button(ui, "Fit width", Some(Icon::FitWidth), false, true, &colors)
+                                .on_hover_text(if self.is_flow() { "Return to the default Flow zoom (W)" } else { "Fit page width (W)" })
+                                .clicked()
+                            {
+                                self.set_fit(Fit::Width, self.view_rect, None, ctx);
+                            }
+                            if ui_kit::button(ui, "Fit page", Some(Icon::FitPage), false, true, &colors)
+                                .on_hover_text(if self.is_flow() { "Return to the default Flow zoom (F)" } else { "Fit whole page (F)" })
+                                .clicked()
+                            {
+                                self.set_fit(Fit::Page, self.view_rect, None, ctx);
+                            }
+                        });
+                        ui_kit::group(ui, &colors, |ui| {
+                            if ui_kit::button(ui, "Search", Some(Icon::Search), self.show_search, can_search, &colors)
+                                .on_hover_text(if can_search { "Find text in this document (Ctrl+F)" } else { "Text search is available for EPUB and PDF documents" })
+                                .clicked()
+                            {
+                                self.toggle_search(ctx);
+                            }
+                            if ui_kit::button(ui, "Scrubber", Some(Icon::Scrubber), self.settings.show_scrubber, true, &colors)
+                                .on_hover_text("Show or hide the accurate page scrubber. Drag its thumb only.")
+                                .clicked()
+                            {
+                                self.settings.show_scrubber = !self.settings.show_scrubber;
+                                self.mark_settings_changed(now);
+                            }
+                            if ui_kit::button(
+                                ui,
+                                if fullscreen { "Exit full" } else { "Fullscreen" },
+                                Some(if fullscreen { Icon::ExitFullscreen } else { Icon::Fullscreen }),
+                                fullscreen,
+                                true,
+                                &colors,
+                            )
+                            .on_hover_text("Turn fullscreen mode on or off (F11). Press Esc to leave fullscreen.")
+                            .clicked()
+                            {
+                                self.toggle_fullscreen(ctx);
+                            }
+                        });
+                        ui_kit::group(ui, &colors, |ui| {
+                            for (tab, label, icon, hint) in [
+                                (PanelTab::Contents, "Contents", Icon::Contents, "Table of contents (when available)"),
+                                (PanelTab::Notes, "Notes", Icon::Notes, "Notes saved to each page"),
+                                (PanelTab::Bookmarks, "Bookmarks", Icon::Bookmarks, "Bookmarked pages"),
+                            ] {
+                                let on = self.doc_panel.open && self.doc_panel.active == tab;
+                                if ui_kit::button(ui, label, Some(icon), on, true, &colors).on_hover_text(hint).clicked() {
+                                    self.toggle_panel(tab, ctx);
+                                }
+                            }
+                        });
                     });
                 }
             });
@@ -3998,6 +4048,57 @@ impl Ketab {
         }
     }
 
+    fn apply_text_settings_window(&mut self, ctx: &egui::Context) {
+        if !self.show_text_settings {
+            return;
+        }
+        let colors = self.active_colors();
+        let outcome: TextSettingsOutcome = self.text_settings_ui.show(
+            ctx,
+            &mut self.show_text_settings,
+            &mut self.settings,
+            &colors,
+            &self.font_label,
+            self.text_status.as_deref(),
+        );
+        if outcome.changed {
+            self.settings.font.clamp();
+            self.mark_settings_changed(Instant::now());
+            if outcome.typography_changed {
+                self.typography_dirty_since = Some(Instant::now());
+                ctx.request_repaint_after(Duration::from_millis(240));
+            }
+        }
+        if !self.show_text_settings {
+            self.flush_settings();
+        }
+    }
+
+    /// Floating restore control shown at the top-right of the enlarged view
+    /// while the toolbar is collapsed. It is the same compact pill/icon button
+    /// as the top-bar collapse control, and Esc does the same thing.
+    fn restore_toolbar_overlay(&mut self, ctx: &egui::Context) {
+        if !self.top_collapsed || self.mode != AppMode::Reader {
+            return;
+        }
+        let colors = self.active_colors();
+        let mut restore = false;
+        egui::Area::new(egui::Id::new("ketab-restore-toolbar"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-10.0, 10.0))
+            .show(ctx, |ui| {
+                ui_kit::group(ui, &colors, |ui| {
+                    if ui_kit::icon_button(ui, Icon::CollapseDown, "Show toolbar (Esc)", false, true, &colors).clicked() {
+                        restore = true;
+                    }
+                });
+            });
+        if restore {
+            self.top_collapsed = false;
+            ctx.request_repaint();
+        }
+    }
+
     fn handle_keys(&mut self, ctx: &egui::Context, view: egui::Rect) {
         let k = |key: egui::Key| ctx.input(|i| i.key_pressed(key));
         if k(egui::Key::F11) {
@@ -4005,6 +4106,18 @@ impl Ketab {
         }
         if k(egui::Key::Escape) {
             let full = Self::is_fullscreen(ctx);
+            if self.top_collapsed {
+                // Return from the enlarged reading view: restore the toolbar,
+                // leave fullscreen if active, and close floating text settings.
+                self.top_collapsed = false;
+                self.show_text_settings = false;
+                if full {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                }
+                ctx.memory_mut(|m| m.stop_text_input());
+                ctx.request_repaint();
+                return;
+            }
             if full {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             }
@@ -4012,6 +4125,8 @@ impl Ketab {
                 self.show_browser = false;
             } else if self.show_help {
                 self.show_help = false;
+            } else if self.show_text_settings {
+                self.show_text_settings = false;
             } else if self.show_settings {
                 self.show_settings = false;
                 self.flush_settings();
@@ -4021,7 +4136,7 @@ impl Ketab {
             ctx.memory_mut(|m| m.stop_text_input());
             return;
         }
-        if self.show_browser || self.show_help || self.show_settings {
+        if self.show_browser || self.show_help || self.show_settings || self.show_text_settings {
             return;
         }
         let ctrl = ctx.input(|i| i.modifiers.command && !i.modifiers.alt);
@@ -4149,8 +4264,10 @@ impl Ketab {
     }
 }
 
-impl eframe::App for Ketab {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl Ketab {
+    /// One complete UI frame. Kept separate from `eframe::App::update` so
+    /// headless egui tests can drive the real toolbar, viewer and input path.
+    fn ui_frame(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         self.sync_theme(ctx);
 
@@ -4183,20 +4300,27 @@ impl eframe::App for Ketab {
             self.frames = 0;
         }
 
-        // Typography edits reflow once the user pauses or releases the slider.
+        // Typography edits reflow once the user pauses. This applies to both
+        // Settings and the dedicated live Text settings window: dragging
+        // updates continuously, and a brief pause previews the new layout.
         if let Some(ts) = self.typography_dirty_since {
             let since = now.saturating_duration_since(ts);
-            let min_wait = Duration::from_millis(350);
-            if since >= min_wait && !ctx.input(|i| i.pointer.any_down()) {
+            let min_wait = Duration::from_millis(220);
+            if since >= min_wait {
                 self.apply_typography(ctx);
             } else {
-                let wait = min_wait.saturating_sub(since).max(Duration::from_millis(60));
+                let wait = min_wait.saturating_sub(since).max(Duration::from_millis(30));
                 ctx.request_repaint_after(wait);
             }
         }
 
-        self.top_bar(ctx);
-        if self.mode == AppMode::Reader && self.show_search && self.doc.is_some() {
+        if self.mode != AppMode::Reader {
+            self.top_collapsed = false;
+        }
+        if !self.top_collapsed {
+            self.top_bar(ctx);
+        }
+        if !self.top_collapsed && self.mode == AppMode::Reader && self.show_search && self.doc.is_some() {
             self.search_bar(ctx);
         }
         self.status_bar(ctx);
@@ -4249,9 +4373,11 @@ impl eframe::App for Ketab {
         for action in library_actions {
             self.handle_library_action(action);
         }
+        self.restore_toolbar_overlay(ctx);
 
         self.handle_keys(ctx, self.view_rect);
         self.apply_settings_window(ctx);
+        self.apply_text_settings_window(ctx);
         self.browser_window(ctx);
         self.help_window(ctx);
 
@@ -4285,6 +4411,12 @@ impl eframe::App for Ketab {
         if self.pool.pending() > 0 {
             ctx.request_repaint();
         }
+    }
+}
+
+impl eframe::App for Ketab {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.ui_frame(ctx);
     }
 }
 
@@ -4400,7 +4532,7 @@ mod tests {
 
     fn scroll_app() -> Ketab {
         let mut app = app_with(Some(sample_path()), "scroll");
-        assert!(app.doc.is_some(), "fixture PDF must open");
+        assert!(app.doc.is_some(), "sample.pdf must open");
         app.scroll = true;
         app.rebuild_layout();
         app
@@ -4469,6 +4601,54 @@ mod tests {
         assert!((after.1 - before.1).abs() < 0.01, "page point under cursor should stay put: {before:?} -> {after:?}");
         assert!(app.scroll_y > 0.0, "view must not jump back to the top");
         assert!((app.zoom - ((view.width() - 8.0) / app.page_size().0)).abs() < 1e-4);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn scroll_zoom_out_keeps_the_same_passage_and_page() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(book_path()), "scrollzoom");
+        app.scroll = true;
+        app.rebuild_layout();
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 720.0));
+        app.view_rect = view;
+        app.center.x = 0.0;
+        app.zoom = 0.73;
+        app.fit = Fit::Free;
+        // Deep in the synthetic fixture, like the reported page-71-at-73% situation.
+        let deep_page = (app.doc.as_ref().unwrap().page_count() * 3 / 4).max(2);
+        app.scroll_to_page(deep_page);
+        app.scroll_y += 120.0;
+        app.clamp_scroll(view);
+        app.refresh_current_page(view);
+        let before_page = app.page;
+        let pos = view.center();
+        let before = app.scroll_anchor(pos, view).expect("passage under viewport centre");
+        assert_eq!(before.0, before_page, "status page should match the passage at the centre");
+        assert_eq!(before_page, deep_page, "test must start deep in the book");
+
+        // The top-bar zoom-out button: 73% -> 58.4%, anchored at viewport centre.
+        app.scale_zoom(1.0 / 1.25, view, &ctx);
+        assert!((app.zoom - 0.584).abs() < 0.002, "zoom should decrease to ~58%, got {}", app.zoom);
+        let after = app.scroll_anchor(pos, view).expect("passage after zoom out");
+        assert_eq!(after.0, before_page, "zoom out must not jump to a later page");
+        assert!((after.1 - before.1).abs() < 0.002, "same passage must stay under centre: {before:?} -> {after:?}");
+        assert_eq!(app.page, before_page, "status page must stay on the passage being read");
+
+        // Editable zoom field: 73% -> 58% anchored the same way.
+        app.scroll_set_zoom(0.73, Some(pos), view);
+        let at73 = app.scroll_anchor(pos, view).unwrap();
+        app.apply_zoom_field(0.58, view, &ctx);
+        let at58 = app.scroll_anchor(pos, view).unwrap();
+        assert_eq!(at58.0, at73.0, "typing 58% from 73% must keep the same page");
+        assert!((at58.1 - at73.1).abs() < 0.002, "typed zoom must keep the passage fixed");
+        assert_eq!(app.page, at73.0);
+
+        // Zoom in again from 58% -> 73% also stays on the passage.
+        app.apply_zoom_field(0.73, view, &ctx);
+        let back = app.scroll_anchor(pos, view).unwrap();
+        assert_eq!(back.0, at58.0);
+        assert!((back.1 - at58.1).abs() < 0.002);
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -4547,7 +4727,7 @@ mod tests {
         app.show_search = true;
         app.search_query = "amber".into();
         let found = app.run_search(&ctx);
-        assert!(found, "test EPUB should contain the search phrase");
+        assert!(found, "fixture EPUB should contain amber");
         let total = app.search_hits.len();
         assert!(total >= 2);
         app.jump_to_current_hit(&ctx);
@@ -4696,52 +4876,381 @@ mod tests {
         assert_eq!(app.epoch, stable);
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
-    #[test]
-    fn scroll_zoom_out_keeps_the_same_passage_and_page() {
+
+    fn flow_app(tag: &str) -> Ketab {
         let ctx = egui::Context::default();
-        let mut app = app_with(Some(book_path()), "scrollzoom");
-        app.scroll = true;
-        app.rebuild_layout();
-        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 720.0));
-        app.view_rect = view;
-        app.center.x = 0.0;
-        app.zoom = 0.73;
-        app.fit = Fit::Free;
-        // Deep in the synthetic fixture, like the reported page-71-at-73% situation.
-        let deep_page = (app.doc.as_ref().unwrap().page_count() * 3 / 4).max(2);
-        app.scroll_to_page(deep_page);
-        app.scroll_y += 120.0;
-        app.clamp_scroll(view);
-        app.refresh_current_page(view);
+        let mut app = app_with(Some(book_path()), tag);
+        app.view_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1180.0, 740.0));
+        app.enter_flow(&ctx);
+        app.flow_update(app.view_rect, &ctx, Instant::now());
+        app
+    }
+
+    fn flow_word_screen_y(app: &Ketab, view: egui::Rect, word: u32) -> Option<f32> {
+        let st = app.flow_state.as_ref()?;
+        let pos = st.layout.locate_word(word)?;
+        let (_, _, _, stride) = app.flow_metrics(&st.layout, st.zoom, view);
+        let row = pos.column / st.layout.columns.max(1);
+        Some(view.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * st.zoom - st.scroll_y)
+    }
+
+    #[test]
+    fn flow_mode_builds_whole_screen_text_columns_and_renders_virtual_tiles() {
+        let ctx = egui::Context::default();
+        let mut app = flow_app("flow-enter");
+        let view = app.view_rect;
+        assert!(app.is_flow() && !app.is_multi() && !app.is_scroll());
+        let st = app.flow_state.as_ref().expect("flow layout built");
+        assert_eq!(st.layout.columns, 1);
+        assert_eq!(st.layout.rows, st.layout.column_count, "one column per row in single-column Flow");
+        assert!(st.layout.column_count > 3, "fixture book creates several screen blocks");
+        assert!(st.layout.total_words > 500);
+        let doc = app.doc.clone().unwrap();
+        assert!(doc.current_flow_layout().is_some(), "layout is published for worker tiles");
+        let (col_w, col_h) = (st.layout.col_w, st.layout.col_h);
+        let single_column_count = st.layout.column_count;
+        // The first virtual page is the cover image drawn inline on the paper background.
+        let c = doc.render_tile_styled(
+            (FLOW_PAGE_BIT | 0) as usize,
+            raster::Rect::new(0.0, 0.0, col_w, col_h),
+            0.35,
+            (col_w * 0.35) as usize,
+            (col_h * 0.35) as usize,
+            RenderStyle::default(),
+        );
+        assert!(c.px.iter().any(|&p| p != u32::MAX), "flow column tile must contain rendered content");
+
+        // The bottom-right dial controls parallel columns in Flow mode.
+        app.set_flow_columns(3, &ctx);
+        let st3 = app.flow_state.as_ref().unwrap();
+        assert_eq!(st3.layout.columns, 3);
+        assert_eq!(st3.layout.rows, st3.layout.column_count.div_ceil(3));
+        assert_eq!(app.settings.flow_columns, 3);
+        assert_eq!(app.settings.pages_per_view, 1, "Flow columns must not silently enable the page grid");
+        // More narrow parallel columns than a single full-width column.
+        assert!(st3.layout.column_count >= single_column_count);
+        assert!(st3.layout.col_w < col_w);
+        assert!(doc.current_flow_layout().is_some());
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+        let _ = view;
+    }
+
+    #[test]
+    fn flow_zoom_preserves_the_passage_and_page_across_reflow() {
+        let ctx = egui::Context::default();
+        let mut app = flow_app("flow-zoom");
+        let view = app.view_rect;
+        app.set_flow_columns(2, &ctx);
+        // Move into the middle of the book.
+        if let Some((layout, zoom)) = app.flow_state.as_ref().map(|s| (s.layout.clone(), s.zoom)) {
+            let max = app.flow_max_scroll_for(&layout, zoom, view);
+            if let Some(st) = app.flow_state.as_mut() {
+                st.scroll_y = (max * 0.47).max(1500.0).min(max);
+            }
+        }
+        app.flow_refresh_page(view);
+        let before_anchor = app.flow_capture_anchor(view).expect("reading anchor");
+        let before_y = flow_word_screen_y(&app, view, before_anchor.word).unwrap();
         let before_page = app.page;
-        let pos = view.center();
-        let before = app.scroll_anchor(pos, view).expect("passage under viewport centre");
-        assert_eq!(before.0, before_page, "status page should match the passage at the centre");
-        assert_eq!(before_page, deep_page, "test must start deep in the book");
+        assert!(before_anchor.word > 300, "anchor should be deep in the book");
+        assert!(app.flow_state.as_ref().unwrap().scroll_y > 100.0);
 
-        // The top-bar zoom-out button: 73% -> 58.4%, anchored at viewport centre.
-        app.scale_zoom(1.0 / 1.25, view, &ctx);
-        assert!((app.zoom - 0.584).abs() < 0.002, "zoom should decrease to ~58%, got {}", app.zoom);
-        let after = app.scroll_anchor(pos, view).expect("passage after zoom out");
-        assert_eq!(after.0, before_page, "zoom out must not jump to a later page");
-        assert!((after.1 - before.1).abs() < 0.002, "same passage must stay under centre: {before:?} -> {after:?}");
-        assert_eq!(app.page, before_page, "status page must stay on the passage being read");
+        // Zoom in through the toolbar/keyboard path: preview first, reflow after settle.
+        app.flow_set_zoom(1.1, view, &ctx);
+        assert!(app.flow_pending_since.is_some(), "zoom preview is pending before reflow");
+        assert!(app.flow_state.as_ref().unwrap().scroll_y > 100.0);
+        app.flow_update(view, &ctx, Instant::now() + Duration::from_millis(250));
+        let st = app.flow_state.as_ref().unwrap();
+        assert!(app.flow_pending_since.is_none());
+        assert!((st.zoom - 1.1).abs() < 0.01, "zoom should settle at 110%: {}", st.zoom);
+        let after_y = flow_word_screen_y(&app, view, before_anchor.word).expect("same word survives reflow");
+        assert!((after_y - before_y).abs() < 2.0, "passage should stay under the eye: {before_y} -> {after_y}");
+        assert_eq!(app.page, before_page, "zoom must keep the same source page");
 
-        // Editable zoom field: 73% -> 58% anchored the same way.
-        app.scroll_set_zoom(0.73, Some(pos), view);
-        let at73 = app.scroll_anchor(pos, view).unwrap();
-        app.apply_zoom_field(0.58, view, &ctx);
-        let at58 = app.scroll_anchor(pos, view).unwrap();
-        assert_eq!(at58.0, at73.0, "typing 58% from 73% must keep the same page");
-        assert!((at58.1 - at73.1).abs() < 0.002, "typed zoom must keep the passage fixed");
-        assert_eq!(app.page, at73.0);
-
-        // Zoom in again from 58% -> 73% also stays on the passage.
-        app.apply_zoom_field(0.73, view, &ctx);
-        let back = app.scroll_anchor(pos, view).unwrap();
-        assert_eq!(back.0, at58.0);
-        assert!((back.1 - at58.1).abs() < 0.002);
+        // Zoom back out; the same passage stays put instead of jumping chapters.
+        let anchor2 = app.flow_capture_anchor(view).unwrap();
+        let y2 = flow_word_screen_y(&app, view, anchor2.word).unwrap();
+        app.flow_set_zoom(0.7, view, &ctx);
+        app.flow_update(view, &ctx, Instant::now() + Duration::from_millis(250));
+        let st = app.flow_state.as_ref().unwrap();
+        assert!((st.zoom - 0.7).abs() < 0.01, "zoom should settle at 70%: {}", st.zoom);
+        let y3 = flow_word_screen_y(&app, view, anchor2.word).expect("word still exists");
+        assert!((y3 - y2).abs() < 2.0, "zooming out keeps the passage: {y2} -> {y3}");
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
+    #[test]
+    fn flow_columns_reflow_around_anchor_and_turn_scrolls_screens() {
+        let ctx = egui::Context::default();
+        let mut app = flow_app("flow-cols");
+        let view = app.view_rect;
+        app.set_flow_columns(2, &ctx);
+        if let Some((layout, zoom)) = app.flow_state.as_ref().map(|s| (s.layout.clone(), s.zoom)) {
+            let max = app.flow_max_scroll_for(&layout, zoom, view);
+            if let Some(st) = app.flow_state.as_mut() {
+                st.scroll_y = (max * 0.42).max(1000.0).min(max);
+            }
+        }
+        app.flow_refresh_page(view);
+        let anchor = app.flow_capture_anchor(view).unwrap();
+        let y = flow_word_screen_y(&app, view, anchor.word).unwrap();
+        app.set_flow_columns(4, &ctx);
+        let st = app.flow_state.as_ref().unwrap();
+        assert_eq!(st.layout.columns, 4);
+        let y2 = flow_word_screen_y(&app, view, anchor.word).unwrap();
+        assert!((y2 - y).abs() < 2.0, "changing column count keeps the passage: {y} -> {y2}");
+        let before = st.scroll_y;
+        app.turn(1);
+        let after = app.flow_state.as_ref().unwrap().scroll_y;
+        assert!(after > before, "Flow next moves forward through the text");
+        app.turn(-1);
+        app.turn(-1);
+        assert!(app.flow_state.as_ref().unwrap().scroll_y < after);
+
+        // Flow is only offered to reflowable EPUBs.
+        let mut pdf = app_with(Some(sample_path()), "flow-pdf");
+        pdf.enter_flow(&ctx);
+        assert!(!pdf.is_flow());
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+        let _ = std::fs::remove_dir_all(&pdf.data_dir);
+    }
+
+    #[test]
+    fn flow_typography_reflow_rebuilds_layout_from_new_style() {
+        let ctx = egui::Context::default();
+        let mut app = flow_app("flow-typo");
+        let view = app.view_rect;
+        app.set_flow_columns(2, &ctx);
+        if let Some(st) = app.flow_state.as_mut() {
+            st.scroll_y = 1800.0;
+        }
+        let old_columns = app.flow_state.as_ref().unwrap().layout.column_count;
+        let old_page = app.page;
+        app.settings.font.size = 40.0;
+        app.settings.font.line_spacing = 1.8;
+        app.apply_typography(&ctx);
+        assert!(app.is_flow(), "typography changes keep Flow mode active");
+        assert!(app.flow_state.is_none(), "old layout must be discarded for the new style");
+        app.flow_update(view, &ctx, Instant::now());
+        let st = app.flow_state.as_ref().expect("new flow layout after typography change");
+        assert_eq!(st.layout.columns, 2);
+        assert!(st.layout.column_count > old_columns, "larger text needs more columns: {old_columns} -> {}", st.layout.column_count);
+        assert!((app.epub_style.font_size - 40.0).abs() < 1e-6);
+        assert!(app.page + 20 >= old_page, "reading position stays in the same part of the book");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    fn headless_frame(ctx: &egui::Context, app: &mut Ketab, events: Vec<egui::Event>, time: f64) {
+        let _ = headless_frame_out(ctx, app, events, time);
+    }
+
+    fn headless_frame_out(
+        ctx: &egui::Context,
+        app: &mut Ketab,
+        events: Vec<egui::Event>,
+        time: f64,
+    ) -> egui::FullOutput {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 803.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        ctx.run(raw, |ctx| app.ui_frame(ctx))
+    }
+
+    fn find_text_center(shape: &egui::Shape, wanted: &str, out: &mut Vec<egui::Pos2>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                if text.galley.text() == wanted {
+                    let r = egui::Rect::from_min_size(text.pos, text.galley.size());
+                    out.push(r.center());
+                }
+            }
+            egui::Shape::Vec(shapes) => {
+                for s in shapes {
+                    find_text_center(s, wanted, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn text_centers(output: &egui::FullOutput, wanted: &str) -> Vec<egui::Pos2> {
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            find_text_center(&clipped.shape, wanted, &mut out);
+        }
+        out
+    }
+
+    fn headless_click(ctx: &egui::Context, app: &mut Ketab, pos: egui::Pos2, time: f64) -> f64 {
+        let press = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        };
+        let release = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        headless_frame(ctx, app, vec![egui::Event::PointerMoved(pos)], time);
+        headless_frame(ctx, app, vec![press], time + 0.03);
+        headless_frame(ctx, app, vec![release], time + 0.06);
+        headless_frame(ctx, app, vec![], time + 0.12);
+        time + 0.18
+    }
+
+    #[test]
+    fn real_toolbar_flow_text_and_collapse_controls_work_with_pointer_and_escape() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(book_path()), "headless-ui");
+        let mut t = 1.0;
+        // Settle the toolbar's measured capsule layout.
+        let mut output = None;
+        for _ in 0..4 {
+            output = Some(headless_frame_out(&ctx, &mut app, vec![], t));
+            t += 0.05;
+        }
+        let output = output.unwrap();
+        let flow_centers = text_centers(&output, "Flow");
+        let text_centers_v = text_centers(&output, "Text settings");
+        let settings_centers = text_centers(&output, "Settings");
+        // Click Flow in the second row.
+        let flow_pos = *flow_centers.first().expect("Flow label must be rendered");
+        t = headless_click(&ctx, &mut app, flow_pos, t);
+        assert!(app.is_flow(), "clicking the real Flow button must enter Flow mode");
+        assert!(app.flow_state.is_some());
+        headless_frame(&ctx, &mut app, vec![], t);
+        t += 0.05;
+
+        // Click the dedicated Text settings button in the pinned top-right cluster.
+        let text_pos = *text_centers_v.first().expect("Text label must be rendered");
+        t = headless_click(&ctx, &mut app, text_pos, t);
+        assert!(app.show_text_settings, "Text button must open the compact text settings window");
+        headless_frame(&ctx, &mut app, vec![], t);
+        t += 0.05;
+
+        // Collapse the toolbar with the top-right button.
+        // The collapse icon sits immediately left of Help, which is left of
+        // Settings in the pinned utility group.
+        let settings_c = *settings_centers.first().expect("Settings label");
+        let collapse_pos = egui::pos2(settings_c.x - 118.0, settings_c.y);
+        t = headless_click(&ctx, &mut app, collapse_pos, t);
+        assert!(app.top_collapsed, "collapse button must hide the top toolbar");
+        assert!(!app.show_text_settings, "collapsing also closes floating text settings");
+        // Esc restores the toolbar.
+        let esc = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        headless_frame(&ctx, &mut app, vec![esc], t);
+        t += 0.05;
+        headless_frame(&ctx, &mut app, vec![], t);
+        t += 0.05;
+        assert!(!app.top_collapsed, "Esc must restore the collapsed toolbar");
+
+        // Collapse again and use the small floating restore button.
+        t = headless_click(&ctx, &mut app, collapse_pos, t);
+        assert!(app.top_collapsed);
+        headless_frame(&ctx, &mut app, vec![], t);
+        t += 0.05;
+        let _ = headless_click(&ctx, &mut app, egui::pos2(1412.0, 28.0), t);
+        assert!(!app.top_collapsed, "the same small button at top-right must restore the toolbar");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn edge_turner_buttons_only_appear_near_them() {
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 700.0));
+        let (left, right) = controls::nav_button_rects(view);
+        // Middle of the page: both hidden.
+        assert!(!Ketab::nav_proximity(left, Some(view.center())));
+        assert!(!Ketab::nav_proximity(right, Some(view.center())));
+        assert!(!Ketab::nav_proximity(left, None));
+        // Far top-left: still hidden because it is not vertically near the pill.
+        assert!(!Ketab::nav_proximity(left, Some(egui::pos2(8.0, 8.0))));
+        // Near / over each side button: only that side appears.
+        let near_left = egui::pos2(left.min.x - 34.0, left.center().y + 24.0);
+        let near_right = egui::pos2(right.max.x + 34.0, right.center().y - 24.0);
+        assert!(Ketab::nav_proximity(left, Some(near_left)));
+        assert!(!Ketab::nav_proximity(right, Some(near_left)));
+        assert!(Ketab::nav_proximity(right, Some(near_right)));
+        assert!(!Ketab::nav_proximity(left, Some(near_right)));
+        assert!(Ketab::nav_proximity(left, Some(left.center())));
+        assert!(Ketab::nav_proximity(right, Some(right.center())));
+    }
+
+    #[test]
+    fn each_typography_setting_changes_real_epub_layout_and_style() {
+        let ctx = egui::Context::default();
+        let base = app_with(Some(book_path()), "typo-base");
+        let base_count = base.doc.as_ref().unwrap().page_count();
+        let _ = std::fs::remove_dir_all(&base.data_dir);
+
+        let cases: [(&str, fn(&mut FontSettings)); 4] = [
+            ("font size", |f| f.size = 44.0),
+            ("line spacing", |f| f.line_spacing = 2.2),
+            ("letter spacing", |f| f.letter_spacing = 2.0),
+            ("paragraph spacing", |f| f.paragraph_spacing = 24.0),
+        ];
+        for (name, change) in cases {
+            let mut app = app_with(Some(book_path()), "typo-case");
+            let old_count = app.doc.as_ref().unwrap().page_count();
+            assert_eq!(old_count, base_count);
+            let old = app.epub_style.clone();
+            change(&mut app.settings.font);
+            app.apply_typography(&ctx);
+            let new_count = app.doc.as_ref().unwrap().page_count();
+            assert!(new_count > old_count, "{name} must reflow the book: {old_count} -> {new_count}");
+            if name == "font size" {
+                assert!((app.epub_style.font_size - 44.0).abs() < 1e-6);
+                assert!((app.epub_style.font_size - old.font_size).abs() > 1.0);
+            } else if name == "line spacing" {
+                assert!((app.epub_style.line_spacing - 2.2).abs() < 1e-6);
+                assert!((app.epub_style.line_spacing - old.line_spacing).abs() > 0.1);
+            } else if name == "letter spacing" {
+                assert!((app.epub_style.letter_spacing - 2.0).abs() < 1e-6);
+                assert!((app.epub_style.letter_spacing - old.letter_spacing).abs() > 0.1);
+            } else {
+                assert!((app.epub_style.paragraph_spacing - 24.0).abs() < 1e-6);
+                assert!((app.epub_style.paragraph_spacing - old.paragraph_spacing).abs() > 5.0);
+            }
+            assert!(app.text_status.as_deref().is_some_and(|s| s.contains("Applied")));
+            let _ = std::fs::remove_dir_all(&app.data_dir);
+        }
+    }
+
+    #[test]
+    fn text_settings_edits_apply_automatically_during_normal_ui_frames() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(book_path()), "text-live");
+        let old_count = app.doc.as_ref().unwrap().page_count();
+        app.show_text_settings = true;
+        app.view_size = egui::vec2(1440.0, 803.0);
+        // What TextSettingsUi reports when the user drags font size: settings
+        // are edited in place and the app receives a typography change.
+        app.settings.font.size = 42.0;
+        app.settings.font.line_spacing = 1.7;
+        app.settings.font.letter_spacing = 0.6;
+        app.settings.font.paragraph_spacing = 10.0;
+        app.typography_dirty_since = Some(Instant::now() - Duration::from_millis(260));
+        headless_frame(&ctx, &mut app, vec![], 1.0);
+        let new_count = app.doc.as_ref().unwrap().page_count();
+        assert!(new_count > old_count, "idle frame should apply pending text settings: {old_count} -> {new_count}");
+        assert!((app.epub_style.font_size - 42.0).abs() < 1e-6);
+        assert!((app.epub_style.line_spacing - 1.7).abs() < 1e-6);
+        assert!((app.epub_style.letter_spacing - 0.6).abs() < 1e-6);
+        assert!((app.epub_style.paragraph_spacing - 10.0).abs() < 1e-6);
+        assert!(app.text_status.as_deref().is_some_and(|s| s.contains("Applied")));
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
 }
