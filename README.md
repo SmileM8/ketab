@@ -251,5 +251,3 @@ Ketab is source-available under the [PolyForm Noncommercial License 1.0.0](LICEN
 - **Allowed without a separate license:** personal use for research, personal study, private entertainment, hobby projects and similar noncommercial purposes; use by charities, educational institutions, public research organizations, public safety or health organizations, environmental protection organizations and government institutions, as defined in the license.
 - **Not allowed:** selling Ketab or any modified version, charging for access to it, or using it in a commercial product or paid service. Commercial use requires a separate written commercial license.
 - **Commercial rights:** the copyright holder, **SmileM8**, retains the exclusive right to commercially license and exploit Ketab. No one else may sell it or represent themselves as authorised to do so.
-
-This license applies to version 1.1.1 and later versions published under it. Copies obtained earlier under the MIT License remain governed by that earlier license; those prior grants cannot be revoked. If you need commercial permission, obtain a separate written license from SmileM8 before using Ketab commercially.
