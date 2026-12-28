@@ -264,8 +264,6 @@ fn title_context(title: &str) -> Option<String> {
 struct Palette {
     bar_top: Color32,
     bar_bottom: Color32,
-    top_highlight: Color32,
-    border: Color32,
     wordmark: Color32,
     subtitle: Color32,
     separator: Color32,
@@ -344,8 +342,10 @@ impl Palette {
     fn new(colors: &ThemeColors, focused: bool) -> Self {
         let dark = luma(colors.chrome) < 0.45;
         let top = mix_rgb(colors.chrome, colors.card, if dark { 0.34 } else { 0.42 });
-        let bottom = mix_rgb(colors.chrome, colors.app_bg, if dark { 0.22 } else { 0.20 });
-        let border = mix_rgb(bottom, colors.text, 0.16);
+        // End on exactly the toolbar's surface colour. The title bar and the
+        // toolbar below it then read as one continuous surface; there is no
+        // divider, tint step or seam between the window chrome and the app.
+        let bottom = colors.chrome;
 
         let wordmark = mix_rgb(colors.text, colors.chrome, if focused { 0.0 } else { 0.45 });
         let subtitle = mix_rgb(
@@ -362,13 +362,6 @@ impl Palette {
         Self {
             bar_top: rgb(top),
             bar_bottom: rgb(bottom),
-            top_highlight: Color32::from_rgba_unmultiplied(
-                255,
-                255,
-                255,
-                if dark { 16 } else { 140 },
-            ),
-            border: rgb(border),
             wordmark: rgb(wordmark),
             subtitle: rgb(subtitle),
             separator: ThemeColors::with_alpha(colors.accent, if focused { 235 } else { 110 }),
@@ -525,7 +518,9 @@ fn request_toggle_maximize(ctx: &egui::Context, maximized: bool, result: &mut Ti
 }
 
 fn paint_background(painter: &Painter, bar: Rect, palette: &Palette) {
-    // Soft vertical gradient for a slightly raised, tactile surface.
+    // One quiet vertical gradient that melts into the toolbar colour at the
+    // bottom. No rule, hairline or border is painted here: separators made the
+    // custom title bar look like a detached strip above the app.
     let mut mesh = egui::Mesh::default();
     mesh.colored_vertex(bar.left_top(), palette.bar_top);
     mesh.colored_vertex(bar.right_top(), palette.bar_top);
@@ -534,18 +529,6 @@ fn paint_background(painter: &Painter, bar: Rect, palette: &Palette) {
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     painter.add(Shape::mesh(mesh));
-
-    // Hairline gloss along the top edge and a crisp themed rule underneath.
-    painter.hline(
-        bar.x_range(),
-        bar.top() + 0.5_f32,
-        Stroke::new(1.0_f32, palette.top_highlight),
-    );
-    painter.hline(
-        bar.x_range(),
-        bar.bottom() - 0.5_f32,
-        Stroke::new(1.0_f32, palette.border),
-    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1054,6 +1037,40 @@ mod tests {
         custom.app_bg = [10, 10, 20];
         let custom_palette = Palette::new(&custom, true);
         assert_ne!(custom_palette.bar_top, light.bar_top);
+    }
+
+    #[test]
+    fn titlebar_bottom_matches_toolbar_and_paints_no_separator_rule() {
+        for preset in crate::theme::ThemePreset::ALL {
+            let colors = ThemeColors::preset(preset);
+            let palette = Palette::new(&colors, true);
+            let bottom = [palette.bar_bottom.r(), palette.bar_bottom.g(), palette.bar_bottom.b()];
+            assert_eq!(bottom, colors.chrome, "{preset:?}: title bar must end on the toolbar colour");
+        }
+
+        // Render the background alone: the only primitive is the soft gradient
+        // mesh. A hairline or border would appear as a separate line shape.
+        let ctx = egui::Context::default();
+        let colors = ThemeColors::preset(crate::theme::ThemePreset::Night);
+        let palette = Palette::new(&colors, true);
+        let output = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let (bar, _) = ui.allocate_exact_size(Vec2::new(600.0, TITLE_BAR_HEIGHT), Sense::hover());
+                paint_background(ui.painter(), bar, &palette);
+            });
+        });
+        fn count_lines(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::LineSegment { .. } => 1,
+                egui::Shape::Vec(shapes) => shapes.iter().map(count_lines).sum(),
+                _ => 0,
+            }
+        }
+        assert_eq!(output.shapes.iter().map(|s| count_lines(&s.shape)).sum::<usize>(), 0, "title bar must not paint a horizontal rule");
+        assert!(
+            output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Mesh(mesh) if mesh.vertices.len() == 4)),
+            "title bar should keep only its soft gradient surface"
+        );
     }
 
     #[test]
