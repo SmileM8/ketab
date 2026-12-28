@@ -2,12 +2,26 @@
 
 **A fast, lightweight, local-first desktop reader for PDF, EPUB, CBZ/ZIP comics and images**, written in Rust with a custom CPU renderer and an OpenGL presentation layer. Ketab is designed for ordinary and older PCs: no Vulkan/DX12 requirement, no codec pack, no installer, no runtime and no telemetry.
 
-> **Project status:** source repository only — no packaged binaries or releases are published yet. Build it yourself with `cargo build --release`.
+> **Download for Windows:** [Ketab 1.4.0 release](https://github.com/SmileM8/ketab/releases/latest) — a single, sanitized, self-contained `Ketab-1.4.0-windows-x64.exe` (about 6.78 MB). No installer or runtime is needed. The executable contains no books, photographs, personal data, build-machine paths or embedded optional reading-font payloads. You can also build the source yourself with `cargo build --release`.
 
 - **Author and maintainer:** [SmileM8](https://github.com/SmileM8)
 - **License:** [PolyForm Noncommercial 1.0.0](LICENSE) — source-available; free for personal and other noncommercial use. Commercial use and resale are not permitted without a separate license from the copyright holder, SmileM8.
 - **Language:** Rust (edition 2021)
 - **UI / renderer:** `eframe` / `egui` with the `glow` OpenGL backend
+
+## Screenshots
+
+Real frames from Ketab 1.4.0 in Flow mode across the four built-in reading presets. The book shown is **The Observatory Garden**, an original demonstration written and illustrated for Ketab; its prose, cover artwork and bookplate are generated entirely from the project-owned script in [`tools/gallery/make_demo_book.py`](tools/gallery/make_demo_book.py). No third-party book text, photographs, cover art or copyrighted characters appear. The open-source Literata typeface shown is used under the SIL Open Font License from Ketab's optional font catalogue.
+
+| Day | Night |
+|:---:|:---:|
+| [![Ketab in the Day theme: white paper, blue Flow accent and original Lantern Observatory cover](docs/screenshots/day.png)](docs/screenshots/day.png) | [![Ketab in the Night theme: dark paper with warm amber accent and original cover art](docs/screenshots/night.png)](docs/screenshots/night.png) |
+| **Day** — crisp white paper, cool chrome and blue accent | **Night** — charcoal paper with soft warm ink and amber accent |
+| **Light sepia** | **Dark sepia** |
+| [![Ketab in the Light sepia theme: warm parchment paper, terracotta accent and original cover art](docs/screenshots/light-sepia.png)](docs/screenshots/light-sepia.png) | [![Ketab in the Dark sepia theme: dark walnut paper with amber accent and original cover art](docs/screenshots/dark-sepia.png)](docs/screenshots/dark-sepia.png) |
+| **Light sepia** — warm parchment paper with terracotta accent | **Dark sepia** — walnut-dark paper with candlelit amber accent |
+
+[Screenshot provenance, capture settings and checksums](docs/screenshots/README.md)
 
 ## Highlights
 
@@ -147,7 +161,7 @@ The custom title bar sits above the primary controls, which wrap inside the left
 - **Unified scroll zoom anchoring:** toolbar/field zoom in Scroll view converts the viewport centre to page coordinates before changing scale, adjusts the scroll offset to keep that point fixed, and updates the current page from the same anchor. There is no jump to a different page when pages become shorter or taller.
 - **Sidebar-safe Reset zoom and Contents navigation:** Scroll-mode Fit Width is tied to the full reader window rather than the temporary width left beside Contents/Notes. Opening or closing the sidebar therefore never changes the Reset zoom, and a Contents jump to a chapter stays on that chapter when the sidebar closes. Fit-driven changes from real window resizes or toolbar collapse still re-project the same passage under the viewport centre.
 - **Typographic anchoring:** EPUB notes, bookmarks and live typography changes use canonical word/image tokens (`w:<word>:<offset>` / `i:<image>`) that survive pagination, font changes and Flow reflow; lookups use lazy indexes and binary search with no extra layout pass.
-- **Optional fonts keep the executable light:** no font bytes are embedded in the program; the Windows release build measured **6,784,000 bytes (about 6.78 MB / 6.47 MiB)** — down from 10,635,264 bytes (about 10.64 MB) when the fonts were bundled — including the catalogue metadata and the small WinHTTP downloader. A family is fetched only when you explicitly request it: its 28 static faces are stored in the repository as raw-DEFLATE assets totalling **3,947,329 bytes (3.76 MiB)** versus 8,265,972 bytes of raw TTF, so downloading all seven families transfers about 3.8 MB. Installed faces are read from local verified `.deflate` files, inflated and parsed once on first selection, and cached as decoded `FontArc`s for the session; later selection changes only clone cached handles (reference-count bumps) with no decompression, no disk I/O and no network access. In the final dev-profile live-network smoke test, first local verification and decode after installation cost about **9–43 ms per family** (SHA-256 verification, inflate and parse; timings vary with CPU, load and build), and warming all seven cached families back up took under 1 ms. A failed or missing file is never cached. Decoded faces remain in memory only for families actually used (0.2–2.5 MB for one family, at most ~7.9 MB raw if every family is visited). Generic Serif/Sans Serif/Monospace still come from the system-font cache. Run `cargo test --offline real_network_downloads_pinned_fonts -- --ignored --nocapture` to verify all pinned download URLs, SHA-256 checks, WinHTTP and local resolution end to end.
+- **Optional fonts keep the executable light:** no optional reading-font bytes are embedded in the program (only egui's small built-in interface glyph set remains for the surrounding chrome); the sanitized Windows release build measured **6,782,464 bytes (about 6.78 MB / 6.47 MiB)** — down from 10,635,264 bytes (about 10.64 MB) when the reading fonts were bundled — including the catalogue metadata and the small WinHTTP downloader. A family is fetched only when you explicitly request it: its 28 static faces are stored in the repository as raw-DEFLATE assets totalling **3,947,329 bytes (3.76 MiB)** versus 8,265,972 bytes of raw TTF, so downloading all seven families transfers about 3.8 MB. Installed faces are read from local verified `.deflate` files, inflated and parsed once on first selection, and cached as decoded `FontArc`s for the session; later selection changes only clone cached handles (reference-count bumps) with no decompression, no disk I/O and no network access. In the final dev-profile live-network smoke test, first local verification and decode after installation cost about **9–43 ms per family** (SHA-256 verification, inflate and parse; timings vary with CPU, load and build), and warming all seven cached families back up took under 1 ms. A failed or missing file is never cached. Decoded faces remain in memory only for families actually used (0.2–2.5 MB for one family, at most ~7.9 MB raw if every family is visited). Generic Serif/Sans Serif/Monospace still come from the system-font cache. Run `cargo test --offline real_network_downloads_pinned_fonts -- --ignored --nocapture` to verify all pinned download URLs, SHA-256 checks, WinHTTP and local resolution end to end.
 - **Settings → Performance:**
   - **Automatic** — selects the low-memory profile on machines with 2 or fewer logical CPUs or ≤4 GB RAM; otherwise balanced.
   - **Low memory (older PCs)** — one render worker, smaller tile/page caches, decoded image edge limit 4096 px, pyramid depth 8.
@@ -168,6 +182,16 @@ cargo build --release
 ```
 
 The executable is written to `target/release/ketab.exe` on Windows (or `target/release/ketab` elsewhere). Source builds on Windows embed `distro/ketab.ico` (16–256 px) and version metadata, so Explorer, shortcuts and the taskbar show the Ketab mark. The same vector mark is used in the app and for the window icon.
+
+### Sanitized Windows release
+
+For a redistributable build, run the release wrapper from the repository root:
+
+```powershell
+pwsh tools/release/build_sanitized.ps1
+```
+
+It remaps the maintainer's home directory and checkout path out of Rust panic locations and generated bindings before compiling, then writes `release-artifacts/Ketab-<version>-windows-x64.exe` and prints its size and SHA-256. The published 1.4.0 executable was built this way: **6,782,464 bytes**, SHA-256 `098fdd1e30353da8a412aa5cdc31b0c6453c8d6032cdb923b19b014ea70597c7`. Its embedded path strings use only neutral remapped prefixes such as `build-home` and `ketab`, and it contains no username, checkout path, private test data, book content, screenshot data or optional reading-font payload.
 
 No packaged binary or release artifact is committed to this repository.
 
@@ -253,6 +277,9 @@ src/
 build.rs          Windows icon/version resource embedding
 assets/fonts/     controlled download source: raw-DEFLATE reading-font faces served from a pinned public commit, verbatim OFL licence texts, provenance and format notes (not compiled into Ketab)
 tools/fonts/      maintenance-only asset generator and pinned upstream manifest (never run by cargo)
+tools/gallery/    original demonstration-book generator used for README screenshots
+tools/release/    sanitized Windows release wrapper (path remapping and versioned artifact)
+docs/screenshots/ real Ketab theme screenshots, provenance and SHA-256 checksums
 distro/
   ketab.ico       generated multi-size application icon used by build.rs
 tests/fixtures/   original synthetic test documents and generator
