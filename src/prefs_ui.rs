@@ -280,6 +280,9 @@ impl PrefsUi {
                 egui::ComboBox::from_id_salt("ketab_prefs_font_family")
                     .selected_text(egui::RichText::new(shown).color(rgb(colors.text)))
                     .width(combo_w)
+                    // Tall enough to show the generic choices and all seven
+                    // bundled families at once; imported fonts scroll below.
+                    .height(288.0)
                     .show_ui(ui, |ui| {
                         for (key, title) in GENERIC_FONTS {
                             if ui.selectable_label(family_matches(&settings.font.family, key), title).clicked() {
@@ -1230,7 +1233,10 @@ mod tests {
         assert!(open && outcome == PrefsOutcome::default());
         let (_, menu) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, vec![]);
         let painted = painted_text(&menu);
-        for wanted in ["Sans Serif", "Monospace", "Bundled reading fonts", "Lora", "Literata", "EB Garamond"] {
+        for wanted in [
+            "Sans Serif", "Monospace", "Bundled reading fonts", "Lora", "Literata", "EB Garamond", "Merriweather", "Inter",
+            "Open Sans", "Atkinson Hyperlegible",
+        ] {
             assert!(text_rects(&menu, wanted).len() >= 1, "{wanted:?} should be painted in the Settings font menu:\n{painted}");
         }
         let lora = text_rects(&menu, "Lora").first().expect("Lora menu item").center();

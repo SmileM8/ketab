@@ -524,6 +524,9 @@ fn font_family_row(
         let selected = egui::RichText::new(shown).color(rgb(colors.text)).size(13.0);
         let combo = egui::ComboBox::from_id_salt("ketab_text_settings_font_family")
             .selected_text(selected).width((ui.available_width() - 2.0).max(140.0))
+            // Tall enough to show the generic choices and all seven bundled
+            // families at once; imported fonts follow below and scroll if needed.
+            .height(288.0)
             .show_ui(ui, |ui| {
                 for (key, title) in GENERIC_FONTS {
                     if ui.selectable_label(family_matches(current, key), title).clicked() { *chosen = Some(key.to_owned()); }
@@ -1452,7 +1455,10 @@ mod tests {
         let painted = painted_text(&menu.output);
         // Generic families remain first, followed by the bundled group heading
         // and the new families by display name.
-        for wanted in ["Serif", "Sans Serif", "Monospace", "Bundled reading fonts", "Lora", "Literata", "EB Garamond"] {
+        for wanted in [
+            "Serif", "Sans Serif", "Monospace", "Bundled reading fonts", "Lora", "Literata", "EB Garamond",
+            "Merriweather", "Inter", "Open Sans", "Atkinson Hyperlegible",
+        ] {
             assert!(text_rects(&menu.output, wanted).len() >= 1, "{wanted:?} should be painted in the open menu:\n{painted}");
         }
         // Selecting a bundled family updates settings and keeps the popup open.
