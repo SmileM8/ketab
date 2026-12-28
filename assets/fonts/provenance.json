@@ -1,0 +1,503 @@
+{
+  "schema": 1,
+  "generated_by": "tools/fonts/build_fonts.py",
+  "manifest": "tools/fonts/sources.json",
+  "asset_format": "4-byte little-endian u32 inflated byte length, followed by a raw DEFLATE (RFC 1951) stream produced with zlib level 9 and wbits -15.",
+  "note": "The font programs are unmodified upstream files embedded verbatim inside the compressed asset payload. They are redistributed under the SIL Open Font License 1.1; the full licence texts are committed under assets/fonts/licenses/.",
+  "families": [
+    {
+      "key": "lora",
+      "name": "Lora",
+      "category": "Serif",
+      "repo": "https://github.com/cyrealtype/Lora-Cyrillic",
+      "license": {
+        "spdx": "OFL-1.1",
+        "file": "licenses/Lora-OFL.txt",
+        "sha256": "1d9a970809ac804b582a6ce7f0ebc4e7fefcbfd7ff6299cad35ee656a21be716"
+      },
+      "faces": [
+        {
+          "role": "regular",
+          "style": "Regular",
+          "weight": 400,
+          "source": "https://raw.githubusercontent.com/cyrealtype/Lora-Cyrillic/2d53b449b60e185b39f671b44fded83e0910ad30/fonts/ttf/Lora-Regular.ttf",
+          "upstream_sha256": "c72a925082ba55885e7b4ead25d34a3c91fa44edda72a16a3a2983fc7fa7cef3",
+          "raw_bytes": 198380,
+          "embedded_bytes": 96767,
+          "deflate_bytes": 96763,
+          "deflate_sha256": "d90bf23e62678a36b2df8c5b8df62de97cec7f2ed234fffcfc3bc6461912df60",
+          "asset": "assets/fonts/lora/regular.deflate",
+          "asset_sha256": "70517be0ff6d421263885bc50600677ebb72d32497eaf1315323f765b88bbae8"
+        },
+        {
+          "role": "bold",
+          "style": "Bold",
+          "weight": 700,
+          "source": "https://raw.githubusercontent.com/cyrealtype/Lora-Cyrillic/2d53b449b60e185b39f671b44fded83e0910ad30/fonts/ttf/Lora-Bold.ttf",
+          "upstream_sha256": "32baf740eac1bf3f257904a6cf89e4e067ca1566b375bf22f743a26fc88b3791",
+          "raw_bytes": 218640,
+          "embedded_bytes": 106120,
+          "deflate_bytes": 106116,
+          "deflate_sha256": "c3d63c774ef9ee65dcc41b661b3aae1f1d2f9b4795da62efdb4948ae8cfed214",
+          "asset": "assets/fonts/lora/bold.deflate",
+          "asset_sha256": "e3f192356f100a48d6f4cdbd7af15b5c97cd272dcdf7d3498fe72821e341de6a"
+        },
+        {
+          "role": "italic",
+          "style": "Italic",
+          "weight": 400,
+          "source": "https://raw.githubusercontent.com/cyrealtype/Lora-Cyrillic/2d53b449b60e185b39f671b44fded83e0910ad30/fonts/ttf/Lora-Italic.ttf",
+          "upstream_sha256": "1985f2fa49d675c3d88ca6a0b9161be38f955bec7efb025d2a5b68bc03e471fe",
+          "raw_bytes": 206912,
+          "embedded_bytes": 102860,
+          "deflate_bytes": 102856,
+          "deflate_sha256": "2a6951a030ed0380dba3ae0cb8121d8eacd518ebd23f93d72a4c7453402d1389",
+          "asset": "assets/fonts/lora/italic.deflate",
+          "asset_sha256": "f104619bc3006aede6e5d7c951d1c4c74ca4d8e93e33923b21a0fbd5a56cdce4"
+        },
+        {
+          "role": "bold-italic",
+          "style": "Bold Italic",
+          "weight": 700,
+          "source": "https://raw.githubusercontent.com/cyrealtype/Lora-Cyrillic/2d53b449b60e185b39f671b44fded83e0910ad30/fonts/ttf/Lora-BoldItalic.ttf",
+          "upstream_sha256": "f448e41ab0bf529ec7bd4f8aef843eb4d33b5608c7ed0a53128ead588e6ea9e5",
+          "raw_bytes": 213560,
+          "embedded_bytes": 105802,
+          "deflate_bytes": 105798,
+          "deflate_sha256": "8fbae4d999c5825fac21c8c4ee7ba52aaebfb277dec1f3a7716f5c2f26795eb5",
+          "asset": "assets/fonts/lora/bold-italic.deflate",
+          "asset_sha256": "5eda980f68134d0f695c73b73851d0ee376912bd519477fe72223f43027cda2d"
+        }
+      ],
+      "branch": "main",
+      "commit": "2d53b449b60e185b39f671b44fded83e0910ad30",
+      "raw_bytes": 837492,
+      "embedded_bytes": 411549
+    },
+    {
+      "key": "literata",
+      "name": "Literata",
+      "category": "Serif",
+      "repo": "https://github.com/googlefonts/literata",
+      "license": {
+        "spdx": "OFL-1.1",
+        "file": "licenses/Literata-OFL.txt",
+        "sha256": "8742963604cd89dc81437811a850018fc03b2bfad686d7422c8235967c87614e"
+      },
+      "faces": [
+        {
+          "role": "regular",
+          "style": "Regular",
+          "weight": 400,
+          "source": "https://raw.githubusercontent.com/googlefonts/literata/0c2761b727a1b3a7cffd313c37f0f5163dfc7a63/fonts/ttf/Literata-Regular.ttf",
+          "upstream_sha256": "0390890de9bb9d5862a6ba4125b82c61792ccc3d66b63e73eee75c1a16fcd208",
+          "raw_bytes": 319964,
+          "embedded_bytes": 138219,
+          "deflate_bytes": 138215,
+          "deflate_sha256": "84cd15b6f359ca1cb32ce330e859032a53e8964b942980aadff0cbb2478659b6",
+          "asset": "assets/fonts/literata/regular.deflate",
+          "asset_sha256": "6e8a37b6c63badfce7cb8b8aa23ec2db6b6c2495f207a735d570c406d111aa6c"
+        },
+        {
+          "role": "bold",
+          "style": "Bold",
+          "weight": 700,
+          "source": "https://raw.githubusercontent.com/googlefonts/literata/0c2761b727a1b3a7cffd313c37f0f5163dfc7a63/fonts/ttf/Literata-Bold.ttf",
+          "upstream_sha256": "b6af95b3b443cdbce964aa06741596987f2f5c3ede46a2bc846e5addd99d061f",
+          "raw_bytes": 331304,
+          "embedded_bytes": 150093,
+          "deflate_bytes": 150089,
+          "deflate_sha256": "ff46581bf515a2b853ceffb9eeeb26518ba8ea298a49d07a0fc761b615b3dfa6",
+          "asset": "assets/fonts/literata/bold.deflate",
+          "asset_sha256": "00b5c0db905103acab9c9f50afcb0450fa87466654010e5e76d81864a9fe28ee"
+        },
+        {
+          "role": "italic",
+          "style": "Italic",
+          "weight": 400,
+          "source": "https://raw.githubusercontent.com/googlefonts/literata/0c2761b727a1b3a7cffd313c37f0f5163dfc7a63/fonts/ttf/Literata-Italic.ttf",
+          "upstream_sha256": "198f70cc9a17bab578553fa274b81984d58c440efe26bc06f1d841c194b6691a",
+          "raw_bytes": 304104,
+          "embedded_bytes": 138853,
+          "deflate_bytes": 138849,
+          "deflate_sha256": "f2ca9a2cb694c322ac8f5ceb823a6fb778e75d28a154652668a9980546084cbc",
+          "asset": "assets/fonts/literata/italic.deflate",
+          "asset_sha256": "c844a818a3986880ef27572896bd1aed219a91bcba8aeab12113893055f8f8eb"
+        },
+        {
+          "role": "bold-italic",
+          "style": "Bold Italic",
+          "weight": 700,
+          "source": "https://raw.githubusercontent.com/googlefonts/literata/0c2761b727a1b3a7cffd313c37f0f5163dfc7a63/fonts/ttf/Literata-BoldItalic.ttf",
+          "upstream_sha256": "1dade59381ad02f4679d7e993a7a406472e587ac332af7a6168d3ad9214a99dc",
+          "raw_bytes": 318888,
+          "embedded_bytes": 151113,
+          "deflate_bytes": 151109,
+          "deflate_sha256": "c91926ea7243f19ecaecdd8f1ed4c7da9179d6fbde8a61317ab5213f3214a101",
+          "asset": "assets/fonts/literata/bold-italic.deflate",
+          "asset_sha256": "325a11a667a1a7e1b157ff24e4c8fef00cfb40d3789ed26413b696216fa79db6"
+        }
+      ],
+      "branch": "main",
+      "commit": "0c2761b727a1b3a7cffd313c37f0f5163dfc7a63",
+      "raw_bytes": 1274260,
+      "embedded_bytes": 578278
+    },
+    {
+      "key": "eb-garamond",
+      "name": "EB Garamond",
+      "category": "Serif",
+      "repo": "https://github.com/octaviopardo/EBGaramond12",
+      "license": {
+        "spdx": "OFL-1.1",
+        "file": "licenses/EBGaramond-OFL.txt",
+        "sha256": "058611bd968817d532cedeab6acaa055e882d365a88523df00e7917ad7a0f704"
+      },
+      "faces": [
+        {
+          "role": "regular",
+          "style": "Regular",
+          "weight": 400,
+          "source": "https://raw.githubusercontent.com/octaviopardo/EBGaramond12/106a4a6d377987459ae5e68673a4570f13b957fb/fonts/ttf/EBGaramond-Regular.ttf",
+          "upstream_sha256": "2028dc06d3c130b4761693481436a32a8e35ed500bf58c25c53de004106125b8",
+          "raw_bytes": 627304,
+          "embedded_bytes": 300463,
+          "deflate_bytes": 300459,
+          "deflate_sha256": "11845d3a4139dc8cad173faded9c545cb75f329128e7c75a9e347e401ac233a0",
+          "asset": "assets/fonts/eb-garamond/regular.deflate",
+          "asset_sha256": "5e9f644cf333486f64097483ee96931a055acb1682693a7c2c6724530aeb9bd2"
+        },
+        {
+          "role": "bold",
+          "style": "Bold",
+          "weight": 700,
+          "source": "https://raw.githubusercontent.com/octaviopardo/EBGaramond12/106a4a6d377987459ae5e68673a4570f13b957fb/fonts/ttf/EBGaramond-Bold.ttf",
+          "upstream_sha256": "0cfed122e51e3fd44ccedaef7637efed6d5bdc4ad89a6117d70241510309a186",
+          "raw_bytes": 687396,
+          "embedded_bytes": 333788,
+          "deflate_bytes": 333784,
+          "deflate_sha256": "64db6d9c0a452aad4bedc15ef8d692cd82e7ed2255ce7ef97f14ce485380cd6b",
+          "asset": "assets/fonts/eb-garamond/bold.deflate",
+          "asset_sha256": "a5cc620078637b3ae799e5259cc2d1ee40d0d93c798e6efec4e4f98f13560710"
+        },
+        {
+          "role": "italic",
+          "style": "Italic",
+          "weight": 400,
+          "source": "https://raw.githubusercontent.com/octaviopardo/EBGaramond12/106a4a6d377987459ae5e68673a4570f13b957fb/fonts/ttf/EBGaramond-Italic.ttf",
+          "upstream_sha256": "d4ad1d0a9390d26d6d3f176117a1d121441edb8c8632bfca52cfad084b9059cb",
+          "raw_bytes": 602136,
+          "embedded_bytes": 295361,
+          "deflate_bytes": 295357,
+          "deflate_sha256": "5fe73b536149cdaacf87668f543b94e17d78e7714a449c27edcb6b924b5e272d",
+          "asset": "assets/fonts/eb-garamond/italic.deflate",
+          "asset_sha256": "057098b88a5b0f05bf869385b207229f57bc391d8d9dd97db699c789036f850d"
+        },
+        {
+          "role": "bold-italic",
+          "style": "Bold Italic",
+          "weight": 700,
+          "source": "https://raw.githubusercontent.com/octaviopardo/EBGaramond12/106a4a6d377987459ae5e68673a4570f13b957fb/fonts/ttf/EBGaramond-BoldItalic.ttf",
+          "upstream_sha256": "3437cf76a720b01580218614e7f0ce9d66035a075c34a98394cec9a888cf38d6",
+          "raw_bytes": 631696,
+          "embedded_bytes": 317107,
+          "deflate_bytes": 317103,
+          "deflate_sha256": "d6a418d81c7040b0fb6d5636be0d18d928b1d53fcf34c8aaded6a8df7907dc77",
+          "asset": "assets/fonts/eb-garamond/bold-italic.deflate",
+          "asset_sha256": "a73260cbd1c028e501b6280914c96da79363a5d80e32588954ea340d9d3de96c"
+        }
+      ],
+      "branch": "master",
+      "commit": "106a4a6d377987459ae5e68673a4570f13b957fb",
+      "raw_bytes": 2548532,
+      "embedded_bytes": 1246719
+    },
+    {
+      "key": "merriweather",
+      "name": "Merriweather",
+      "category": "Serif",
+      "repo": "https://github.com/SorkinType/Merriweather",
+      "license": {
+        "spdx": "OFL-1.1",
+        "file": "licenses/Merriweather-OFL.txt",
+        "sha256": "a7ba785ad99b6eae0444ab89910e512d4af9865937fddbcb5c72c4f59f55d6ad"
+      },
+      "faces": [
+        {
+          "role": "regular",
+          "style": "Regular",
+          "weight": 400,
+          "source": "https://raw.githubusercontent.com/SorkinType/Merriweather/4481226b336843648b5b2ee64f75737f262ded15/fonts/ttf/Merriweather-Regular.ttf",
+          "upstream_sha256": "10ec10d1f7a9b5f0eb1a964e06348ce20587d478c661ea36728cce7b57f3de1c",
+          "raw_bytes": 282844,
+          "embedded_bytes": 104901,
+          "deflate_bytes": 104897,
+          "deflate_sha256": "ec24947609d7613cde1f5b8d402abbe2d6f9f97dcbb54c0a8c3a76499502ce3a",
+          "asset": "assets/fonts/merriweather/regular.deflate",
+          "asset_sha256": "14bbeb3141d01ab108d9648b72f0b9e830047237d788684205c0e5e88c1e0247"
+        },
+        {
+          "role": "bold",
+          "style": "Bold",
+          "weight": 700,
+          "source": "https://raw.githubusercontent.com/SorkinType/Merriweather/4481226b336843648b5b2ee64f75737f262ded15/fonts/ttf/Merriweather-Bold.ttf",
+          "upstream_sha256": "a2fa4f57946c62036f79d9e8b4b642515001d65af1e6a98afc0b94bf669e3f11",
+          "raw_bytes": 282608,
+          "embedded_bytes": 105133,
+          "deflate_bytes": 105129,
+          "deflate_sha256": "5172427b6e4d58b36b098f51c919b85aea8fe88b7b4e43c1a58bfeb083d8cab9",
+          "asset": "assets/fonts/merriweather/bold.deflate",
+          "asset_sha256": "e1cb177ae34bbc3a10664c7f6c43c4b1f2a558d36abc0cbbe7dcd43ac711abef"
+        },
+        {
+          "role": "italic",
+          "style": "Italic",
+          "weight": 400,
+          "source": "https://raw.githubusercontent.com/SorkinType/Merriweather/4481226b336843648b5b2ee64f75737f262ded15/fonts/ttf/Merriweather-Italic.ttf",
+          "upstream_sha256": "1f73096441117e56bd867a437188e98bcf8ae7dcc7f676980da2ed2b6b51554d",
+          "raw_bytes": 272256,
+          "embedded_bytes": 106944,
+          "deflate_bytes": 106940,
+          "deflate_sha256": "9053a26ce2622a5f473ac97aed8ea366d4fe6347df23ad861143da8316eb8ab6",
+          "asset": "assets/fonts/merriweather/italic.deflate",
+          "asset_sha256": "1e76ac5c97b92ddf3142b53d04f86f5964fff9339297d3458387ea2b6efc3bd8"
+        },
+        {
+          "role": "bold-italic",
+          "style": "Bold Italic",
+          "weight": 700,
+          "source": "https://raw.githubusercontent.com/SorkinType/Merriweather/4481226b336843648b5b2ee64f75737f262ded15/fonts/ttf/Merriweather-BoldItalic.ttf",
+          "upstream_sha256": "f9bf9c32fc1297711b7d309cee9c9ba10ebb00148f4ceda21760f4b1b7e3e8ef",
+          "raw_bytes": 272088,
+          "embedded_bytes": 107004,
+          "deflate_bytes": 107000,
+          "deflate_sha256": "90cb78c9bfe1b04757bc94cbbbb38d3bc442fd11dbd51659fb458960def0b8ce",
+          "asset": "assets/fonts/merriweather/bold-italic.deflate",
+          "asset_sha256": "be07463c8a1e8ff328ae54dde84ce06fdf9b6304997dc1354d77a507fd62e254"
+        }
+      ],
+      "branch": "master",
+      "commit": "4481226b336843648b5b2ee64f75737f262ded15",
+      "raw_bytes": 1109796,
+      "embedded_bytes": 423982
+    },
+    {
+      "key": "inter",
+      "name": "Inter",
+      "category": "Sans Serif",
+      "repo": "https://github.com/rsms/inter",
+      "license": {
+        "spdx": "OFL-1.1",
+        "file": "licenses/Inter-OFL.txt",
+        "sha256": "262481e844521b326f5ecd053e59b98c8b2da78c8ee1bdbb6e8174305e54935a"
+      },
+      "faces": [
+        {
+          "role": "regular",
+          "style": "Regular",
+          "weight": 400,
+          "source": "extras/ttf/Inter-Regular.ttf",
+          "upstream_sha256": "40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82",
+          "raw_bytes": 411640,
+          "embedded_bytes": 198564,
+          "deflate_bytes": 198560,
+          "deflate_sha256": "5428332edc8d621571be6b3d82c683dac0e0fd0384e154d0479b71cd04dd007c",
+          "asset": "assets/fonts/inter/regular.deflate",
+          "asset_sha256": "9d2bede59c263d91c969d07bc2ebf6c8dc89e19ba1d25777e70c02505c753fba"
+        },
+        {
+          "role": "bold",
+          "style": "Bold",
+          "weight": 700,
+          "source": "extras/ttf/Inter-Bold.ttf",
+          "upstream_sha256": "288316099b1e0a47a4716d159098005eef7c0066921f34e3200393dbdb01947f",
+          "raw_bytes": 420428,
+          "embedded_bytes": 203914,
+          "deflate_bytes": 203910,
+          "deflate_sha256": "b4b801f47c17161c0d640933cf7f54640d0b8fa9108b3e66cc92227b59247afc",
+          "asset": "assets/fonts/inter/bold.deflate",
+          "asset_sha256": "c7d5aed91cc4fc2bf5e83e27e910623f9abc7ad3296fb6874c21b367455043f8"
+        },
+        {
+          "role": "italic",
+          "style": "Italic",
+          "weight": 400,
+          "source": "extras/ttf/Inter-Italic.ttf",
+          "upstream_sha256": "bbc051dd204b5019a1aa0bc0ae2aa8a05ab13e7a3f979fa357631dc7feb6833a",
+          "raw_bytes": 417388,
+          "embedded_bytes": 207090,
+          "deflate_bytes": 207086,
+          "deflate_sha256": "8601000980925741d118fcd52477e59399a65960504e13c8315f99cfa28a83c4",
+          "asset": "assets/fonts/inter/italic.deflate",
+          "asset_sha256": "bf8807193680af73337e3e08da878cf3f98a8d3e53320dc70cbdc5f32d515cd9"
+        },
+        {
+          "role": "bold-italic",
+          "style": "Bold Italic",
+          "weight": 700,
+          "source": "extras/ttf/Inter-BoldItalic.ttf",
+          "upstream_sha256": "948405a16cdc62701da5f4005ed068ca5f4d27061d98f7974ccfc37831d9581d",
+          "raw_bytes": 425296,
+          "embedded_bytes": 212689,
+          "deflate_bytes": 212685,
+          "deflate_sha256": "62032da408d70b2d676f6eded76a19c3d1aa6d483d9152f994bc6d5d0dfee31e",
+          "asset": "assets/fonts/inter/bold-italic.deflate",
+          "asset_sha256": "6d233698815158a0933c85f76d0eecb4aa65cf6537edf07673ed04729dd123a0"
+        }
+      ],
+      "commit": "e3a3d4c57d5ecc01453a575621882a384c1995a3",
+      "release": "v4.1",
+      "archive": {
+        "url": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+        "sha256": "9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e"
+      },
+      "raw_bytes": 1674752,
+      "embedded_bytes": 822257
+    },
+    {
+      "key": "opensans",
+      "name": "Open Sans",
+      "category": "Sans Serif",
+      "repo": "https://github.com/googlefonts/opensans",
+      "license": {
+        "spdx": "OFL-1.1",
+        "file": "licenses/OpenSans-OFL.txt",
+        "sha256": "01cd5ffb3a528c219a86e49a814c6c53bd8a69b9a3c305dd237074ba1c811af7"
+      },
+      "faces": [
+        {
+          "role": "regular",
+          "style": "Regular",
+          "weight": 400,
+          "source": "https://raw.githubusercontent.com/googlefonts/opensans/6cbc400d4855abee59d85c4ed871d510399bce7b/fonts/ttf/OpenSans-Regular.ttf",
+          "upstream_sha256": "c53aceea2dcf5b4098099c0c4d0a061d17e178a049317b42a422b1a9f7f8eb59",
+          "raw_bytes": 147528,
+          "embedded_bytes": 84861,
+          "deflate_bytes": 84857,
+          "deflate_sha256": "9c565bb059adbcdc6254d46c7721322945cbcad60a418c5c2e42af0da309c363",
+          "asset": "assets/fonts/opensans/regular.deflate",
+          "asset_sha256": "a2b36192b62fe6be94c74fe716ac6ddde4393e129a7c2aaee4026a5331885192"
+        },
+        {
+          "role": "bold",
+          "style": "Bold",
+          "weight": 700,
+          "source": "https://raw.githubusercontent.com/googlefonts/opensans/6cbc400d4855abee59d85c4ed871d510399bce7b/fonts/ttf/OpenSans-Bold.ttf",
+          "upstream_sha256": "27da758f4dcac9a65abe914c13b463b42982b9909bc65713424099f4810bd1e6",
+          "raw_bytes": 147264,
+          "embedded_bytes": 82955,
+          "deflate_bytes": 82951,
+          "deflate_sha256": "9213dbc8f9ecdc920733c10f4ec9359f7af1453119629dd6f964ca6de87a345f",
+          "asset": "assets/fonts/opensans/bold.deflate",
+          "asset_sha256": "6332ae1c7ec8528a83360b3e3b92a29ba3e889f48c838359aa7b75eebee4c10e"
+        },
+        {
+          "role": "italic",
+          "style": "Italic",
+          "weight": 400,
+          "source": "https://raw.githubusercontent.com/googlefonts/opensans/6cbc400d4855abee59d85c4ed871d510399bce7b/fonts/ttf/OpenSans-Italic.ttf",
+          "upstream_sha256": "93bc1bb6abf4e6b7c75d7131714061d5b57cc478abcabe4cb3519bb38fb917aa",
+          "raw_bytes": 153256,
+          "embedded_bytes": 88192,
+          "deflate_bytes": 88188,
+          "deflate_sha256": "bc8e67cdbb329edebdad893672a9164c97ecb2af4f9a57cf614281a93d64a6a7",
+          "asset": "assets/fonts/opensans/italic.deflate",
+          "asset_sha256": "a559a2c21aab6ebc9ea8d6316af7dc4462eaf6e7a7d8c201852770b6d8f19bdf"
+        },
+        {
+          "role": "bold-italic",
+          "style": "Bold Italic",
+          "weight": 700,
+          "source": "https://raw.githubusercontent.com/googlefonts/opensans/6cbc400d4855abee59d85c4ed871d510399bce7b/fonts/ttf/OpenSans-BoldItalic.ttf",
+          "upstream_sha256": "d672a770037104b6af45e1336b3d3c1729c8aea940f81e010f5a8a7319c29a21",
+          "raw_bytes": 153308,
+          "embedded_bytes": 85737,
+          "deflate_bytes": 85733,
+          "deflate_sha256": "ea31c2c8b63edc4abc78df41145ebcfdd8ff90c52367bab899234f903b0046fb",
+          "asset": "assets/fonts/opensans/bold-italic.deflate",
+          "asset_sha256": "e3bebcc26250fd1d9a6915ee2954ac7cbe3a3647e999b20154df1db8bb8e22c9"
+        }
+      ],
+      "branch": "main",
+      "commit": "6cbc400d4855abee59d85c4ed871d510399bce7b",
+      "raw_bytes": 601356,
+      "embedded_bytes": 341745
+    },
+    {
+      "key": "atkinson",
+      "name": "Atkinson Hyperlegible",
+      "category": "Sans Serif",
+      "repo": "https://github.com/google/fonts",
+      "license": {
+        "spdx": "OFL-1.1",
+        "file": "licenses/AtkinsonHyperlegible-OFL.txt",
+        "sha256": "f32d22b3908fcad2c86a74000614ec22e6a7f66ea7e867e616026a27aebdc143"
+      },
+      "faces": [
+        {
+          "role": "regular",
+          "style": "Regular",
+          "weight": 400,
+          "source": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/atkinsonhyperlegible/AtkinsonHyperlegible-Regular.ttf",
+          "upstream_sha256": "7fb917c89019896d0b52ee84b7cbb3304c18cb90b19a62f5e32712bd23e97669",
+          "raw_bytes": 54348,
+          "embedded_bytes": 29336,
+          "deflate_bytes": 29332,
+          "deflate_sha256": "1e797bc9c19372493f934e46e388bdab5d41670dfc6565e7df4cf1cedb3172a6",
+          "asset": "assets/fonts/atkinson/regular.deflate",
+          "asset_sha256": "cf615fe62c6a3f58979afc3d6a48ecc568b7983fb6f07a356685d98fd0dcb91d"
+        },
+        {
+          "role": "bold",
+          "style": "Bold",
+          "weight": 700,
+          "source": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/atkinsonhyperlegible/AtkinsonHyperlegible-Bold.ttf",
+          "upstream_sha256": "5a3b0c8cc8ca545155150b4512a1fa248298df121c50d6557e651e61fbdab92f",
+          "raw_bytes": 55256,
+          "embedded_bytes": 30115,
+          "deflate_bytes": 30111,
+          "deflate_sha256": "21dc79ff772b921c1d91a0d4b7c1cacbd7cf895e53cc32a22279a5dad3f676ef",
+          "asset": "assets/fonts/atkinson/bold.deflate",
+          "asset_sha256": "16843eb2fdcb6fd2ad272767078b3e3256ee012cc252a8731e6d2f0e719b32c9"
+        },
+        {
+          "role": "italic",
+          "style": "Italic",
+          "weight": 400,
+          "source": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/atkinsonhyperlegible/AtkinsonHyperlegible-Italic.ttf",
+          "upstream_sha256": "021beda4d3c6edfc78872e436d74009f9a1bcb294331908fe5747c61d3dcc514",
+          "raw_bytes": 54892,
+          "embedded_bytes": 31459,
+          "deflate_bytes": 31455,
+          "deflate_sha256": "d28a41e9af10f51dd12eb6c137c1a002534b0a714f9036a709f39c94644b04ed",
+          "asset": "assets/fonts/atkinson/italic.deflate",
+          "asset_sha256": "b749791eaf1604c2c6cc0063b45c9a9c082fe658c8a7e28b7bf9121b2120eb50"
+        },
+        {
+          "role": "bold-italic",
+          "style": "Bold Italic",
+          "weight": 700,
+          "source": "https://raw.githubusercontent.com/google/fonts/d50d12f162efc7bde4ce60f64b03949c56c9f317/ofl/atkinsonhyperlegible/AtkinsonHyperlegible-BoldItalic.ttf",
+          "upstream_sha256": "7a46f1b0ef2f64b61065c1a6b5a11fcb9b019b44062d88ba121a083cc39e86bf",
+          "raw_bytes": 55288,
+          "embedded_bytes": 31889,
+          "deflate_bytes": 31885,
+          "deflate_sha256": "ef658e7643c97a4b598af6206bd9b624d34d1fc9864cd79799087fe8955bc2dc",
+          "asset": "assets/fonts/atkinson/bold-italic.deflate",
+          "asset_sha256": "4956824cdc387d32ee81a7ddb657eca9ba6e8574d5de92732da48d23b5638688"
+        }
+      ],
+      "branch": "main",
+      "commit": "d50d12f162efc7bde4ce60f64b03949c56c9f317",
+      "raw_bytes": 219784,
+      "embedded_bytes": 122799
+    }
+  ],
+  "totals": {
+    "families": 7,
+    "faces": 28,
+    "raw_bytes": 8265972,
+    "embedded_bytes": 3947329,
+    "deflate_bytes": 3947217
+  }
+}
