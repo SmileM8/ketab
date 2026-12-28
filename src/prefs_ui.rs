@@ -4,12 +4,12 @@
 //! [`PrefsOutcome`]. It never saves, opens dialogs, imports fonts or touches
 //! files; the caller owns those side effects.
 
+use crate::fonts::{builtin_label, bundled, is_builtin_key, BUNDLED_FONTS, GENERIC_FONTS};
 use crate::settings::{AppSettings, CustomFont, PerformanceMode};
 use crate::theme::{mix_rgb, ThemeColors, ThemePreset};
 use eframe::egui;
 use std::path::Path;
 
-const BUILTIN_FONTS: [(&str, &str); 3] = [("serif", "Serif"), ("sans", "Sans Serif"), ("mono", "Monospace")];
 const DEFAULT_SCROLL_SPEED: f32 = 1.8;
 const LABEL_COL_W: f32 = 124.0;
 const SLIDER_VALUE_RESERVE: f32 = 82.0;
@@ -27,7 +27,7 @@ pub enum PrefsAction {
     OpenDataFolder,
 }
 
-#[derive(Default, Clone, Debug)]
+#[derive(Default, Clone, Debug, PartialEq)]
 pub struct PrefsOutcome {
     pub changed: bool,
     pub typography_changed: bool,
@@ -281,13 +281,24 @@ impl PrefsUi {
                     .selected_text(egui::RichText::new(shown).color(rgb(colors.text)))
                     .width(combo_w)
                     .show_ui(ui, |ui| {
-                        for (key, title) in BUILTIN_FONTS {
+                        for (key, title) in GENERIC_FONTS {
                             if ui.selectable_label(family_matches(&settings.font.family, key), title).clicked() {
                                 chosen_family = Some(key.to_owned());
                             }
                         }
+                        ui.separator();
+                        menu_heading(ui, "Bundled reading fonts");
+                        for entry in &BUNDLED_FONTS {
+                            let response = ui
+                                .selectable_label(family_matches(&settings.font.family, entry.key), entry.label)
+                                .on_hover_text(format!("{} — {}. Bundled with Ketab; works offline.", entry.category, entry.blurb));
+                            if response.clicked() {
+                                chosen_family = Some(entry.key.to_owned());
+                            }
+                        }
                         if !settings.font.custom.is_empty() {
                             ui.separator();
+                            menu_heading(ui, "Your fonts");
                             for entry in &settings.font.custom {
                                 let key = format!("custom:{}", entry.id);
                                 let name = if entry.name.trim().is_empty() { "Custom font" } else { entry.name.trim() };
@@ -310,6 +321,13 @@ impl PrefsUi {
                     out.typography_changed = true;
                     out.changed = true;
                 }
+            }
+            if let Some(entry) = bundled(&settings.font.family) {
+                caption(
+                    ui,
+                    colors,
+                    &format!("{} · {}. Bundled with Ketab — works offline, no install needed.", entry.category, entry.blurb),
+                );
             }
             if let Some(entry) = selected_custom(&settings.font.family, &settings.font.custom) {
                 let id = entry.id.clone();
@@ -515,17 +533,18 @@ fn reset_custom_to_day(settings: &mut AppSettings) -> bool {
     true
 }
 
-/// Whether `stored` refers to the same font as a combo key ("serif", "sans",
-/// "mono" or "custom:<id>"). Bare custom ids written by older versions match.
+/// Whether `stored` refers to the same font as a combo key (a generic key, a
+/// bundled family key or "custom:<id>"). Bare custom ids written by older
+/// versions match only when they are not also the key of a built-in family.
 fn family_matches(stored: &str, key: &str) -> bool {
     match key.strip_prefix("custom:") {
-        Some(id) => stored == key || stored == id,
+        Some(id) => stored == key || (stored == id && !is_builtin_key(stored)),
         None => stored == key,
     }
 }
 
 fn selected_custom<'a>(family: &str, custom: &'a [CustomFont]) -> Option<&'a CustomFont> {
-    if BUILTIN_FONTS.iter().any(|(key, _)| *key == family) {
+    if is_builtin_key(family) {
         return None;
     }
     let id = family.strip_prefix("custom:").unwrap_or(family);
@@ -536,16 +555,19 @@ fn selected_custom<'a>(family: &str, custom: &'a [CustomFont]) -> Option<&'a Cus
 }
 
 fn family_display_name<'a>(family: &'a str, custom: &'a [CustomFont]) -> &'a str {
-    for (key, label) in BUILTIN_FONTS {
-        if family == key {
-            return label;
-        }
+    if let Some(label) = builtin_label(family) {
+        return label;
     }
     match selected_custom(family, custom) {
         Some(entry) if !entry.name.trim().is_empty() => entry.name.as_str(),
         Some(_) => "Custom font",
         None => "Unavailable font",
     }
+}
+
+/// Non-interactive group heading inside the font drop-down.
+fn menu_heading(ui: &mut egui::Ui, text: &str) {
+    let _ = ui.add(egui::Label::new(egui::RichText::new(text).size(11.0).strong()).selectable(false));
 }
 
 fn elide(text: &str, max_chars: usize) -> String {
@@ -827,6 +849,82 @@ mod tests {
         let _ = ctx.run(input, |ctx| run(ctx));
     }
 
+    fn text_rects(output: &egui::FullOutput, wanted: &str) -> Vec<egui::Rect> {
+        fn walk(shape: &egui::epaint::Shape, wanted: &str, out: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => {
+                    if text.galley.text() == wanted {
+                        out.push(egui::Rect::from_min_size(text.pos, text.galley.size()));
+                    }
+                }
+                egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, wanted, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, wanted, &mut out);
+        }
+        out
+    }
+
+    fn painted_text(output: &egui::FullOutput) -> String {
+        fn walk(shape: &egui::epaint::Shape, out: &mut String) {
+            match shape {
+                egui::epaint::Shape::Text(text) => {
+                    out.push_str(text.galley.text());
+                    out.push('\n');
+                }
+                egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
+                _ => {}
+            }
+        }
+        let mut out = String::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// One rendered Settings frame at a fresh synthetic time; `font_label` is
+    /// deliberately not a catalogue label so painted font names are unambiguous.
+    fn settings_frame(
+        ctx: &egui::Context,
+        screen: egui::Rect,
+        time: &mut f64,
+        prefs: &mut PrefsUi,
+        s: &mut AppSettings,
+        open: &mut bool,
+        events: Vec<egui::Event>,
+    ) -> (PrefsOutcome, egui::FullOutput) {
+        *time += 1.0 / 60.0;
+        let colors = s.colors();
+        let mut outcome = PrefsOutcome::default();
+        let output = ctx.run(
+            egui::RawInput { screen_rect: Some(screen), time: Some(*time), predicted_dt: 1.0 / 60.0, events, ..Default::default() },
+            |ctx| {
+                outcome = prefs.show(ctx, open, s, &colors, "Preview label", Path::new(r"C:\Users\Example\AppData\Roaming\Ketab"), None);
+            },
+        );
+        (outcome, output)
+    }
+
+    fn click_settings(
+        ctx: &egui::Context,
+        screen: egui::Rect,
+        time: &mut f64,
+        prefs: &mut PrefsUi,
+        s: &mut AppSettings,
+        open: &mut bool,
+        pos: egui::Pos2,
+    ) -> (PrefsOutcome, egui::FullOutput) {
+        let _ = settings_frame(ctx, screen, time, prefs, s, open, vec![egui::Event::PointerMoved(pos)]);
+        let press = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::default() };
+        let _ = settings_frame(ctx, screen, time, prefs, s, open, vec![press.clone()]);
+        let release = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::default() };
+        settings_frame(ctx, screen, time, prefs, s, open, vec![release])
+    }
+
     #[test]
     fn outcome_default_is_inert() {
         let out = PrefsOutcome::default();
@@ -947,13 +1045,27 @@ mod tests {
 
     #[test]
     fn font_family_keys_and_removal_ids() {
-        let custom = vec![test_font("vazir_1234", "Vazirmatn"), test_font("book", "Bookerly")];
-        for (key, label) in BUILTIN_FONTS {
+        let custom = vec![test_font("vazir_1234", "Vazirmatn"), test_font("book", "Bookerly"), test_font("lora", "My Imported Lora")];
+        for (key, label) in crate::fonts::BUILTIN_FONTS {
             assert!(family_matches(key, key));
             assert_eq!(family_display_name(key, &custom), label);
             assert!(selected_custom(key, &custom).is_none());
             assert!(!family_matches(key, "custom:vazir_1234"));
+            for entry in &custom {
+                assert!(!family_matches(key, &format!("custom:{}", entry.id)), "{key} is a built-in, never a custom id");
+            }
         }
+        // Bundled families appear with their catalogue labels in catalogue order.
+        let bundled_pairs: Vec<(&str, &str)> = BUNDLED_FONTS.iter().map(|entry| (entry.key, entry.label)).collect();
+        assert_eq!(crate::fonts::BUILTIN_FONTS[GENERIC_FONTS.len()..], bundled_pairs[..]);
+        assert_eq!(family_display_name("lora", &custom), "Lora");
+        assert_eq!(family_display_name("custom:lora", &custom), "My Imported Lora");
+        // A legacy bare custom id that now names a bundled family resolves to
+        // the built-in and is not offered as a removable custom selection.
+        assert!(!family_matches("lora", "custom:lora"));
+        assert!(family_matches("custom:lora", "custom:lora"));
+        assert!(selected_custom("custom:lora", &custom).is_some());
+        assert!(selected_custom("lora", &custom).is_none());
         let key = "custom:vazir_1234";
         assert!(family_matches(key, key));
         assert!(family_matches("vazir_1234", key), "bare ids saved by older versions match");
@@ -1073,5 +1185,73 @@ mod tests {
         assert!(rect.width() <= screen.width(), "window wider than the screen: {rect:?}");
         assert!(rect.height() <= screen.height(), "window is taller than the 420 px screen: {rect:?}");
         assert!(rect.top() >= 0.0 && rect.bottom() <= screen.height(), "window is off screen vertically: {rect:?}");
+    }
+
+    #[test]
+    fn settings_selector_lists_and_selects_bundled_reading_fonts() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 1000.0));
+        let mut prefs = PrefsUi::new();
+        let mut s = AppSettings::default();
+        let mut open = true;
+        let mut time = 10.0;
+        for _ in 0..6 {
+            let (outcome, _) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, vec![]);
+            assert!(open);
+            assert_eq!(outcome, PrefsOutcome::default(), "drawing Settings must not edit anything");
+        }
+        let before = s.clone();
+        // Scroll the Settings contents down to the Reading section, where the
+        // EPUB font-family selector lives.
+        let pointer = screen.center();
+        let _ = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, vec![egui::Event::PointerMoved(pointer)]);
+        for _ in 0..3 {
+            let wheel = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -160.0),
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, vec![wheel]);
+        }
+        // Let egui's smooth-scroll animation finish so the row stays put
+        // between the click frames below.
+        let mut settled = None;
+        for _ in 0..50 {
+            let (outcome, output) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, vec![]);
+            assert!(open);
+            assert_eq!(outcome, PrefsOutcome::default(), "drawing Settings must not edit anything");
+            settled = Some(output);
+        }
+        let settled = settled.unwrap();
+        // Open the font-family drop-down from the selected generic family.
+        let combo = text_rects(&settled, "Serif").first().expect("selected family painted in the combo").center();
+        let (outcome, _) = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, combo);
+        assert!(open && outcome == PrefsOutcome::default());
+        let (_, menu) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, vec![]);
+        let painted = painted_text(&menu);
+        for wanted in ["Sans Serif", "Monospace", "Bundled reading fonts", "Lora", "Literata", "EB Garamond"] {
+            assert!(text_rects(&menu, wanted).len() >= 1, "{wanted:?} should be painted in the Settings font menu:\n{painted}");
+        }
+        let lora = text_rects(&menu, "Lora").first().expect("Lora menu item").center();
+        let (outcome, _) = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, lora);
+        assert!(open, "Settings stays open after choosing a bundled font");
+        assert!(outcome.changed && outcome.typography_changed);
+        assert_eq!(s.font.family, "lora");
+        assert_eq!(s.font.custom, before.font.custom, "choosing a bundled font never touches imported fonts");
+        // The selection sticks, the menu closes, and the bundled-family caption appears.
+        let mut after = None;
+        for _ in 0..4 {
+            let (outcome, output) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, vec![]);
+            assert_eq!(outcome, PrefsOutcome::default());
+            after = Some(output);
+        }
+        let after = after.unwrap();
+        assert!(!ctx.memory(|memory| memory.any_popup_open()), "the font drop-down closes after choosing Lora");
+        assert!(text_rects(&after, "Lora").len() >= 1, "the combo shows the chosen bundled family");
+        let painted = painted_text(&after);
+        assert!(painted.contains("Bundled with Ketab"), "bundled-family caption should explain offline availability:\n{painted}");
+        assert!(painted.contains("Contemporary serif with calligraphic warmth"), "caption should describe the selected family");
+        assert_eq!(s.font.family, "lora");
     }
 }

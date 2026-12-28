@@ -6,13 +6,13 @@
 //! The window fade is UI-only state kept in [`TextSettingsUi`] and is
 //! deliberately not persisted in settings.
 
+use crate::fonts::{builtin_label, is_builtin_key, BUNDLED_FONTS, GENERIC_FONTS};
 use crate::settings::{
     clamp_finite, AppSettings, CustomFont, DEFAULT_FLOW_SIDE_PADDING, MAX_FLOW_SIDE_PADDING, MIN_FLOW_SIDE_PADDING,
 };
 use crate::theme::{luma, mix_rgb, ThemeColors};
 use eframe::egui;
 
-const BUILTIN_FONTS: [(&str, &str); 3] = [("serif", "Serif"), ("sans", "Sans Serif"), ("mono", "Monospace")];
 const DEFAULT_FAMILY: &str = "serif";
 const DEFAULT_SIZE: f32 = 30.0;
 const DEFAULT_LINE_SPACING: f32 = 1.42;
@@ -401,17 +401,18 @@ fn reset_typography(settings: &mut AppSettings) -> TextSettingsOutcome {
     TextSettingsOutcome { changed: true, typography_changed: typography_differs }
 }
 
-/// Whether `stored` refers to the same font as a combo key ("serif", "sans",
-/// "mono" or "custom:<id>"). Bare custom ids written by older versions match.
+/// Whether `stored` refers to the same font as a combo key (a generic key, a
+/// bundled family key or "custom:<id>"). Bare custom ids written by older
+/// versions match only when they are not also the key of a built-in family.
 fn family_matches(stored: &str, key: &str) -> bool {
     match key.strip_prefix("custom:") {
-        Some(id) => stored == key || stored == id,
+        Some(id) => stored == key || (stored == id && !is_builtin_key(stored)),
         None => stored == key,
     }
 }
 
 fn family_selectable(key: &str, custom: &[CustomFont]) -> bool {
-    if BUILTIN_FONTS.iter().any(|(name, _)| *name == key) { return true; }
+    if is_builtin_key(key) { return true; }
     match key.strip_prefix("custom:") {
         Some(id) => custom.iter().any(|entry| !id.is_empty() && entry.id == id),
         None => false,
@@ -419,15 +420,15 @@ fn family_selectable(key: &str, custom: &[CustomFont]) -> bool {
 }
 
 fn selected_custom<'a>(family: &str, custom: &'a [CustomFont]) -> Option<&'a CustomFont> {
-    if BUILTIN_FONTS.iter().any(|(key, _)| *key == family) { return None; }
+    if is_builtin_key(family) { return None; }
     let id = family.strip_prefix("custom:").unwrap_or(family);
     if id.is_empty() { return None; }
     custom.iter().find(|entry| entry.id == id)
 }
 
 fn family_display_name<'a>(family: &'a str, custom: &'a [CustomFont]) -> &'a str {
-    for (key, label) in BUILTIN_FONTS {
-        if family == key { return label; }
+    if let Some(label) = builtin_label(family) {
+        return label;
     }
     match selected_custom(family, custom) {
         Some(entry) if !entry.name.trim().is_empty() => entry.name.trim(),
@@ -524,11 +525,20 @@ fn font_family_row(
         let combo = egui::ComboBox::from_id_salt("ketab_text_settings_font_family")
             .selected_text(selected).width((ui.available_width() - 2.0).max(140.0))
             .show_ui(ui, |ui| {
-                for (key, title) in BUILTIN_FONTS {
+                for (key, title) in GENERIC_FONTS {
                     if ui.selectable_label(family_matches(current, key), title).clicked() { *chosen = Some(key.to_owned()); }
+                }
+                ui.separator();
+                menu_heading(ui, "Bundled reading fonts");
+                for entry in &BUNDLED_FONTS {
+                    let response = ui
+                        .selectable_label(family_matches(current, entry.key), entry.label)
+                        .on_hover_text(format!("{} — {}. Bundled with Ketab; works offline.", entry.category, entry.blurb));
+                    if response.clicked() { *chosen = Some(entry.key.to_owned()); }
                 }
                 if !custom.is_empty() {
                     ui.separator();
+                    menu_heading(ui, "Your fonts");
                     for entry in custom {
                         let key = format!("custom:{}", entry.id);
                         let name = if entry.name.trim().is_empty() { "Custom font" } else { entry.name.trim() };
@@ -544,6 +554,11 @@ fn font_family_row(
         }
     });
     open_popup
+}
+
+/// Non-interactive group heading inside a font drop-down.
+fn menu_heading(ui: &mut egui::Ui, text: &str) {
+    let _ = ui.add(egui::Label::new(egui::RichText::new(text).size(11.0).strong()).selectable(false));
 }
 
 fn font_caption(ui: &mut egui::Ui, colors: &ThemeColors, font_label: &str, family: &str, custom: &[CustomFont]) {
@@ -1017,6 +1032,44 @@ mod tests {
         canonical.family = "custom:vazir".into();
         assert_eq!(apply_changes(&mut settings, &canonical), TextSettingsOutcome::default());
         assert_eq!(settings.font.family, "vazir");
+
+        // Every generic and bundled reading family is selectable out of the box
+        // and displays its catalogue label.
+        for (key, label) in crate::fonts::BUILTIN_FONTS {
+            assert!(family_selectable(key, &[]), "{key} must be selectable without custom fonts");
+            assert_eq!(family_display_name(key, &[]), label);
+            assert!(selected_custom(key, &settings.font.custom).is_none());
+            let mut draft = TypographyDraft::from_settings(&settings);
+            draft.family = key.into();
+            assert_eq!(apply_changes(&mut settings, &draft), TextSettingsOutcome { changed: true, typography_changed: true });
+            assert_eq!(settings.font.family, key);
+        }
+        // A bundled key is never confused with a custom font that shares its id;
+        // only the "custom:" spelling selects the imported face.
+        let colliding = vec![font("lora", "My Imported Lora")];
+        assert!(family_selectable("lora", &colliding));
+        assert!(family_selectable("custom:lora", &colliding));
+        assert!(!family_selectable("custom:lora", &[]));
+        assert_eq!(family_display_name("lora", &colliding), "Lora");
+        assert_eq!(family_display_name("custom:lora", &colliding), "My Imported Lora");
+        assert!(selected_custom("lora", &colliding).is_none());
+        assert_eq!(selected_custom("custom:lora", &colliding).map(|entry| entry.name.as_str()), Some("My Imported Lora"));
+        assert!(family_matches("lora", "lora"));
+        assert!(!family_matches("custom:lora", "lora"));
+        assert!(family_matches("custom:lora", "custom:lora"));
+        assert!(!family_matches("lora", "custom:lora"), "a built-in key must not match a colliding custom entry");
+        settings.font.custom = colliding;
+        settings.font.family = "serif".into();
+        let mut draft = TypographyDraft::from_settings(&settings);
+        draft.family = "lora".into();
+        assert!(apply_changes(&mut settings, &draft).typography_changed);
+        assert_eq!(settings.font.family, "lora");
+        draft.family = "custom:lora".into();
+        assert!(apply_changes(&mut settings, &draft).typography_changed);
+        assert_eq!(settings.font.family, "custom:lora");
+        draft.family = "lora".into();
+        assert!(apply_changes(&mut settings, &draft).typography_changed);
+        assert_eq!(settings.font.family, "lora");
     }
 
     #[test]
@@ -1383,6 +1436,36 @@ mod tests {
         assert!(settled.open);
         assert!(!h.ctx.memory(|memory| memory.any_popup_open()), "reopening the text popup must not resurrect the old font menu");
         assert!(text_rects(&settled.output, "Sans Serif").is_empty(), "drop-down items must not be painted after reopening");
+    }
+
+    #[test]
+    fn font_dropdown_offers_and_selects_bundled_reading_fonts() {
+        let mut h = PopupHarness::new(ThemePreset::Day, 900.0, 700.0);
+        h.open = true;
+        let _ = h.step(vec![]);
+        let settled = h.settle();
+        // Open the Font family drop-down from the selected generic family.
+        let opened = h.click(center_of(&settled.output, "Serif"));
+        assert!(opened.open);
+        let menu = h.step(vec![]);
+        assert!(menu.open);
+        let painted = painted_text(&menu.output);
+        // Generic families remain first, followed by the bundled group heading
+        // and the new families by display name.
+        for wanted in ["Serif", "Sans Serif", "Monospace", "Bundled reading fonts", "Lora", "Literata", "EB Garamond"] {
+            assert!(text_rects(&menu.output, wanted).len() >= 1, "{wanted:?} should be painted in the open menu:\n{painted}");
+        }
+        // Selecting a bundled family updates settings and keeps the popup open.
+        let lora = center_of(&menu.output, "Lora");
+        let picked = h.click(lora);
+        assert!(picked.open, "choosing a bundled font must not dismiss the text popup");
+        assert_eq!(picked.outcome, TextSettingsOutcome { changed: true, typography_changed: true });
+        assert_eq!(h.settings.font.family, "lora");
+        let after = h.settle();
+        assert!(after.open);
+        assert!(!h.ctx.memory(|memory| memory.any_popup_open()), "the drop-down closes after picking Lora");
+        assert!(text_rects(&after.output, "Lora").len() >= 1, "the selected bundled family is shown in the compact combo");
+        assert!(text_rects(&after.output, "Bundled reading fonts").is_empty(), "drop-down items are not painted once closed");
     }
 
     #[test]

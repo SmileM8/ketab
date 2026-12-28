@@ -45,7 +45,12 @@ impl Default for CustomFont {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FontSettings {
-    /// `"serif"`, `"sans"`, `"mono"` or a `CustomFont::id`.
+    /// `"serif"`, `"sans"`, `"mono"`, a bundled reading-family key (for example
+    /// `"lora"` or `"atkinson"`), or a `CustomFont::id`.
+    ///
+    /// A bare key is always the built-in family of that name; only the
+    /// `"custom:<id>"` form selects an imported font whose id happens to match a
+    /// built-in key (legacy bare custom ids still work when they are not built-in).
     pub family: String,
     /// Body text size in EPUB page units (page width is 1000 units).
     pub size: f32,
@@ -84,7 +89,10 @@ impl FontSettings {
         self.custom.retain(|f| !f.id.is_empty() && !f.file.is_empty());
         let mut seen = std::collections::HashSet::new();
         self.custom.retain(|f| seen.insert(f.id.clone()));
-        if self.family.starts_with("custom:") || !matches!(self.family.as_str(), "serif" | "sans" | "mono") {
+        // Built-in keys (generic and bundled) always validate on their own. A
+        // bundled key never selects a custom entry, even one with the same id;
+        // only the "custom:" prefix addresses an imported font.
+        if self.family.starts_with("custom:") || !crate::fonts::is_builtin_key(&self.family) {
             let id = self.family.strip_prefix("custom:").unwrap_or(&self.family);
             if !self.custom.iter().any(|f| f.id == id) {
                 self.family = "serif".into();
@@ -468,5 +476,68 @@ mod tests {
         f.family = "abc".into();
         f.clamp();
         assert_eq!(f.family, "abc");
+    }
+
+    #[test]
+    fn bundled_family_keys_survive_clamp_save_load_and_never_alias_custom_ids() {
+        use crate::fonts::{BUNDLED_FONTS, BUILTIN_FONTS, GENERIC_FONTS};
+        assert_eq!(BUILTIN_FONTS.len(), GENERIC_FONTS.len() + BUNDLED_FONTS.len());
+        let path = std::env::temp_dir().join(format!("ketab-bundled-font-settings-test-{}/settings.json", std::process::id()));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+
+        for (key, label) in BUILTIN_FONTS {
+            // Built-in keys validate on their own, with no custom font installed.
+            let clean = FontSettings { family: key.into(), ..Default::default() };
+            let mut clamped = clean.clone();
+            clamped.clamp();
+            assert_eq!(clamped.family, key, "{key} ({label}) must survive clamp");
+            // Settings round-trip through JSON and disk unchanged.
+            let app = AppSettings {
+                font: FontSettings { family: key.into(), size: 39.0, line_spacing: 1.7, letter_spacing: 0.25, paragraph_spacing: 9.0, ..Default::default() },
+                ..Default::default()
+            };
+            app.save_to(&path).unwrap();
+            let loaded = AppSettings::load_from(&path);
+            assert_eq!(loaded, app, "{key} must survive save/load");
+            let json = serde_json::to_value(&app).unwrap();
+            assert_eq!(json["font"]["family"], key);
+
+            // A hand-edited/legacy custom entry whose id equals a built-in key
+            // never hijacks the bare built-in key.
+            let colliding = FontSettings {
+                family: key.into(),
+                custom: vec![CustomFont { id: key.into(), name: "My Imported Font".into(), file: "imported.ttf".into() }],
+                ..Default::default()
+            };
+            let mut colliding_clean = colliding.clone();
+            colliding_clean.clamp();
+            assert_eq!(colliding_clean.family, key, "{key} must stay the built-in when a custom id collides");
+            let loaded_colliding = AppSettings { font: colliding, ..Default::default() };
+            loaded_colliding.save_to(&path).unwrap();
+            assert_eq!(AppSettings::load_from(&path).font.family, key);
+        }
+
+        // "custom:lora" only selects an imported font with id "lora" when that
+        // entry is installed; without it the reference is dangling and repaired.
+        let mut dangling = FontSettings { family: "custom:lora".into(), ..Default::default() };
+        dangling.clamp();
+        assert_eq!(dangling.family, "serif");
+        let imported = vec![CustomFont { id: "lora".into(), name: "Imported Lora".into(), file: "lora.ttf".into() }];
+        let mut explicit = FontSettings { family: "custom:lora".into(), custom: imported.clone(), ..Default::default() };
+        explicit.clamp();
+        assert_eq!(explicit.family, "custom:lora", "the explicit custom: prefix still addresses an imported 'lora'");
+        // A bare "lora" written by an older version now names the bundled
+        // family, even when a colliding custom entry is installed.
+        let mut legacy_bare = FontSettings { family: "lora".into(), custom: imported, ..Default::default() };
+        legacy_bare.clamp();
+        assert_eq!(legacy_bare.family, "lora");
+
+        // Unknown, misspelled, wrongly cased or non-canonical keys are rejected.
+        for bad in ["", " ", "Lora", "lora ", " eb-garamond", "open-sans", "ebgaramond", "atkinsonhyperlegible", "custom:", "custom:missing"] {
+            let mut f = FontSettings { family: bad.into(), ..Default::default() };
+            f.clamp();
+            assert_eq!(f.family, "serif", "{bad:?} must not be accepted as a built-in family");
+        }
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 }

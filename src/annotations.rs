@@ -968,6 +968,60 @@ mod tests {
     }
 
     #[test]
+    fn bundled_typography_round_trips_and_restores_for_notes_and_bookmarks() {
+        use crate::fonts::BUNDLED_FONTS;
+        for entry in &BUNDLED_FONTS {
+            let original = FontSettings {
+                family: entry.key.into(),
+                size: 41.0,
+                line_spacing: 1.85,
+                letter_spacing: 0.4,
+                paragraph_spacing: 11.0,
+                custom: Vec::new(),
+            };
+            let saved = SavedTypography::from_font_settings(&original);
+            assert_eq!(saved.family, entry.key);
+            // Mark contexts (the payload stored with every note/bookmark) are
+            // plain JSON; the bundled family key and numbers survive the trip.
+            let context = MarkContext::new(Some(saved.clone()), Some("epub:flow:v1:para=3:word=9:y=0.125".into()));
+            let json = serde_json::to_string(&context).unwrap();
+            let reloaded: MarkContext = serde_json::from_str(&json).unwrap();
+            assert_eq!(reloaded, context);
+            let restored = reloaded.typography.expect("bundled typography survives JSON");
+            assert_eq!(restored, saved);
+
+            // Returning to the note/bookmark restores the bundled family and
+            // every numeric setting, not the generic serif fallback.
+            let mut target = FontSettings {
+                family: "serif".into(),
+                size: 18.0,
+                line_spacing: 1.0,
+                letter_spacing: -1.0,
+                paragraph_spacing: 0.0,
+                custom: Vec::new(),
+            };
+            restored.apply_to(&mut target);
+            assert_eq!(target, original, "{} must be restored exactly", entry.key);
+
+            // A bare bundled key always restores the built-in, even when a
+            // custom entry happens to carry the same id.
+            let colliding = vec![CustomFont { id: entry.key.into(), name: "Imported".into(), file: "imported.ttf".into() }];
+            let mut with_collision = FontSettings { family: "sans".into(), custom: colliding, ..Default::default() };
+            restored.apply_to(&mut with_collision);
+            assert_eq!(with_collision.family, entry.key);
+            // The explicit custom:<id> spelling stays distinct: it restores the
+            // imported font when installed and falls back to serif when absent.
+            let custom_saved = SavedTypography { family: format!("custom:{}", entry.key), ..SavedTypography::default() };
+            let mut custom_installed = FontSettings { family: "serif".into(), custom: with_collision.custom.clone(), ..Default::default() };
+            custom_saved.apply_to(&mut custom_installed);
+            assert_eq!(custom_installed.family, format!("custom:{}", entry.key));
+            let mut custom_missing = FontSettings::default();
+            custom_saved.apply_to(&mut custom_missing);
+            assert_eq!(custom_missing.family, "serif");
+        }
+    }
+
+    #[test]
     fn legacy_annotations_json_without_contexts_loads_and_resaves_without_context_maps() {
         let dir = TempDir::new("legacy-context");
         let path = dir.file("annotations.json");
