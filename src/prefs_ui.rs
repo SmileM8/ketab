@@ -148,6 +148,19 @@ impl PrefsUi {
             }
             caption(ui, colors, "Dims the entire Ketab window — title bar, toolbar, panels and page — together for comfortable reading in dark rooms. 0% turns the dimmer off.");
 
+            ui.add_space(2.0);
+            let contrast = slider_row(ui, colors, "Text contrast", |ui| {
+                ui.add(
+                    egui::Slider::new(&mut settings.text_contrast, crate::settings::MIN_TEXT_CONTRAST..=crate::settings::MAX_TEXT_CONTRAST)
+                        .suffix("%")
+                        .fixed_decimals(0),
+                )
+            });
+            if contrast {
+                out.changed = true;
+            }
+            caption(ui, colors, "Strengthens neutral book text against its paper so letters look crisper and easier to read. 0% keeps the original look; coloured artwork, photos and the interface stay unchanged.");
+
             divider(ui, colors);
             ui.label(egui::RichText::new("Custom colours").color(rgb(colors.text)).strong().size(14.0));
             caption(ui, colors, "Fine-tune every surface. Editing any colour switches to the Custom theme.");

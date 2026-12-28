@@ -579,15 +579,24 @@ impl Ketab {
 
     fn sync_theme(&mut self, ctx: &egui::Context) {
         let colors = self.settings.colors();
+        let mut repaint = false;
         if self.applied_theme != Some(colors) {
             apply_egui_theme(ctx, &colors);
-            let style = colors.render_style();
-            if style != self.applied_style {
-                self.applied_style = style;
-                // Existing tiles were rasterized in the old palette.
-                self.bump_epoch();
-            }
             self.applied_theme = Some(colors);
+            repaint = true;
+        }
+        // The raster palette can change without any theme colour changing:
+        // Text contrast edits only the effective ink endpoint. Compare it
+        // independently so cached tiles are regenerated for that case too.
+        let style = self.settings.render_style();
+        if style != self.applied_style {
+            self.applied_style = style;
+            // Existing tiles were rasterized with the old palette/contrast.
+            self.bump_epoch();
+            repaint = true;
+        }
+        if repaint {
+            ctx.request_repaint();
         }
     }
 
@@ -5463,6 +5472,42 @@ mod tests {
         // A second sync with no change must not throw away cached tiles.
         app.sync_theme(&ctx);
         assert_eq!(app.epoch, stable);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn text_contrast_refreshes_tiles_without_touching_theme_or_layout() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(sample_path()), "contrast-cache");
+        app.sync_theme(&ctx);
+        let theme_before = app.applied_theme;
+        let before = app.epoch;
+        let pages_before = app.doc.as_ref().unwrap().page_count();
+        let layout_before = app.doc.clone().unwrap();
+        app.settings.text_contrast = 50;
+        app.sync_theme(&ctx);
+        assert!(app.epoch > before, "a contrast-only edit must regenerate cached tiles");
+        assert_eq!(app.applied_style, app.settings.render_style());
+        assert_eq!(app.applied_theme, theme_before, "the chrome theme itself did not change");
+        assert_eq!(app.settings.colors(), ThemeColors::preset(crate::theme::ThemePreset::Day));
+        assert_eq!(app.doc.as_ref().unwrap().page_count(), pages_before, "contrast is rendering-only, never a reflow");
+        assert!(Arc::ptr_eq(&layout_before, app.doc.as_ref().unwrap()));
+        let stable = app.epoch;
+        app.sync_theme(&ctx);
+        assert_eq!(app.epoch, stable, "identical contrast must not invalidate twice");
+        // Dimming is a paint overlay and needs no tile work.
+        app.settings.dim_percent = 40;
+        app.sync_theme(&ctx);
+        assert_eq!(app.epoch, stable, "dimmer alone must never clear rendered tiles");
+        // Raising to pure-black ink at full strength invalidates once more.
+        app.settings.text_contrast = 100;
+        app.sync_theme(&ctx);
+        assert!(app.epoch > stable);
+        assert_eq!(app.applied_style.ink, [0, 0, 0]);
+        // Returning to the original palette restores the exact baseline style.
+        app.settings.text_contrast = 0;
+        app.sync_theme(&ctx);
+        assert_eq!(app.applied_style, app.settings.colors().render_style());
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 

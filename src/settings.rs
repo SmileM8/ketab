@@ -18,6 +18,11 @@ pub const MAX_PAGES_PER_VIEW: usize = 8;
 pub const MIN_FLOW_SIDE_PADDING: u8 = 0;
 pub const MAX_FLOW_SIDE_PADDING: u8 = 100;
 pub const DEFAULT_FLOW_SIDE_PADDING: u8 = 100;
+/// Extra contrast applied to neutral rendered book text. `0` is the original
+/// theme palette; `100` moves ink to pure black or white for maximum clarity.
+pub const MIN_TEXT_CONTRAST: u8 = 0;
+pub const MAX_TEXT_CONTRAST: u8 = 100;
+pub const DEFAULT_TEXT_CONTRAST: u8 = 0;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -136,6 +141,9 @@ pub struct AppSettings {
     /// Whole-window dimmer, 0 = off, 75 = quite dark. Painted over the page
     /// and all chrome together so no bright frame is left around the reader.
     pub dim_percent: u8,
+    /// Rendered text contrast over the theme paper: 0 = original look,
+    /// 100 = strongest separation between neutral ink and its background.
+    pub text_contrast: u8,
     /// Mouse-wheel scroll multiplier. 1.0 was the old baseline; 1.8 is the
     /// faster default.
     pub scroll_speed: f32,
@@ -165,6 +173,7 @@ impl Default for AppSettings {
             theme: ThemePreset::Day,
             custom_theme: ThemeColors::preset(ThemePreset::Night),
             dim_percent: 0,
+            text_contrast: DEFAULT_TEXT_CONTRAST,
             scroll_speed: 1.8,
             pages_per_view: 1,
             flow_columns: 1,
@@ -183,6 +192,7 @@ impl AppSettings {
             self.version = SETTINGS_VERSION;
         }
         self.dim_percent = self.dim_percent.min(75);
+        self.text_contrast = self.text_contrast.clamp(MIN_TEXT_CONTRAST, MAX_TEXT_CONTRAST);
         self.scroll_speed = clamp_finite(self.scroll_speed, 0.25, 5.0, 1.8);
         self.pages_per_view = self.pages_per_view.clamp(MIN_PAGES_PER_VIEW, MAX_PAGES_PER_VIEW);
         self.flow_columns = self.flow_columns.clamp(MIN_PAGES_PER_VIEW, MAX_PAGES_PER_VIEW);
@@ -197,7 +207,7 @@ impl AppSettings {
 
     /// Palette passed to page rasterization.
     pub fn render_style(&self) -> RenderStyle {
-        self.colors().render_style()
+        self.colors().render_style_with_contrast(self.text_contrast)
     }
 
     /// Whole-window dimmer opacity in 0..=1.
@@ -332,6 +342,8 @@ mod tests {
         assert_eq!(s.flow_columns, 1);
         assert_eq!(s.flow_side_padding, 100);
         assert_eq!(s.flow_side_padding, DEFAULT_FLOW_SIDE_PADDING);
+        assert_eq!(s.text_contrast, 0);
+        assert_eq!(s.text_contrast, DEFAULT_TEXT_CONTRAST);
         assert!(!s.library_enabled, "library must stay opt-in");
         assert_eq!(s.theme, ThemePreset::Day);
         assert_eq!(s.dim_alpha(), 0.0);
@@ -341,6 +353,7 @@ mod tests {
     fn sanitize_clamps_and_repairs() {
         let mut s = AppSettings {
             dim_percent: 250,
+            text_contrast: 150,
             scroll_speed: f32::NAN,
             pages_per_view: 99,
             flow_columns: 0,
@@ -350,6 +363,7 @@ mod tests {
         };
         s.sanitize();
         assert_eq!(s.dim_percent, 75);
+        assert_eq!(s.text_contrast, 100);
         assert_eq!(s.scroll_speed, 1.8);
         assert_eq!(s.pages_per_view, 8);
         assert_eq!(s.flow_columns, 1);
@@ -368,6 +382,7 @@ mod tests {
         s.custom_theme.accent = [12, 34, 56];
         s.pages_per_view = 3;
         s.flow_side_padding = 42;
+        s.text_contrast = 63;
         s.font.size = 38.0;
         s.font.line_spacing = 1.8;
         s.font.letter_spacing = 0.5;
@@ -382,6 +397,7 @@ mod tests {
         assert_eq!(partial.pages_per_view, 1);
         assert_eq!(partial.flow_side_padding, 100, "older settings files get the default Flow padding");
         assert_eq!(partial.flow_columns, 1);
+        assert_eq!(partial.text_contrast, 0, "older settings files get the neutral original contrast");
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(AppSettings::load_from(&path), AppSettings::default());
         let _ = std::fs::remove_dir_all(&dir);
@@ -414,6 +430,32 @@ mod tests {
         // save_to sanitises its copy as well.
         AppSettings { flow_side_padding: 200, ..Default::default() }.save_to(&path).unwrap();
         assert_eq!(AppSettings::load_from(&path).flow_side_padding, 100);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn text_contrast_persists_clamps_and_changes_only_the_raster_style() {
+        let path = std::env::temp_dir().join(format!("ketab-text-contrast-test-{}/settings.json", std::process::id()));
+        let base_colors = AppSettings { theme: ThemePreset::LightSepia, ..Default::default() }.colors();
+        for percent in [0u8, 1, 25, 63, 100] {
+            let s = AppSettings { text_contrast: percent, theme: ThemePreset::LightSepia, ..Default::default() };
+            s.save_to(&path).unwrap();
+            let back = AppSettings::load_from(&path);
+            assert_eq!(back.text_contrast, percent, "round trip of {percent}%");
+            assert_eq!(back, s);
+            assert_eq!(back.colors(), base_colors, "text contrast must never alter chrome or theme colours");
+            assert_eq!(back.render_style(), back.colors().render_style_with_contrast(percent));
+            assert_eq!(back.dim_percent, 0, "contrast and dimmer stay independent");
+        }
+        let saved = serde_json::to_value(AppSettings { text_contrast: 42, ..Default::default() }).unwrap();
+        assert_eq!(saved["text_contrast"], serde_json::json!(42));
+        std::fs::write(&path, br#"{"text_contrast": 150}"#).unwrap();
+        assert_eq!(AppSettings::load_from(&path).text_contrast, 100);
+        let mut dirty = AppSettings { text_contrast: 101, ..Default::default() };
+        dirty.sanitize();
+        assert_eq!(dirty.text_contrast, 100);
+        AppSettings { text_contrast: 250, ..Default::default() }.save_to(&path).unwrap();
+        assert_eq!(AppSettings::load_from(&path).text_contrast, 100);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

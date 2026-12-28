@@ -1124,7 +1124,7 @@ fn build_line(spans: &[content::TextSpan], idx: &[usize], d: [f32; 2]) -> Option
 mod tests {
     use super::*;
     use crate::raster::{FillRule, Path, Pixmap};
-    use crate::theme::RenderStyle;
+    use crate::theme::{RenderStyle, ThemeColors, ThemePreset};
     use crate::toc::TocEntry;
 
     // -- helpers ------------------------------------------------------------
@@ -1314,6 +1314,57 @@ mod tests {
         // A colour with zero alpha paints nothing in either mode.
         assert_eq!(pix(&plain, 42, 16), [255, 255, 255, 255]);
         assert_eq!(pix(&themed, 42, 16), [246, 235, 211, 255]);
+    }
+
+    #[test]
+    fn text_contrast_strengthens_neutral_ink_but_never_tints_coloured_art_or_images() {
+        let scene = sample_scene();
+        let full = Rect::from_xywh(0.0, 0.0, CW as f32, CH as f32);
+        let sepia = ThemeColors::preset(ThemePreset::LightSepia);
+        let base_style = sepia.render_style();
+        let strong_style = sepia.render_style_with_contrast(100);
+        let base = scene.render_with_style(&Affine::IDENTITY, full, 1.0, CW, CH, base_style);
+        let strong = scene.render_with_style(&Affine::IDENTITY, full, 1.0, CW, CH, strong_style);
+        // Solid ink and neutral antialias/vector grey both gain separation;
+        // paper and the alpha-compositing rule stay identical.
+        assert_eq!(pix(&base, 5, 5), [66, 47, 28, 255]);
+        assert_eq!(pix(&strong, 5, 5), [0, 0, 0, 255]);
+        let grey_base = pix(&base, 15, 5);
+        let grey_strong = pix(&strong, 15, 5);
+        assert!(grey_strong[0] < grey_base[0] && grey_strong[1] < grey_base[1] && grey_strong[2] < grey_base[2], "neutral grey should move strongly toward dark ink: {grey_base:?} -> {grey_strong:?}");
+        assert_eq!(pix(&strong, 1, 1), [246, 235, 211, 255], "paper colour is preserved");
+        assert_eq!(pix(&strong, 25, 5), [246, 235, 211, 255], "white fills remain paper");
+        let half_base = pix(&base, 30, 16);
+        let half_strong = pix(&strong, 30, 16);
+        assert!(half_strong[0] < half_base[0], "half-transparent ink should be stronger too: {half_base:?} -> {half_strong:?}");
+        assert_eq!(half_strong[3], 255);
+        // Genuinely coloured fills, warm chromatic tints and both coloured and
+        // neutral photographs are byte-for-byte identical at every strength.
+        for strength in [0u8, 25, 50, 75, 100] {
+            let style = sepia.render_style_with_contrast(strength);
+            let styled = scene.render_with_style(&Affine::IDENTITY, full, 1.0, CW, CH, style);
+            for (x, y, what) in [
+                (35, 5, "red fill"),
+                (45, 5, "warm tint"),
+                (6, 16, "coloured photo"),
+                (18, 16, "neutral grey photo"),
+                (42, 16, "transparent fill"),
+            ] {
+                assert_eq!(pix(&styled, x, y), pix(&base, x, y), "{what} changed at {strength}% contrast");
+            }
+        }
+        // Dark themes brighten white ink instead of darkening it.
+        let night = ThemeColors::preset(ThemePreset::Night);
+        let dark_base = scene.render_with_style(&Affine::IDENTITY, full, 1.0, CW, CH, night.render_style());
+        let dark_strong = scene.render_with_style(&Affine::IDENTITY, full, 1.0, CW, CH, night.render_style_with_contrast(100));
+        assert_eq!(pix(&dark_base, 5, 5), [221, 214, 200, 255]);
+        assert_eq!(pix(&dark_strong, 5, 5), [255, 255, 255, 255]);
+        let dark_grey_base = pix(&dark_base, 15, 5);
+        let dark_grey_strong = pix(&dark_strong, 15, 5);
+        assert!(dark_grey_strong[0] > dark_grey_base[0], "night grey should move toward brighter ink: {dark_grey_base:?} -> {dark_grey_strong:?}");
+        assert_eq!(pix(&dark_strong, 6, 16), [20, 180, 220, 255], "coloured photo on dark theme is untouched");
+        assert_eq!(pix(&dark_strong, 18, 16), [128, 128, 128, 255], "grey photo on dark theme is untouched");
+        assert_eq!(pix(&dark_strong, 35, 5), [220, 30, 40, 255], "red fill on dark theme is untouched");
     }
 
     #[test]

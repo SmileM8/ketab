@@ -121,8 +121,35 @@ impl ThemeColors {
         }
     }
 
+    #[allow(dead_code)]
     pub fn render_style(&self) -> RenderStyle {
         RenderStyle { paper: self.paper, ink: self.ink }
+    }
+
+    /// Raster palette with the reader's text-contrast strength applied.
+    ///
+    /// `text_contrast` is 0..=100. At 0 the palette is byte-for-byte the
+    /// original theme. Increasing it moves only the ink endpoint towards pure
+    /// black (dark-on-light themes) or pure white (light-on-dark themes), using
+    /// the actual relative luminance of paper and ink rather than the chrome
+    /// background. Paper stays untouched, so sepia warmth and dark-theme
+    /// softness are preserved; antialiased edges gain separation because every
+    /// neutral shade between ink and paper is stretched with the endpoint.
+    pub fn render_style_with_contrast(&self, text_contrast: u8) -> RenderStyle {
+        let strength = text_contrast.min(100) as f32 / 100.0;
+        let ink = if strength <= 0.0 {
+            self.ink
+        } else {
+            let paper_l = relative_luminance(self.paper);
+            let ink_l = relative_luminance(self.ink);
+            let target = if paper_l > ink_l || (paper_l == ink_l && paper_l >= 0.5) {
+                [0, 0, 0]
+            } else {
+                [255, 255, 255]
+            };
+            mix_rgb(self.ink, target, strength)
+        };
+        RenderStyle { paper: self.paper, ink }
     }
 
     /// Relative luminance (0..1) used to decide whether overlays and icons
@@ -148,6 +175,26 @@ impl ThemeColors {
 /// Perceptual-ish luminance of an sRGB colour (0..1, gamma-encoded weights).
 pub fn luma(rgb: [u8; 3]) -> f32 {
     (0.2126 * rgb[0] as f32 + 0.7152 * rgb[1] as f32 + 0.0722 * rgb[2] as f32) / 255.0
+}
+
+/// WCAG relative luminance of an sRGB colour, in `0..=1`.
+pub fn relative_luminance(rgb: [u8; 3]) -> f32 {
+    fn linear(channel: u8) -> f32 {
+        let s = channel as f32 / 255.0;
+        if s <= 0.04045 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    }
+    0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+}
+
+/// WCAG contrast ratio between two opaque colours (1.0..=21.0).
+#[cfg(test)]
+pub fn contrast_ratio(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let (la, lb) = (relative_luminance(a), relative_luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 /// Blend two RGB colours; `t = 0` returns `a`, `t = 1` returns `b`.
@@ -218,5 +265,57 @@ mod tests {
         custom.accent = [1, 2, 3];
         assert_eq!(ThemeColors::resolve(ThemePreset::Custom, &custom).accent, [1, 2, 3]);
         assert_ne!(ThemeColors::resolve(ThemePreset::Day, &custom).accent, [1, 2, 3]);
+    }
+
+    #[test]
+    fn text_contrast_moves_only_ink_monotonically_and_preserves_paper() {
+        for preset in [ThemePreset::Day, ThemePreset::Night, ThemePreset::LightSepia, ThemePreset::DarkSepia] {
+            let colors = ThemeColors::preset(preset);
+            let base = colors.render_style();
+            assert_eq!(colors.render_style_with_contrast(0), base, "{preset:?}: 0% must be the original palette");
+            let mut last_ratio = contrast_ratio(base.paper, base.ink);
+            for strength in [1u8, 10, 25, 50, 75, 100] {
+                let styled = colors.render_style_with_contrast(strength);
+                assert_eq!(styled.paper, colors.paper, "{preset:?}: paper warmth must stay untouched");
+                let ratio = contrast_ratio(styled.paper, styled.ink);
+                assert!(ratio >= last_ratio - 1e-4, "{preset:?} {strength}%: contrast fell {last_ratio} -> {ratio}");
+                last_ratio = ratio;
+            }
+            let full = colors.render_style_with_contrast(100);
+            let dark_target = relative_luminance(colors.paper) > relative_luminance(colors.ink);
+            assert_eq!(full.ink, if dark_target { [0, 0, 0] } else { [255, 255, 255] }, "{preset:?}: 100% should reach the stronger endpoint");
+            assert!(contrast_ratio(full.paper, full.ink) >= 16.5, "{preset:?}: full strength must be sharply contrasted: {}", contrast_ratio(full.paper, full.ink));
+            assert_ne!(full, base);
+        }
+        // 100% targets the true opposite extreme, giving Day/Sepia black ink
+        // and Night/Dark sepia white ink.
+        assert_eq!(ThemeColors::preset(ThemePreset::LightSepia).render_style_with_contrast(100).ink, [0, 0, 0]);
+        assert_eq!(ThemeColors::preset(ThemePreset::Night).render_style_with_contrast(100).ink, [255, 255, 255]);
+        // Out-of-range hand-edited values clamp to full strength.
+        assert_eq!(ThemeColors::preset(ThemePreset::Day).render_style_with_contrast(250), ThemeColors::preset(ThemePreset::Day).render_style_with_contrast(100));
+    }
+
+    #[test]
+    fn contrast_uses_actual_ink_polarity_for_custom_palettes() {
+        let mut custom = ThemeColors::preset(ThemePreset::Day);
+        custom.paper = [30, 32, 36];
+        custom.ink = [210, 200, 180];
+        custom.app_bg = [245, 245, 245]; // light chrome must not invert the page polarity
+        let styled = custom.render_style_with_contrast(100);
+        assert_eq!(styled.ink, [255, 255, 255]);
+        assert_eq!(styled.paper, custom.paper);
+        // Tinted modern inks converge to the correct extreme without changing the paper.
+        let light = ThemeColors::render_style_with_contrast(&ThemeColors::preset(ThemePreset::LightSepia), 50);
+        assert!(light.ink[0] < 66 && light.ink[1] < 47 && light.ink[2] < 28);
+        let dark = ThemeColors::render_style_with_contrast(&ThemeColors::preset(ThemePreset::Night), 50);
+        assert!(dark.ink[0] > 221 && dark.ink[1] > 214 && dark.ink[2] > 200);
+        // Endpoint change stretches neutral antialias shades while paper stays fixed.
+        let base = ThemeColors::preset(ThemePreset::Day).render_style();
+        let strong = ThemeColors::preset(ThemePreset::Day).render_style_with_contrast(100);
+        let edge0 = base.map_ink([128, 128, 128]);
+        let edge1 = strong.map_ink([128, 128, 128]);
+        assert_eq!(base.map_ink([255, 255, 255]), base.paper);
+        assert_eq!(strong.map_ink([255, 255, 255]), strong.paper);
+        assert!(luma(edge1) < luma(edge0), "dark ink edges should get stronger: {edge0:?} -> {edge1:?}");
     }
 }
