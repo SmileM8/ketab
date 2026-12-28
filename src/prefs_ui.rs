@@ -140,13 +140,13 @@ impl PrefsUi {
             }
 
             ui.add_space(4.0);
-            let dimmer = slider_row(ui, colors, "Reading dimmer", |ui| {
+            let dimmer = slider_row(ui, colors, "Window dimmer", |ui| {
                 ui.add(egui::Slider::new(&mut settings.dim_percent, 0..=75).suffix("%").fixed_decimals(0))
             });
             if dimmer {
                 out.changed = true;
             }
-            caption(ui, colors, "Dims the page for comfortable reading in dark rooms. 0% turns the dimmer off.");
+            caption(ui, colors, "Dims the entire Ketab window — title bar, toolbar, panels and page — together for comfortable reading in dark rooms. 0% turns the dimmer off.");
 
             divider(ui, colors);
             ui.label(egui::RichText::new("Custom colours").color(rgb(colors.text)).strong().size(14.0));

@@ -133,7 +133,8 @@ pub struct AppSettings {
     pub theme: ThemePreset,
     /// Edited when the user picks Custom (or tweaks a preset colour).
     pub custom_theme: ThemeColors,
-    /// Reading-area dimmer, 0 = off, 70 = quite dark.
+    /// Whole-window dimmer, 0 = off, 75 = quite dark. Painted over the page
+    /// and all chrome together so no bright frame is left around the reader.
     pub dim_percent: u8,
     /// Mouse-wheel scroll multiplier. 1.0 was the old baseline; 1.8 is the
     /// faster default.
@@ -199,7 +200,7 @@ impl AppSettings {
         self.colors().render_style()
     }
 
-    /// Reading-area dimmer opacity in 0..=1.
+    /// Whole-window dimmer opacity in 0..=1.
     pub fn dim_alpha(&self) -> f32 {
         self.dim_percent.min(75) as f32 / 100.0
     }

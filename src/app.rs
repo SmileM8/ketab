@@ -3132,6 +3132,26 @@ impl Ketab {
 // ---------------------------------------------------------------------------
 
 impl Ketab {
+    /// Dim the complete application window, chrome included. This is a raw
+    /// paint-only layer above tooltips/popups: it never intercepts pointer or
+    /// keyboard input, so navigation, title-bar controls and settings keep
+    /// working normally while dimmed.
+    fn paint_window_dimmer(&self, ctx: &egui::Context) {
+        let dim = self.settings.dim_alpha();
+        if dim <= 0.001 {
+            return;
+        }
+        let alpha = (dim.clamp(0.0, 0.75) * 255.0).round() as u8;
+        if alpha == 0 {
+            return;
+        }
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::Id::new("ketab-window-dimmer"),
+        ));
+        painter.rect_filled(ctx.screen_rect(), 0.0, egui::Color32::from_black_alpha(alpha));
+    }
+
     fn draw_viewer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let previous_view = self.view_rect;
         let available = ui.available_rect_before_wrap();
@@ -3382,17 +3402,6 @@ impl Ketab {
             if !is_virtual(pane.page) {
                 self.paint_highlights(&painter, pane);
             }
-        }
-
-        // Dimmer sits above pages and highlights but below navigation controls
-        // and bookmarks so the chrome always stays usable in a dark room.
-        let dim = self.settings.dim_alpha();
-        if dim > 0.001 {
-            painter.rect_filled(
-                view,
-                0.0,
-                egui::Color32::from_black_alpha((dim.clamp(0.0, 0.75) * 255.0).round() as u8),
-            );
         }
 
         for (pane, _, _) in &draw_panes {
@@ -4952,6 +4961,12 @@ impl Ketab {
         self.apply_text_settings_window(ctx);
         self.browser_window(ctx);
         self.help_window(ctx);
+        // The dimmer is a single translucent layer over the complete window.
+        // Painting it last (on the topmost non-interactive order) dims the
+        // title bar, toolbar, sidebars, popups and reading surface together,
+        // so there is no bright frame left around a dimmed page. Because it is
+        // only paint, every control underneath stays clickable and hoverable.
+        self.paint_window_dimmer(ctx);
 
         // Expire transient status messages.
         if self.message_until.is_some_and(|t| Instant::now() >= t) {
@@ -5785,6 +5800,46 @@ mod tests {
         t += 0.08;
         let _ = headless_frame_in(&ctx, &mut app, screen, vec![], t);
         assert!(!app.show_browser, "clicking the visible title-bar X must close the compact browser");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn dimmer_is_one_topmost_layer_over_the_whole_window() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
+        let mut app = app_with(Some(book_path()), "dim-whole-window");
+        // Warm up the title bar, toolbar, status bar and reader.
+        let _ = headless_frame_in(&ctx, &mut app, screen, vec![], 1.0);
+        app.settings.dim_percent = 50;
+        let dim = egui::Color32::from_black_alpha((0.50_f32 * 255.0).round() as u8);
+        let output = headless_frame_in(&ctx, &mut app, screen, vec![], 1.1);
+
+        let rects: Vec<(usize, egui::Rect, egui::Color32)> = output
+            .shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, clipped)| match &clipped.shape {
+                egui::Shape::Rect(r) => Some((i, r.rect, r.fill)),
+                _ => None,
+            })
+            .collect();
+        let dimmer = rects.iter().find(|(_, rect, fill)| *rect == screen && *fill == dim).expect("full-window dimmer rectangle must be painted");
+        assert_eq!(dimmer.0, output.shapes.len() - 1, "the dimmer must be the topmost painted shape, above title bar, toolbar, sidebars, page overlays and popups");
+        // Chrome is actually painted underneath it, not skipped.
+        assert!(rects.iter().any(|(i, rect, _)| *i < dimmer.0 && rect.width() == screen.width() && rect.height() < 120.0), "title bar/toolbar panels should sit below the dimmer");
+
+        // 0% is completely transparent: no dim rectangle is emitted.
+        app.settings.dim_percent = 0;
+        let clear = headless_frame_in(&ctx, &mut app, screen, vec![], 1.2);
+        assert!(!clear.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Rect(r) if r.rect == screen && r.fill.a() > 0 && r.fill.r() == 0 && r.fill.g() == 0 && r.fill.b() == 0)), "0% dimmer must paint nothing");
+
+        // 75% is the stored maximum and still covers every pixel exactly once.
+        app.settings.dim_percent = 250;
+        app.settings.sanitize();
+        let max_dim = egui::Color32::from_black_alpha((0.75_f32 * 255.0).round() as u8);
+        let strongest = headless_frame_in(&ctx, &mut app, screen, vec![], 1.3);
+        assert!(strongest.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Rect(r) if r.rect == screen && r.fill == max_dim)), "maximum dimmer covers the complete window");
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
