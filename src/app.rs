@@ -694,6 +694,17 @@ fn contrast_color(bg: [u8; 3]) -> egui::Color32 {
     }
 }
 
+/// Inner size of the in-app Open browser, in logical points. It opens as a
+/// small centred dialog and shrinks just enough on very narrow/short windows
+/// that its title bar, close button and footer stay inside the viewport.
+fn open_dialog_size(screen: egui::Rect) -> egui::Vec2 {
+    const WIDTH: f32 = 528.0;
+    const HEIGHT: f32 = 424.0;
+    let width = WIDTH.min((screen.width() - 36.0).max(220.0));
+    let height = HEIGHT.min((screen.height() - 92.0).max(180.0));
+    egui::vec2(width, height)
+}
+
 fn apply_egui_theme(ctx: &egui::Context, c: &ThemeColors) {
     let mut style = (*ctx.style()).clone();
     let mut v = if c.is_dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
@@ -4429,15 +4440,24 @@ impl Ketab {
             return;
         }
         let colors = self.active_colors();
+        // The file browser is a compact, centred dialog. Its width is fixed
+        // before any child is laid out so a long current-directory path or a
+        // width-filling text field can never push the title bar (and its Close
+        // button) past the right edge of the application window.
+        let size = open_dialog_size(ctx.screen_rect());
         let mut open = true;
         let mut chosen: Option<PathBuf> = None;
-        egui::Window::new("Open")
+        egui::Window::new("Open a book")
             .open(&mut open)
-            .default_size([640.0, 480.0])
-            .min_size([380.0, 280.0])
-            .resizable(true)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, crate::title_bar::TITLE_BAR_HEIGHT * 0.5])
+            .fixed_size(size)
+            .resizable(false)
+            .movable(true)
             .collapsible(false)
             .show(ctx, |ui| {
+                ui.set_width(size.x);
+                ui.set_max_width(size.x);
+                ui.set_max_height(size.y);
                 ui.horizontal(|ui| {
                     if ui.button("Up").clicked() {
                         if let Some(parent) = self.browser.dir.parent().map(|p| p.to_path_buf()) {
@@ -4446,8 +4466,19 @@ impl Ketab {
                             self.browser.needs_refresh = true;
                         }
                     }
-                    let resp = ui.add(egui::TextEdit::singleline(&mut self.browser.path_text).desired_width(f32::INFINITY));
-                    if ui.button("Go").clicked() || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                    let spacing = ui.spacing().item_spacing.x;
+                    let go_w = 36.0;
+                    let edit_w = (ui.available_width() - go_w - spacing).max(60.0);
+                    let resp = ui
+                        .allocate_ui_with_layout(
+                            egui::vec2(edit_w, 24.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| ui.add(egui::TextEdit::singleline(&mut self.browser.path_text).desired_width(edit_w)),
+                        )
+                        .inner;
+                    if ui.add_sized([go_w, 24.0], egui::Button::new("Go")).clicked()
+                        || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    {
                         let p = PathBuf::from(self.browser.path_text.trim());
                         if p.is_dir() {
                             self.browser.dir = p;
@@ -4475,7 +4506,8 @@ impl Ketab {
                 if let Some(err) = &self.browser.error {
                     ui.colored_label(ui.visuals().error_fg_color, err);
                 }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                let list_h = ui.available_height().max(60.0);
+                egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
                     let entries = self.browser.entries.clone();
                     for (path, is_dir, size) in entries {
                         let name = crate::util::file_name(&path);
@@ -5679,6 +5711,81 @@ mod tests {
             ..Default::default()
         };
         ctx.run(raw, |ctx| app.ui_frame(ctx))
+    }
+
+    fn headless_frame_in(
+        ctx: &egui::Context,
+        app: &mut Ketab,
+        screen: egui::Rect,
+        events: Vec<egui::Event>,
+        time: f64,
+    ) -> egui::FullOutput {
+        let raw = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+        ctx.run(raw, |ctx| app.ui_frame(ctx))
+    }
+
+    #[test]
+    fn open_browser_geometry_is_compact_and_always_fits_the_window() {
+        let normal = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1150.0, 820.0));
+        let compact = open_dialog_size(normal);
+        assert_eq!(compact, egui::vec2(528.0, 424.0), "browser opens as a compact centred dialog");
+        assert!(compact.x < normal.width() * 0.5 && compact.y < normal.height() * 0.6);
+        // It shrinks on the app's minimum-size window instead of running off-screen.
+        let tiny = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(420.0, 420.0));
+        let small = open_dialog_size(tiny);
+        assert!(small.x < compact.x && small.y < compact.y);
+        assert!(small.x + 24.0 <= tiny.width(), "inner width plus window frame must fit: {small:?}");
+        assert!(small.y + 52.0 <= tiny.height(), "inner height plus title bar/frame must fit: {small:?}");
+
+        for (tag, screen) in [
+            ("open-size-normal", normal),
+            ("open-size-tiny", tiny),
+        ] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(1.0);
+            let mut app = app_with(Some(book_path()), tag);
+            // A long current-directory path must not widen the dialog.
+            app.browser.path_text = "C:\\Users\\Reader\\Documents\\A very long library folder with many chapters and editions\\Books".to_string();
+            app.show_browser = true;
+            let mut rect = None;
+            for i in 0..5 {
+                let _ = headless_frame_in(&ctx, &mut app, screen, vec![], 1.0 + i as f64 * 0.05);
+                rect = ctx.memory(|m| m.area_rect(egui::Id::new("Open a book")));
+            }
+            let rect = rect.expect("Open dialog must be laid out");
+            assert!(rect.width() <= compact.x + 20.0, "{tag}: dialog stretched to width {} on {screen:?}", rect.width());
+            assert!(rect.left() >= screen.left() && rect.right() <= screen.right(), "{tag}: dialog {rect:?} leaves the window horizontally");
+            assert!(rect.top() >= screen.top() && rect.bottom() <= screen.bottom(), "{tag}: dialog {rect:?} leaves the window vertically");
+            let _ = std::fs::remove_dir_all(&app.data_dir);
+        }
+    }
+
+    #[test]
+    fn open_browser_close_button_is_visible_and_closes_the_dialog() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 680.0));
+        let mut app = app_with(Some(book_path()), "open-close");
+        app.show_browser = true;
+        let mut t = 1.0;
+        for _ in 0..4 {
+            let _ = headless_frame_in(&ctx, &mut app, screen, vec![], t);
+            t += 0.05;
+        }
+        let rect = ctx.memory(|m| m.area_rect(egui::Id::new("Open a book"))).expect("Open dialog rect");
+        // egui paints the title-bar close X at the top-right of the window.
+        let close = egui::pos2(rect.right() - 12.0, rect.top() + 18.0);
+        assert!(screen.contains(close), "Close button must be on-screen: {close:?} in {screen:?}");
+        let press = |pressed| egui::Event::PointerButton { pos: close, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() };
+        let _ = headless_frame_in(&ctx, &mut app, screen, vec![egui::Event::PointerMoved(close)], t);
+        t += 0.04;
+        let _ = headless_frame_in(&ctx, &mut app, screen, vec![press(true)], t);
+        t += 0.04;
+        let _ = headless_frame_in(&ctx, &mut app, screen, vec![press(false)], t);
+        t += 0.08;
+        let _ = headless_frame_in(&ctx, &mut app, screen, vec![], t);
+        assert!(!app.show_browser, "clicking the visible title-bar X must close the compact browser");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
     fn find_text_center(shape: &egui::Shape, wanted: &str, out: &mut Vec<egui::Pos2>) {
