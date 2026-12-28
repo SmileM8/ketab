@@ -13,8 +13,9 @@ use std::path::{Path, PathBuf};
 pub const SETTINGS_VERSION: u32 = 1;
 pub const MIN_PAGES_PER_VIEW: usize = 1;
 pub const MAX_PAGES_PER_VIEW: usize = 8;
-/// Flow side padding is a percentage of the default gutter: 100 keeps the
-/// original geometry, 0 removes the gutter entirely.
+/// Flow padding is a percentage of the default outer margins: 100 keeps the
+/// original geometry, 0 removes all outer padding for edge-to-edge text.
+/// Internal column gutters and row gaps are structural and never scale.
 pub const MIN_FLOW_SIDE_PADDING: u8 = 0;
 pub const MAX_FLOW_SIDE_PADDING: u8 = 100;
 pub const DEFAULT_FLOW_SIDE_PADDING: u8 = 100;
@@ -162,9 +163,10 @@ pub struct AppSettings {
     /// (1..=8). Kept separate from the multi-page dial so switching modes does
     /// not unexpectedly multiply pages.
     pub flow_columns: usize,
-    /// Side padding of single-column Flow mode, as a percentage of the default
-    /// gutter (`0..=100`). `100` is the original layout; smaller values let
-    /// lines use more of the screen width. Only single-column Flow uses it.
+    /// Outer padding of every Flow column count on all four sides, as a
+    /// percentage of the default margins (`0..=100`). `100` is the original
+    /// layout; smaller values widen columns and thin margins, and `0` gives
+    /// edge-to-edge Flow text. Internal column gutters and row gaps stay fixed.
     pub flow_side_padding: u8,
     pub font: FontSettings,
     /// The library is opt-in so the reader stays small and launches fast for

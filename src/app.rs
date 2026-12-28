@@ -225,8 +225,9 @@ struct FlowState {
     columns: usize,
     view_width: f32,
     view_height: f32,
-    /// Effective single-column side padding. Multi-column Flow stores 100,
-    /// since its gutters are fixed and ignore the single-column control.
+    /// Effective outer padding percentage (0..=100) baked into this layout.
+    /// Applies to every Flow column count and to both axes; internal column
+    /// gutters and row gaps remain structural fixed spacings.
     side_padding: u8,
     camera_x: f32,
     camera_y: f32,
@@ -246,11 +247,20 @@ struct FlowCursor {
     pos: FlowPos,
 }
 
-/// Layout-unit padding on one side. Multi-column Flow ignores the adjustable
-/// single-column padding setting and keeps its fixed gutters.
-fn flow_pad_x_units(columns: usize, side_padding: u8, fit_zoom: f32) -> f32 {
-    let percent = if columns <= 1 { side_padding.clamp(0, 100) } else { 100 };
-    FLOW_SIDE_PAD * (percent as f32 / 100.0) / fit_zoom.max(1e-5)
+/// Outer Flow padding scale: 100 keeps the classic margins, 0 removes every
+/// outer margin while leaving internal gutters/row gaps untouched.
+fn flow_padding_fraction(padding: u8) -> f32 {
+    padding.clamp(0, 100) as f32 / 100.0
+}
+
+/// Layout-unit outer padding on the left/right, for every column count.
+fn flow_pad_x_units(side_padding: u8, fit_zoom: f32) -> f32 {
+    FLOW_SIDE_PAD * flow_padding_fraction(side_padding) / fit_zoom.max(1e-5)
+}
+
+/// Layout-unit outer padding on the top/bottom, for every column count.
+fn flow_pad_y_units(side_padding: u8, fit_zoom: f32) -> f32 {
+    FLOW_TOP_PAD * flow_padding_fraction(side_padding) / fit_zoom.max(1e-5)
 }
 
 /// Clamp one camera axis. When the content (including its scaled outer
@@ -282,8 +292,8 @@ fn flow_camera_limits(
     let z = zoom.max(1e-5);
     let fit = fit_zoom.max(1e-5);
     let n = layout.columns.max(1);
-    let pad_x = flow_pad_x_units(n, side_padding, fit);
-    let pad_y = FLOW_TOP_PAD / fit;
+    let pad_x = flow_pad_x_units(side_padding, fit);
+    let pad_y = flow_pad_y_units(side_padding, fit);
     let gap_x = FLOW_GUTTER / fit;
     let gap_y = FLOW_ROW_GAP / fit;
     let grid_w = n as f32 * layout.col_w + n.saturating_sub(1) as f32 * gap_x;
@@ -327,8 +337,8 @@ fn flow_home_camera(
     zoom: f32,
 ) -> (f32, f32) {
     let fit = fit_zoom.max(1e-5);
-    let pad_x = flow_pad_x_units(layout.columns, side_padding, fit);
-    let pad_y = FLOW_TOP_PAD / fit;
+    let pad_x = flow_pad_x_units(side_padding, fit);
+    let pad_y = flow_pad_y_units(side_padding, fit);
     flow_clamp_camera(layout, fit_zoom, side_padding, view, zoom, -pad_x, -pad_y)
 }
 
@@ -350,7 +360,7 @@ fn flow_camera_for_pos(
     let n = layout.columns.max(1);
     let row = (pos.column / n).min(layout.rows.saturating_sub(1));
     let col = pos.column % n;
-    let pad_x = flow_pad_x_units(n, side_padding, fit);
+    let pad_x = flow_pad_x_units(side_padding, fit);
     let gap_x = FLOW_GUTTER / fit;
     let gap_y = FLOW_ROW_GAP / fit;
     let grid_w = n as f32 * layout.col_w + n.saturating_sub(1) as f32 * gap_x;
@@ -2032,33 +2042,31 @@ impl Ketab {
         }
     }
 
-    /// Horizontal page padding for Flow columns. The adjustable side padding
-    /// applies to single-column Flow only; parallel columns keep fixed gutters.
-    fn flow_side_pad_for(&self, columns: usize) -> f32 {
-        if columns.clamp(1, 8) <= 1 {
-            FLOW_SIDE_PAD * (self.settings.flow_side_padding.clamp(0, 100) as f32 / 100.0)
-        } else {
-            FLOW_SIDE_PAD
-        }
+    /// Horizontal outer padding for every Flow column count. At 0% the first
+    /// and last columns touch the viewport edges; internal gutters stay fixed.
+    fn flow_side_pad_for(&self) -> f32 {
+        FLOW_SIDE_PAD * flow_padding_fraction(self.settings.flow_side_padding)
     }
 
-    /// Readable width cap for one Flow column. At 100% padding single-column
-    /// Flow keeps the comfortable classic measure; reducing padding relaxes
-    /// the cap so the text uses the extra screen width.
-    fn flow_max_col_w_for(&self, columns: usize) -> f32 {
-        if columns.clamp(1, 8) <= 1 {
-            let p = self.settings.flow_side_padding.clamp(0, 100) as f32 / 100.0;
-            FLOW_MAX_COL_W + (FLOW_FULL_COL_W - FLOW_MAX_COL_W) * (1.0 - p)
-        } else {
-            FLOW_MAX_COL_W
-        }
+    /// Vertical outer padding for every Flow column count. At 0% the first
+    /// row starts at the top viewport edge and the last row reaches the bottom.
+    fn flow_top_pad_for(&self) -> f32 {
+        FLOW_TOP_PAD * flow_padding_fraction(self.settings.flow_side_padding)
+    }
+
+    /// Readable width cap for one Flow column, for every column count. At 100%
+    /// padding columns keep the comfortable classic measure; reducing padding
+    /// relaxes the cap so wide/ultrawide windows can truly span at 0%.
+    fn flow_max_col_w_for(&self) -> f32 {
+        let p = flow_padding_fraction(self.settings.flow_side_padding);
+        FLOW_MAX_COL_W + (FLOW_FULL_COL_W - FLOW_MAX_COL_W) * (1.0 - p)
     }
 
     /// Largest fit scale that still gives every parallel column at least the
     /// minimum readable measure. This caps the baseline, never user zoom.
     fn flow_fit_cap_for(&self, view: egui::Rect, columns: usize) -> f32 {
         let n = columns.clamp(1, 8) as f32;
-        let pad = self.flow_side_pad_for(columns.clamp(1, 8));
+        let pad = self.flow_side_pad_for();
         let avail = (view.width() - 2.0 * pad - (n - 1.0) * FLOW_GUTTER).max(120.0);
         (avail / (n * FLOW_MIN_COL_W)).clamp(FLOW_MIN_ZOOM, MAX_ZOOM)
     }
@@ -2345,7 +2353,7 @@ impl Ketab {
     }
 
     /// Rebuild the Flow layout for a real structural change (viewport,
-    /// columns, effective padding or typography). Zoom only chooses the
+    /// columns, Flow padding or typography). Zoom only chooses the
     /// camera scale, never the layout measure. The supplied canonical token is
     /// restored in the new layout; otherwise the target/source page is used.
     fn flow_reflow(&mut self, view: egui::Rect, cursor_token: Option<String>, target_page: Option<usize>) -> bool {
@@ -2354,7 +2362,7 @@ impl Ketab {
             return false;
         }
         let columns = self.settings.flow_columns.clamp(1, 8);
-        let side_padding = if columns <= 1 { self.settings.flow_side_padding.clamp(0, 100) } else { 100 };
+        let side_padding = self.settings.flow_side_padding.clamp(0, 100);
         let fit_zoom = self.flow_fit_zoom_for(view, columns);
         // Default mode stays fitted. A reader who explicitly zoomed keeps the
         // physical type size, clamped only to the fixed camera magnification
@@ -2365,10 +2373,11 @@ impl Ketab {
             fit_zoom
         };
         let zoom = self.zoom;
-        let side_pad_screen = self.flow_side_pad_for(columns);
+        let side_pad_screen = self.flow_side_pad_for();
+        let top_pad_screen = self.flow_top_pad_for();
         let avail = (view.width() - 2.0 * side_pad_screen - (columns.saturating_sub(1)) as f32 * FLOW_GUTTER).max(100.0);
-        let col_w = (avail / (columns as f32 * fit_zoom)).clamp(FLOW_MIN_COL_W, self.flow_max_col_w_for(columns));
-        let col_h = ((view.height() - 2.0 * FLOW_TOP_PAD) / fit_zoom).clamp(100.0, 40_000.0);
+        let col_w = (avail / (columns as f32 * fit_zoom)).clamp(FLOW_MIN_COL_W, self.flow_max_col_w_for());
+        let col_h = ((view.height() - 2.0 * top_pad_screen) / fit_zoom).clamp(100.0, 40_000.0);
         let Some(layout) = doc.make_flow_layout(col_w, col_h, columns).map(Arc::new) else {
             return false;
         };
@@ -2430,7 +2439,7 @@ impl Ketab {
             return;
         }
         let columns = self.settings.flow_columns.clamp(1, 8);
-        let effective_padding = if columns <= 1 { self.settings.flow_side_padding.clamp(0, 100) } else { 100 };
+        let effective_padding = self.settings.flow_side_padding.clamp(0, 100);
         let Some((columns_before, padding_before, width_before, height_before, token)) = self.flow_state.as_ref().map(|st| {
             (
                 st.columns,
@@ -4972,12 +4981,9 @@ impl Ketab {
             if outcome.typography_changed {
                 self.typography_dirty_since = Some(Instant::now());
                 ctx.request_repaint_after(Duration::from_millis(240));
-            } else if self.settings.flow_side_padding != padding_before
-                && self.is_flow()
-                && self.settings.flow_columns.clamp(1, 8) <= 1
-            {
-                // Padding-only edit: reflow Flow geometry immediately around
-                // the current passage; no EPUB reload is needed.
+            } else if self.settings.flow_side_padding != padding_before && self.is_flow() {
+                // Padding-only edit: reflow every Flow column count immediately
+                // around the current passage; no EPUB reload is needed.
                 let view = self.view_rect;
                 let token = self
                     .flow_state
@@ -6152,7 +6158,7 @@ mod tests {
                 "{name}: page follows the relocated passage");
             // The fitted frame width still comes from viewport/fit_zoom, not
             // from the custom camera zoom.
-            let expected_col_w = ((view.width() - 2.0 * FLOW_SIDE_PAD).max(100.0) / st.fit_zoom).clamp(FLOW_MIN_COL_W, app.flow_max_col_w_for(1));
+            let expected_col_w = ((view.width() - 2.0 * FLOW_SIDE_PAD).max(100.0) / st.fit_zoom).clamp(FLOW_MIN_COL_W, app.flow_max_col_w_for());
             assert!((st.layout.col_w - expected_col_w).abs() < 0.02, "{name}: measure was not reflowed using camera zoom");
             previous_layout = st.layout.clone();
             let preserved_ptr = flow_ptr(&app);
@@ -7158,58 +7164,412 @@ mod tests {
     }
 
     #[test]
-    fn flow_single_column_padding_widens_text_and_multi_columns_keep_fixed_gutters() {
+    fn flow_padding_scales_all_outer_sides_for_every_column_count() {
         let ctx = egui::Context::default();
-        let mut app = flow_app("flow-padding");
-        let view = app.view_rect;
-        assert_eq!(app.settings.flow_side_padding, 100);
-        let st = app.flow_state.as_ref().unwrap();
-        assert_eq!(st.layout.columns, 1);
-        let col_w_100 = st.layout.col_w;
-        let zoom = app.zoom;
-        let fit = st.fit_zoom;
-        let px_w_100 = col_w_100 * zoom;
-        assert!((view.width() - px_w_100 - 2.0 * FLOW_SIDE_PAD).abs() < 2.0, "default single-column Flow fills between its side padding (or cap)");
+        for n in [1usize, 2, 3, 8] {
+            let mut app = flow_app(&format!("flow-padding-all-{n}"));
+            // Eight columns on a narrow reader hit the minimum readable
+            // column floor. Use an ultrawide viewport so decreasing padding
+            // genuinely widens their laid-out measure and wrapping too.
+            let view = if n == 8 {
+                let wide = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(2200.0, 900.0));
+                app.view_rect = wide;
+                wide
+            } else {
+                app.view_rect
+            };
+            app.set_flow_columns(n, &ctx);
+            if n == 8 {
+                app.flow_update(view, &ctx, Instant::now());
+            }
+            app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+            let mut canonical = app.current_epub_anchor().expect("Flow cursor token");
+            let mut page = app.page;
+            assert_eq!(app.settings.flow_side_padding, 100);
+            assert_eq!(app.flow_state.as_ref().unwrap().layout.columns, n);
+            let mut layouts = Vec::new();
+            for padding in [100u8, 50, 0] {
+                let current = app.flow_state.as_ref().unwrap().side_padding;
+                if padding != current {
+                    let old_layout = app.flow_state.as_ref().unwrap().layout.clone();
+                    let old_epoch = app.epoch;
+                    app.settings.flow_side_padding = padding;
+                    // The normal per-frame structural check must notice every
+                    // Flow mode's outer padding change without any special
+                    // single-column branch.
+                    app.flow_update(view, &ctx, Instant::now());
+                    let st = app.flow_state.as_ref().unwrap();
+                    assert!(!Arc::ptr_eq(&st.layout, &old_layout), "n={n} padding {current}->{padding} must publish a new layout");
+                    assert!(app.epoch > old_epoch, "n={n} padding {padding}: old raster tiles invalidated");
+                    assert_eq!(st.layout.columns, n);
+                    assert_eq!(st.side_padding, padding, "n={n}: all column counts store the effective padding");
+                    assert!((app.zoom - st.fit_zoom).abs() < 1e-5, "n={n} padding {padding}: default camera refits");
+                    let cursor = st.cursor.as_ref().expect("canonical cursor survives padding reflow");
+                    assert_eq!(cursor.token, canonical, "n={n} padding {padding}: canonical token preserved");
+                    assert_eq!(st.layout.locate_anchor(&canonical), Some(cursor.pos), "n={n} padding {padding}: cursor relocated in new layout");
+                    assert_eq!(app.page, cursor.pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1), "n={n} padding {padding}: page follows cursor");
+                    assert_eq!(app.page, page, "n={n} padding {padding}: mid-book source page kept stable");
+                }
+                let st = app.flow_state.as_ref().unwrap();
+                let zoom = app.zoom;
+                let fit = st.fit_zoom;
+                let p = padding as f32 / 100.0;
+                let pad_x = FLOW_SIDE_PAD * p;
+                let pad_y = FLOW_TOP_PAD * p;
+                assert!((zoom - fit).abs() < 1e-5, "n={n} padding {padding}: fitted camera");
+                let grid_w_px = n as f32 * st.layout.col_w * zoom + (n.saturating_sub(1)) as f32 * FLOW_GUTTER;
+                assert!((grid_w_px - (view.width() - 2.0 * pad_x)).abs() < 0.03,
+                    "n={n} padding {padding}: fitted column grid uses scaled left/right outer padding: {grid_w_px}");
+                assert!((st.layout.col_h * zoom - (view.height() - 2.0 * pad_y)).abs() < 0.03,
+                    "n={n} padding {padding}: fitted column height uses scaled top/bottom outer padding: {}", st.layout.col_h * zoom);
+                let (min_x, max_x, min_y, max_y) = flow_limits(&app, view);
+                let pad_x_units = pad_x / fit;
+                let pad_y_units = pad_y / fit;
+                assert!((min_x + pad_x_units).abs() < 0.01 && (max_x - min_x).abs() < 0.02,
+                    "n={n} padding {padding}: fitted horizontal limits hug padded grid ({min_x}, {max_x})");
+                assert!((min_y + pad_y_units).abs() < 0.01, "n={n} padding {padding}: fit top limit is scaled pad ({min_y})");
+                if n > 1 {
+                    assert!((max_y - min_y).abs() < 0.02, "n={n} padding {padding}: fitted spread fills vertical range ({min_y}, {max_y})");
+                } else {
+                    assert!(max_y - min_y > view.height(), "continuous Flow keeps its vertical strip");
+                }
+                assert!((st.camera_x - min_x).abs() < 0.01,
+                    "n={n} padding {padding}: fitted camera is horizontally centered at padded home");
+                assert!((st.camera_x + pad_x_units).abs() < 0.01);
+                if n > 1 {
+                    assert!((st.camera_y - min_y).abs() < 0.01,
+                        "n={n} padding {padding}: fitted spread starts at padded top home");
+                    assert!((st.camera_y + pad_y_units).abs() < 0.01);
+                } else {
+                    // Continuous Flow keeps the canonical cursor under the
+                    // reading focus line; only the horizontal fixture is fixed.
+                    assert!(st.camera_y >= min_y - 0.01 && st.camera_y <= max_y + 0.01);
+                }
+                if n == 1 && padding == 100 {
+                    // The single continuous strip was jumped mid-book to prove
+                    // cursor preservation. For its fitted first-row screen
+                    // geometry, put the camera at the top of that strip.
+                    app.flow_jump_to_page(0);
+                    app.flow_reset_default_zoom(view, &ctx);
+                    canonical = app.current_epub_anchor().expect("top-of-Flow cursor token");
+                    page = app.page;
+                }
+                let st = app.flow_state.as_ref().unwrap();
 
-        // Less padding -> wider text column, same zoom and same single-column mode.
-        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
-        let token = app.current_epub_anchor();
-        app.settings.flow_side_padding = 0;
-        assert!(app.flow_reflow(view, token.clone(), Some(app.page)));
-        let st = app.flow_state.as_ref().unwrap();
-        assert_eq!(st.layout.columns, 1);
-        assert_eq!(st.side_padding, 0);
-        assert!((app.zoom - zoom).abs() < 1e-6);
-        assert!((st.fit_zoom - fit).abs() < 1e-6);
-        assert_eq!(st.cursor.as_ref().map(|c| c.token.clone()), token);
-        assert!(st.layout.col_w > col_w_100, "padding 0% widens the column: {col_w_100} -> {}", st.layout.col_w);
-        assert!((st.layout.col_w * app.zoom - view.width()).abs() < 2.0, "0% padding lets the single Flow column use the whole screen width");
+                // Actual draw-list rectangles at 1.0 ppp (origins are snapped
+                // to whole pixels, hence the sub-pixel tolerance).
+                let mut panes = app.flow_visible_panes(view, 1.0);
+                panes.sort_by(|a, b| a.screen.min.x.partial_cmp(&b.screen.min.x).unwrap());
+                assert_eq!(panes.len(), n, "n={n} padding {padding}: fitted viewport shows all columns of the first spread");
+                let first = panes.first().unwrap();
+                let last = panes.last().unwrap();
+                assert!((first.screen.min.x - (view.min.x + pad_x)).abs() <= 0.55,
+                    "n={n} padding {padding}: first column left {} expected {}", first.screen.min.x, view.min.x + pad_x);
+                assert!((last.screen.max.x - (view.max.x - pad_x)).abs() <= 0.55,
+                    "n={n} padding {padding}: last column right {} expected {}", last.screen.max.x, view.max.x - pad_x);
+                assert!((first.screen.min.y - (view.min.y + pad_y)).abs() <= 0.55,
+                    "n={n} padding {padding}: first row top {} expected {}", first.screen.min.y, view.min.y + pad_y);
+                assert!((first.screen.max.y - (view.max.y - pad_y)).abs() <= 0.55,
+                    "n={n} padding {padding}: first row bottom {} expected {}", first.screen.max.y, view.max.y - pad_y);
+                if padding == 0 {
+                    assert!((first.screen.min.x - view.min.x).abs() < 0.01, "n={n}: 0% left outer padding is exactly zero");
+                    assert!((first.screen.min.y - view.min.y).abs() < 0.01, "n={n}: 0% top outer padding is exactly zero");
+                    assert!((last.screen.max.x - view.max.x).abs() <= 0.55, "n={n}: 0% right padding reaches viewport edge");
+                    assert!((first.screen.max.y - view.max.y).abs() <= 0.55, "n={n}: 0% bottom padding reaches viewport edge");
+                }
+                for pane in &panes {
+                    assert_eq!(pane.clip, view);
+                }
+                if n > 1 {
+                    // Internal gutters are structural fixed spacings and do
+                    // not follow the outer-padding percentage.
+                    for pair in panes.windows(2) {
+                        let gap = pair[1].screen.min.x - pair[0].screen.max.x;
+                        assert!((gap - FLOW_GUTTER).abs() <= 1.05,
+                            "n={n} padding {padding}: internal gutter stays {FLOW_GUTTER}, got {gap}");
+                    }
+                } else {
+                    let gap_y_units = FLOW_ROW_GAP / fit;
+                    assert!(((((st.layout.col_h + gap_y_units) - st.layout.col_h) * fit) - FLOW_ROW_GAP).abs() < 0.01,
+                        "single Flow keeps the fixed row gap");
+                }
+                layouts.push(st.layout.clone());
+                assert_eq!(app.current_epub_anchor().as_deref(), Some(canonical.as_str()));
+            }
+            let (l100, l50, l0) = (&layouts[0], &layouts[1], &layouts[2]);
+            assert!(l100.col_w < l50.col_w && l50.col_w < l0.col_w,
+                "n={n}: less outer padding gives wider columns: {} < {} < {}", l100.col_w, l50.col_w, l0.col_w);
+            assert!(flow_layout_moved(l100, l0), "n={n}: wider measured columns actually change wrapping/pagination");
+            if n > 1 {
+                assert!(l0.column_count < l100.column_count,
+                    "n={n}: multi-column text reflows into fewer full columns as padding shrinks: {} -> {}", l100.column_count, l0.column_count);
+            }
+            // Zero padding is baked into the fitted layout. Pure zoom after it
+            // still never reflows, and Reset returns to the same zero-margin fit.
+            let st = app.flow_state.as_ref().unwrap();
+            let zero_ptr = flow_ptr(&app);
+            let zero_epoch = app.epoch;
+            let zero_cursor = st.cursor.clone();
+            let zero_page = app.page;
+            let zero_fit = st.fit_zoom;
+            app.flow_set_zoom(zero_fit * 1.7, view, &ctx);
+            app.flow_update(view, &ctx, Instant::now());
+            let st = app.flow_state.as_ref().unwrap();
+            assert!((app.zoom - zero_fit * 1.7).abs() < 1e-4);
+            assert_eq!(flow_ptr(&app), zero_ptr, "n={n}: zoom after padding change reuses layout");
+            assert_eq!(app.epoch, zero_epoch, "n={n}: zoom after padding change keeps tile generation");
+            assert_eq!(st.cursor, zero_cursor);
+            assert_eq!(app.page, zero_page);
+            app.flow_reset_default_zoom(view, &ctx);
+            assert_eq!(flow_ptr(&app), zero_ptr);
+            assert_eq!(app.epoch, zero_epoch);
+            assert_eq!(app.page, zero_page);
+            assert!((app.zoom - zero_fit).abs() < 1e-5);
+            let _ = std::fs::remove_dir_all(&app.data_dir);
+        }
+    }
 
-        // Multi-column Flow ignores the single-column padding setting and keeps fixed gutters.
+    #[test]
+    fn flow_ultrawide_multi_padding_relaxes_column_cap_and_spans_full_width_at_zero() {
+        let ctx = egui::Context::default();
+        let mut app = flow_app("flow-padding-ultrawide");
+        let wide = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(4000.0, 900.0));
+        app.view_rect = wide;
         app.set_flow_columns(2, &ctx);
+        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+        let token = app.current_epub_anchor().expect("Flow cursor token");
+        let page = app.page;
         let st = app.flow_state.as_ref().unwrap();
-        assert!((app.zoom - st.fit_zoom).abs() < 1e-5, "non-custom column change fits the new layout");
-        let multi_w_a = st.layout.col_w;
-        let multi_count_a = st.layout.column_count;
-        assert_eq!(st.side_padding, 100, "multi Flow stores its fixed effective gutter");
-        let multi_ptr = flow_ptr(&app);
-        let multi_epoch = app.epoch;
-        app.settings.flow_side_padding = 60;
-        // The single-column control is ineffective in multi Flow, so even an
-        // explicit structural check must not publish a new layout.
-        app.flow_update(view, &ctx, Instant::now());
-        assert_eq!(flow_ptr(&app), multi_ptr, "ineffective padding edit does not reflow multi Flow");
-        assert_eq!(app.epoch, multi_epoch);
+        let fit = st.fit_zoom;
+        assert_eq!(st.side_padding, 100);
+        assert!((st.layout.col_w - FLOW_MAX_COL_W).abs() < 0.01, "100% padding keeps the comfortable multi-column cap: {}", st.layout.col_w);
+        let grid_100 = 2.0 * st.layout.col_w * fit + FLOW_GUTTER;
+        assert!(grid_100 < wide.width() - 1000.0, "with the 100% cap an ultrawide two-column grid stays comfortably capped");
+        let old_layout = st.layout.clone();
+        let old_epoch = app.epoch;
+
+        app.settings.flow_side_padding = 50;
+        app.flow_update(wide, &ctx, Instant::now());
         let st = app.flow_state.as_ref().unwrap();
-        assert_eq!(st.layout.columns, 2);
-        assert!((st.layout.col_w - multi_w_a).abs() < 0.01, "multi-column gutters stay fixed");
-        assert_eq!(st.layout.column_count, multi_count_a);
-        // Returning to single Flow picks up the stored 60% padding.
-        app.set_flow_columns(1, &ctx);
+        assert!(!Arc::ptr_eq(&st.layout, &old_layout));
+        assert!(app.epoch > old_epoch);
+        assert_eq!(st.side_padding, 50);
+        assert!(st.layout.col_w > FLOW_MAX_COL_W * 2.0,
+            "multi-column width cap relaxes with padding just like single-column Flow: {}", st.layout.col_w);
+        let grid_50 = 2.0 * st.layout.col_w * st.fit_zoom + FLOW_GUTTER;
+        assert!((grid_50 - (wide.width() - 2.0 * FLOW_SIDE_PAD * 0.5)).abs() < 0.05,
+            "50% padding fills the ultrawide viewport with only 13px outer margins: {grid_50}");
+        assert_eq!(st.cursor.as_ref().map(|c| c.token.as_str()), Some(token.as_str()));
+        assert_eq!(app.page, page);
+
+        app.settings.flow_side_padding = 0;
+        app.flow_update(wide, &ctx, Instant::now());
         let st = app.flow_state.as_ref().unwrap();
-        assert_eq!(st.side_padding, 60);
-        let expected_pad = 2.0 * FLOW_SIDE_PAD * 0.6;
-        assert!((view.width() - st.layout.col_w * app.zoom - expected_pad).abs() < 2.0, "single Flow uses the effective 60% padding");
+        assert_eq!(st.side_padding, 0);
+        let grid_0 = 2.0 * st.layout.col_w * st.fit_zoom + FLOW_GUTTER;
+        assert!((grid_0 - wide.width()).abs() < 0.05, "0% padding spans the complete ultrawide viewport: {grid_0}");
+        assert!(FLOW_FULL_COL_W >= st.layout.col_w, "relaxed width cap allows wide columns while retaining the safety ceiling");
+        assert_eq!(st.cursor.as_ref().map(|c| c.token.as_str()), Some(token.as_str()));
+        assert_eq!(app.page, page);
+        let mut panes = app.flow_visible_panes(wide, 1.0);
+        panes.sort_by(|a, b| a.screen.min.x.partial_cmp(&b.screen.min.x).unwrap());
+        assert_eq!(panes.len(), 2);
+        assert!((panes[0].screen.min.x - wide.min.x).abs() < 0.01);
+        assert!((panes[0].screen.min.y - wide.min.y).abs() < 0.01);
+        assert!((panes[1].screen.max.x - wide.max.x).abs() <= 0.55);
+        assert!((panes[1].screen.max.y - wide.max.y).abs() <= 0.55);
+        assert!((panes[1].screen.min.x - panes[0].screen.max.x - FLOW_GUTTER).abs() <= 1.05,
+            "only the structural internal gutter separates the two spanning columns");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn flow_zero_padding_custom_zoom_pans_between_exact_viewport_edges_without_outer_margins() {
+        let ctx = egui::Context::default();
+        for n in [1usize, 2, 3, 8] {
+            let mut app = flow_app(&format!("flow-padding-zero-pan-{n}"));
+            let view = app.view_rect;
+            app.set_flow_columns(n, &ctx);
+            app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+            let initial_fit = app.flow_state.as_ref().unwrap().fit_zoom;
+            app.flow_set_zoom(initial_fit * 1.6, view, &ctx);
+            let custom_zoom = app.zoom;
+            let canonical = app.current_epub_anchor().expect("Flow cursor token");
+            let old_layout = app.flow_state.as_ref().unwrap().layout.clone();
+            let old_epoch = app.epoch;
+            app.settings.flow_side_padding = 0;
+            app.flow_update(view, &ctx, Instant::now());
+            let st = app.flow_state.as_ref().unwrap();
+            assert_eq!(st.side_padding, 0);
+            assert!(!Arc::ptr_eq(&st.layout, &old_layout), "n={n}: custom-zoom padding reflow publishes new fitted geometry");
+            assert!(app.epoch > old_epoch, "n={n}: custom-zoom padding reflow invalidates old tiles");
+            assert!((app.zoom - custom_zoom).abs() < 1e-4, "n={n}: custom physical zoom preserved across padding reflow");
+            let cursor = st.cursor.as_ref().expect("cursor survives custom-zoom padding reflow");
+            assert_eq!(cursor.token, canonical);
+            assert_eq!(st.layout.locate_anchor(&canonical), Some(cursor.pos));
+            assert_eq!(app.page, cursor.pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
+            let fit = st.fit_zoom;
+            let (min_x, max_x, min_y, max_y) = flow_limits(&app, view);
+            assert!(min_x.abs() < 0.01 && min_y.abs() < 0.01, "n={n}: zero padding at custom zoom has zero outer bounds");
+            assert!(st.camera_x >= min_x - 0.02 && st.camera_x <= max_x + 0.02);
+            assert!(st.camera_y >= min_y - 0.02 && st.camera_y <= max_y + 0.02);
+            let custom_ptr = flow_ptr(&app);
+            app.flow_reset_default_zoom(view, &ctx);
+            let st = app.flow_state.as_ref().unwrap();
+            assert_eq!(flow_ptr(&app), custom_ptr, "n={n}: Reset returns to fitted zero-padding camera without reflow");
+            assert_eq!(app.epoch, old_epoch + 1);
+            assert_eq!(st.cursor.as_ref().map(|c| c.token.as_str()), Some(canonical.as_str()));
+            assert!((app.zoom - fit).abs() < 1e-5, "n={n}: Reset restores fitted scale");
+            assert!(st.camera_x.abs() < 0.01, "n={n}: fitted zero-padding camera is horizontally edge-to-edge");
+            if n > 1 {
+                assert!(st.camera_y.abs() < 0.01, "n={n}: fitted zero-padding spread starts at top edge");
+            }
+            app.flow_set_zoom(fit * 1.7, view, &ctx);
+            // Start at the first spread: for multi it is a full row with both
+            // outer columns; for single it is the top of the continuous strip.
+            assert!(app.flow_goto_row(0, view));
+            let (min_x, max_x, min_y, max_y) = flow_limits(&app, view);
+            assert!(min_x.abs() < 0.01 && min_y.abs() < 0.01, "n={n}: zero padding leaves zero top-left camera margin: ({min_x}, {min_y})");
+            assert!(max_x > 10.0 && max_y > 10.0, "n={n}: magnified zero-padding content pans on both axes");
+            let st = app.flow_state.as_ref().unwrap();
+            assert!(st.camera_x.abs() < 0.01 && st.camera_y.abs() < 0.01, "n={n}: magnified home hugs top-left viewport edges");
+            let home = app.flow_visible_panes(view, 1.0);
+            assert!(!home.is_empty());
+            assert!((home[0].screen.min.x - view.min.x).abs() < 0.55);
+            assert!((home[0].screen.min.y - view.min.y).abs() < 0.55);
+            // Pull the camera all the way to the bottom-right content bounds.
+            let applied = app.flow_pan_by(-1_000_000.0, -1_000_000.0, view);
+            assert!(applied.x < -10.0 && applied.y < -10.0);
+            let st = app.flow_state.as_ref().unwrap();
+            assert!((st.camera_x - max_x).abs() < 0.02 && (st.camera_y - max_y).abs() < 0.02,
+                "n={n}: camera reaches zero-padding maxima exactly");
+            let mut panes = app.flow_visible_panes(view, 1.0);
+            panes.sort_by(|a, b| a.screen.max.x.partial_cmp(&b.screen.max.x).unwrap());
+            let rightmost = panes.last().unwrap();
+            assert!((rightmost.screen.max.x - view.max.x).abs() <= 0.55,
+                "n={n}: at right camera bound last column touches right edge: {} vs {}", rightmost.screen.max.x, view.max.x);
+            let mut by_bottom = panes.clone();
+            by_bottom.sort_by(|a, b| a.screen.max.y.partial_cmp(&b.screen.max.y).unwrap());
+            let bottommost = by_bottom.last().unwrap();
+            assert!((bottommost.screen.max.y - view.max.y).abs() <= 0.55,
+                "n={n}: at bottom camera bound last visible row touches bottom edge: {} vs {}", bottommost.screen.max.y, view.max.y);
+            if n > 1 {
+                assert_eq!((rightmost.page & !(FLOW_PAGE_BIT as usize)) % n, n - 1, "rightmost visible column is the last parallel column");
+                assert!((rightmost.screen.max.y - view.max.y).abs() <= 0.55, "n={n}: spread bottom reaches viewport bottom at zero padding");
+            } else {
+                let last_col = app.flow_state.as_ref().unwrap().layout.column_count.saturating_sub(1);
+                assert_eq!(bottommost.page & !(FLOW_PAGE_BIT as usize), last_col, "single Flow reaches its last continuation column at bottom");
+            }
+            let _ = std::fs::remove_dir_all(&app.data_dir);
+        }
+    }
+
+    #[test]
+    fn flow_padding_slider_reflows_all_columns_live_through_real_text_settings_ui() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(book_path()), "flow-padding-live-ui");
+        app.settings.flow_columns = 3;
+        app.enter_flow(&ctx);
+        app.show_text_settings = true;
+        let mut t = 1.0;
+        let mut output = None;
+        for _ in 0..5 {
+            output = Some(headless_frame_out(&ctx, &mut app, vec![], t));
+            t += 0.05;
+        }
+        let mut output = output.expect("headless frame output");
+        let view = app.view_rect;
+        assert!(app.is_flow() && app.show_text_settings);
+        let st = app.flow_state.as_ref().expect("Flow layout built by the real UI");
+        assert_eq!(st.layout.columns, 3);
+        assert_eq!(st.side_padding, 100);
+        assert_eq!(app.settings.flow_side_padding, 100);
+        // Jump while the popup is floating above the reader; the popup does
+        // not resize the Flow viewport.
+        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+        app.flow_reset_default_zoom(view, &ctx);
+        let canonical = app.current_epub_anchor().expect("Flow cursor token");
+        let page = app.page;
+        let old_layout = app.flow_state.as_ref().unwrap().layout.clone();
+        let old_epoch = app.epoch;
+        let old_fit = app.flow_state.as_ref().unwrap().fit_zoom;
+        let old_col_w = old_layout.col_w;
+
+        // The actual painted compact popup: locate its "Flow padding" row and
+        // drag that slider from its midpoint press to the far-left 0% end.
+        let mut label_center = text_centers(&output, "Flow padding").into_iter().next();
+        for _ in 0..3 {
+            if label_center.is_some() {
+                break;
+            }
+            output = headless_frame_out(&ctx, &mut app, vec![], t);
+            t += 0.05;
+            label_center = text_centers(&output, "Flow padding").into_iter().next();
+        }
+        let label_center = label_center.expect("real Text settings popup paints the Flow padding row");
+        let popup = ctx
+            .memory(|m| m.area_rect(egui::Id::new("Text settings")))
+            .expect("Text settings popup rect");
+        assert!(popup.contains(label_center), "Flow padding label inside popup: {label_center:?} in {popup:?}");
+        let content_left = popup.left() + 13.0;
+        let slider_width = 344.0 - 120.0 - 6.0 - 64.0 - 6.0;
+        let slider_pos = egui::pos2(content_left + 120.0 + 6.0 + slider_width * 0.5, label_center.y);
+        let target = egui::pos2((popup.left() - 100.0).max(2.0), label_center.y);
+        assert!(popup.contains(slider_pos) && !popup.contains(target));
+        headless_frame_out(&ctx, &mut app, vec![egui::Event::PointerMoved(slider_pos)], t);
+        t += 0.04;
+        let press = egui::Event::PointerButton {
+            pos: slider_pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        };
+        headless_frame_out(&ctx, &mut app, vec![press], t);
+        t += 0.04;
+        assert!(app.show_text_settings, "pressing the padding slider must not dismiss the popup");
+        assert!(app.is_flow());
+        headless_frame_out(&ctx, &mut app, vec![egui::Event::PointerMoved(target)], t);
+        t += 0.04;
+        let release = egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        headless_frame_out(&ctx, &mut app, vec![release], t);
+        t += 0.04;
+        for _ in 0..3 {
+            headless_frame_out(&ctx, &mut app, vec![], t);
+            t += 0.04;
+        }
+        assert_eq!(app.settings.flow_side_padding, 0, "dragging the real slider reaches 0%");
+        assert!(app.show_text_settings, "real slider drag stays open");
+        assert!(app.is_flow());
+        let st = app.flow_state.as_ref().expect("Flow layout still active");
+        assert_eq!(st.layout.columns, 3);
+        assert_eq!(st.side_padding, 0, "real UI padding-only outcome reflowed multi-column Flow live");
+        assert!(!Arc::ptr_eq(&st.layout, &old_layout), "live slider edit publishes new geometry");
+        assert!(app.epoch > old_epoch, "old Flow tiles invalidated after live padding reflow");
+        assert!(st.layout.col_w > old_col_w, "multi Flow text columns widen as the slider drops to 0%");
+        assert!((app.zoom - st.fit_zoom).abs() < 1e-5 && (st.fit_zoom - old_fit).abs() < 1e-5,
+            "non-custom padded/default fit stays the same baseline at 0%");
+        let cursor = st.cursor.as_ref().expect("canonical cursor survives live UI reflow");
+        assert_eq!(cursor.token, canonical);
+        assert_eq!(st.layout.locate_anchor(&canonical), Some(cursor.pos));
+        assert_eq!(app.page, cursor.pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
+        assert_eq!(app.page, page, "live UI padding reflow preserves the mapped source page");
+        assert!(app.typography_dirty_since.is_none(), "padding-only slider edit must not schedule a full EPUB typography reload");
+        // Real UI's fitted zero-padding draw list is edge-to-edge on all sides.
+        let viewport = app.view_rect;
+        assert!((viewport.width() - view.width()).abs() < 1.0);
+        let mut panes = app.flow_visible_panes(viewport, 1.0);
+        panes.sort_by(|a, b| a.screen.min.x.partial_cmp(&b.screen.min.x).unwrap());
+        assert_eq!(panes.len(), 3);
+        assert!((panes[0].screen.min.x - viewport.min.x).abs() < 0.55);
+        assert!((panes[0].screen.min.y - viewport.min.y).abs() < 0.55);
+        assert!((panes.last().unwrap().screen.max.x - viewport.max.x).abs() < 0.55);
+        assert!((panes[0].screen.max.y - viewport.max.y).abs() < 0.55);
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 

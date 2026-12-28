@@ -1,8 +1,9 @@
 //! Dedicated compact "Text settings" popup for quick EPUB typography tuning.
 //!
-//! The popup edits `AppSettings::font` and the single-column Flow side padding
-//! in place and reports what happened through [`TextSettingsOutcome`]. It
-//! never saves, reflows or touches files: the caller owns those side effects.
+//! The popup edits `AppSettings::font` and the outer Flow padding (for every
+//! column count and both axes) in place and reports what happened through
+//! [`TextSettingsOutcome`]. It never saves, reflows or touches files: the
+//! caller owns those side effects.
 //! The window fade is UI-only state kept in [`TextSettingsUi`] and is
 //! deliberately not persisted in settings.
 
@@ -53,7 +54,7 @@ const POPUP_HEIGHT_WITH_STATUS: f32 = 400.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextSettingsOutcome {
-    /// Any font setting or the Flow side padding changed; the caller should
+    /// Any font setting or the Flow padding changed; the caller should
     /// save settings.
     pub changed: bool,
     /// Family, size, line/letter/paragraph spacing changed; reflow the EPUB.
@@ -226,10 +227,11 @@ impl TextSettingsUi {
                 caption(ui, colors, "EPUB text reflows as you adjust. PDFs keep their layout.");
 
                 divider(ui, colors);
-                // Flow side padding is a text-layout setting, not typography:
-                // it widens or narrows single-column Flow without changing glyphs.
-                edited |= percent_row(ui, colors, "Flow side padding", &mut draft.flow_side_padding, MIN_FLOW_SIDE_PADDING, MAX_FLOW_SIDE_PADDING);
-                caption(ui, colors, "Single-column Flow only: less padding = wider text on screen. Default 100%.");
+                // Flow padding is a text-layout geometry setting, not typography:
+                // every Flow column count and axis scales its outer margins
+                // without changing glyphs or the fixed internal gutters.
+                edited |= percent_row(ui, colors, "Flow padding", &mut draft.flow_side_padding, MIN_FLOW_SIDE_PADDING, MAX_FLOW_SIDE_PADDING);
+                caption(ui, colors, "All Flow columns: lower padding = wider columns and thinner margins; 0% = edge-to-edge full screen. Default 100%.");
                 // Fade is bound to UI-only state and deliberately excluded from `edited`.
                 let _fade_changed = percent_row(ui, colors, "Fade window", &mut self.fade_percent, MIN_FADE_PERCENT, MAX_FADE_PERCENT);
 
@@ -317,7 +319,7 @@ struct TypographyDraft {
     line_spacing: f32,
     letter_spacing: f32,
     paragraph_spacing: f32,
-    /// Single-column Flow side padding, 0..=100 percent.
+    /// Outer Flow padding for every column count and axis, 0..=100 percent.
     flow_side_padding: u8,
 }
 
@@ -342,7 +344,7 @@ fn nearly_equal(a: f32, b: f32) -> bool { (a - b).abs() < EPSILON }
 
 /// Applies an edited draft, clamping every number and accepting only installed
 /// families. Returns changed flags only for real differences. `changed` also
-/// covers Flow side padding; `typography_changed` never does, because padding
+/// covers Flow padding; `typography_changed` never does, because padding
 /// changes the column geometry, not the type.
 fn apply_changes(settings: &mut AppSettings, draft: &TypographyDraft) -> TextSettingsOutcome {
     let mut typography_changed = false;
@@ -374,7 +376,7 @@ fn apply_number(current: &mut f32, edited: f32, lo: f32, hi: f32, fallback: f32,
     }
 }
 
-/// Restores the typography defaults and the default Flow side padding (100%).
+/// Restores the typography defaults and the default Flow padding (100%).
 /// The custom font list, every other setting and the popup fade are left
 /// untouched. `typography_changed` is true only when font settings changed; a
 /// reset that only restores default padding reports `changed` alone.
@@ -1104,7 +1106,7 @@ mod tests {
         expected.flow_side_padding = DEFAULT_FLOW_SIDE_PADDING;
         let outcome = reset_typography(&mut settings);
         assert_eq!(outcome, TextSettingsOutcome { changed: true, typography_changed: true });
-        assert_eq!(settings, expected, "reset must touch only typography values and Flow side padding");
+        assert_eq!(settings, expected, "reset must touch only typography values and Flow padding");
         assert_eq!(settings.font.custom.len(), 2, "custom fonts survive reset");
         assert_eq!(settings.flow_columns, 3, "other Flow settings survive reset");
         assert_eq!(reset_typography(&mut settings), TextSettingsOutcome::default());
@@ -1275,8 +1277,9 @@ mod tests {
         assert!(settled.open);
         let rect = h.rect();
         let text = painted_text(&settled.output);
-        assert!(text.contains("Flow side padding"), "padding row label missing from painted popup");
-        assert!(text.contains("Single-column Flow only"), "padding help text missing: {text}");
+        assert!(text.contains("Flow padding"), "padding row label missing from painted popup");
+        assert!(text.contains("All Flow columns"), "padding help must explain it applies to every column count: {text}");
+        assert!(text.contains("0% = edge-to-edge full screen"), "padding help must explain zero-padding edge-to-edge behaviour: {text}");
         assert!(text.contains("Default 100%"), "help must state the default: {text}");
         assert!(text.contains("Fade window"), "fade row missing");
         let font_before = h.settings.font.clone();
@@ -1289,10 +1292,10 @@ mod tests {
         assert_eq!(inside.outcome, TextSettingsOutcome::default());
         assert_eq!(h.settings.font, font_before);
 
-        // Click the middle of the Flow side padding slider. Its row has the
+        // Click the middle of the Flow padding slider. Its row has the
         // same fixed geometry as the other percent rows: label 120, gap 6,
         // slider 148 (344 - 120 - 6 - 64 - 6), gap 6, numeric field 64.
-        let padding_label = center_of(&inside.output, "Flow side padding");
+        let padding_label = center_of(&inside.output, "Flow padding");
         let content_left = rect.left() + 13.0;
         let slider_width = CONTENT_WIDTH - LABEL_COL_W - COL_GAP - NUM_COL_W - COL_GAP;
         let slider_pos = egui::pos2(content_left + LABEL_COL_W + COL_GAP + slider_width * 0.5, padding_label.y);
