@@ -111,6 +111,10 @@ pub fn show(ctx: &egui::Context, colors: &ThemeColors, title: &str) -> TitleBarR
     egui::TopBottomPanel::top(PANEL_ID)
         .exact_height(TITLE_BAR_HEIGHT)
         .resizable(false)
+        // egui's panels paint a separator line by default, even with a custom
+        // frame. That hairline survived beneath the title bar and made it look
+        // detached from the toolbar; this chrome is one uninterrupted surface.
+        .show_separator_line(false)
         .frame(egui::Frame::NONE.fill(palette.bar_bottom))
         .show(ctx, |ui| {
             result.shown = true;
@@ -1071,6 +1075,36 @@ mod tests {
             output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Mesh(mesh) if mesh.vertices.len() == 4)),
             "title bar should keep only its soft gradient surface"
         );
+    }
+
+    #[test]
+    fn full_titlebar_panel_paints_no_egui_separator_under_the_controls() {
+        let ctx = egui::Context::default();
+        let colors = ThemeColors::preset(crate::theme::ThemePreset::Night);
+        let _ = run_frame(&ctx, &colors, "Library - Ketab", vec![], 0.0, false, false, true);
+        let (_, output, _) = run_frame(&ctx, &colors, "Library - Ketab", vec![], 1.0 / 60.0, false, false, true);
+        fn wide_horizontal_rules(shape: &egui::Shape, out: &mut Vec<([Pos2; 2], Stroke)>) {
+            match shape {
+                egui::Shape::LineSegment { points, stroke } => {
+                    let dx = (points[1].x - points[0].x).abs();
+                    let dy = (points[1].y - points[0].y).abs();
+                    if dx >= 900.0 && dy < 0.01 && stroke.width > 0.0 && stroke.color.a() > 0 {
+                        out.push((*points, *stroke));
+                    }
+                }
+                egui::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        wide_horizontal_rules(shape, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut rules = Vec::new();
+        for clipped in &output.shapes {
+            wide_horizontal_rules(&clipped.shape, &mut rules);
+        }
+        assert!(rules.is_empty(), "title bar panel still draws a full-width separator under the caption controls: {rules:?}");
     }
 
     #[test]

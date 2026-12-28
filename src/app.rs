@@ -4215,6 +4215,7 @@ impl Ketab {
         let doc_pages = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
         let fullscreen = Self::is_fullscreen(ctx);
         egui::TopBottomPanel::top("ketab-top")
+            .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(ThemeColors::egui_color(colors.chrome)).inner_margin(egui::Margin::symmetric(10, 7)))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
@@ -4459,6 +4460,7 @@ impl Ketab {
         let colors = self.active_colors();
         let mut act = SearchAct::None;
         egui::TopBottomPanel::top("ketab-search")
+            .show_separator_line(false)
             .frame(egui::Frame::NONE.fill(ThemeColors::egui_color(colors.chrome)).inner_margin(egui::Margin::symmetric(10, 5)))
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -6926,6 +6928,37 @@ mod tests {
         let max_dim = egui::Color32::from_black_alpha((0.75_f32 * 255.0).round() as u8);
         let strongest = headless_frame_in(&ctx, &mut app, screen, vec![], 1.3);
         assert!(strongest.shapes.iter().any(|clipped| matches!(&clipped.shape, egui::Shape::Rect(r) if r.rect == screen && r.fill == max_dim)), "maximum dimmer covers the complete window");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn titlebar_and_toolbar_have_no_full_width_separator_rules() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
+        let mut app = app_with(Some(book_path()), "seamless-top-chrome");
+        let _ = headless_frame_in(&ctx, &mut app, screen, vec![], 1.0);
+        let output = headless_frame_in(&ctx, &mut app, screen, vec![], 1.1);
+        fn collect(shape: &egui::Shape, out: &mut Vec<([egui::Pos2; 2], egui::Stroke)>) {
+            match shape {
+                egui::Shape::LineSegment { points, stroke } => out.push((*points, *stroke)),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| collect(s, out)),
+                _ => {}
+            }
+        }
+        let mut lines = Vec::new();
+        for clipped in &output.shapes {
+            collect(&clipped.shape, &mut lines);
+        }
+        for (points, stroke) in lines {
+            let dx = (points[1].x - points[0].x).abs();
+            let dy = (points[1].y - points[0].y).abs();
+            let near_top = points[0].y.min(points[1].y) <= crate::title_bar::TITLE_BAR_HEIGHT + 130.0;
+            assert!(
+                !(near_top && dy < 0.05 && dx >= screen.width() * 0.8 && stroke.width > 0.0 && stroke.color.a() > 0),
+                "visible full-width rule at the title bar/toolbar boundary: {points:?} {stroke:?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
