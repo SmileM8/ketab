@@ -1,4 +1,4 @@
-Ketab 1.3.0 - a light, fast reader for PDF, CBZ/ZIP, EPUB and images
+Ketab 1.4.0 - a light, fast reader for PDF, CBZ/ZIP, EPUB and images
 =====================================================================
 
 Packaging notes for a locally built executable
@@ -59,10 +59,13 @@ Reading controls
                      to its edge, then turns. EPUB books only, crisp
                      Q16.16/pixel-snapped rendering.
   Text settings      Compact window near Settings: font, size, line spacing,
-                     letter spacing, paragraph spacing, Flow side padding
-                     (single-column Flow: 100% default down to 0% for more
-                     text on screen) and Fade window (10-100%; low = almost
-                     invisible see-through). Clicking outside closes it. The
+                     letter spacing, paragraph spacing, Flow padding and Fade
+                     window (10-100%; low = almost invisible see-through).
+                     Flow padding applies to every Flow column count and all
+                     outer sides: 100% default, lower widens columns and thins
+                     margins, 0% removes all outer padding so text spans the
+                     entire screen edge-to-edge (internal gutters stay fixed).
+                     Clicking outside closes it. The
                      family menu shows the generic choices and all seven
                      optional reading fonts without scrolling; downloaded
                      families appear by name, others as "Family — download".
@@ -73,10 +76,12 @@ Reading controls
                      the same small floating button below the title bar or
                      press Esc to restore.
   Title bar          Seamless themed in-app window bar: soft gradient ending
-                     in the toolbar colour with no dividing line, logo/title,
-                     custom minimize/maximize/close, drag to move, double-click
-                     maximize/restore and edge/corner resize. Hides in
-                     fullscreen.
+                     in the toolbar colour with no dividing line at all - the
+                     title bar's own rules and egui's default panel separator
+                     under it are disabled, as is the toolbar separator.
+                     Logo/title, custom minimize/maximize/close, drag to move,
+                     double-click maximize/restore and edge/corner resize.
+                     Hides in fullscreen.
   Scrubber button    Shows/hides the accurate page scrubber (drag its thumb only)
   Search             Ctrl+F: find text in EPUB/PDF. Enter or F3 = next match,
                      Shift+Enter / Shift+F3 = previous match.
@@ -104,6 +109,10 @@ EPUB, themes and typography
     themes for crisper, easier reading. Paper colour, sepia warmth, coloured
     artwork and photos stay untouched. Changing contrast refreshes the tiles
     without reflowing or moving the page.
+  * Flow padding (Text settings) now works in every Flow mode: 1-8 columns,
+    left/right/top/bottom outer margins. Lower it for wider columns and thinner
+    margins; 0% gives edge-to-edge full-screen Flow text. Only the outer padding
+    is removed - the fixed gutters between parallel columns remain.
   * EPUB font family (Serif, Sans Serif, Monospace, seven optional downloadable
     reading fonts, or your own imported fonts), font size, line spacing, letter
     spacing and paragraph spacing are editable in Settings and in the

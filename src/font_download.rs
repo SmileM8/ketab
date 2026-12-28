@@ -342,7 +342,7 @@ mod winhttp {
 
     pub fn get(url: &str, expected_bytes: usize, on_chunk: &mut dyn FnMut(&[u8])) -> Result<(), String> {
         let (host, path) = parse_https(url)?;
-        let agent = wide("Ketab/1.3 (optional fonts)");
+        let agent = wide(concat!("Ketab/", env!("CARGO_PKG_VERSION"), " (optional fonts)"));
         unsafe {
             let mut session_ptr = WinHttpOpen(PCWSTR(agent.as_ptr()), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
             if session_ptr.is_null() {
