@@ -11,7 +11,7 @@ use crate::annotations::{doc_key as annotations_key, AnnotationStore, MarkContex
 use crate::book::{is_book_ext, Document};
 use crate::controls::{self, Scrubber};
 use crate::doc_panel::{DocJump, DocPanelUi, JumpKind, PanelTab};
-use crate::epub::{EpubStyle, FlowLayout, FLOW_PAGE_BIT};
+use crate::epub::{EpubStyle, FlowLayout, FlowPos, FLOW_PAGE_BIT};
 use crate::fonts::{self, ResolvedFonts};
 use crate::library::Library;
 use crate::library_ui::{LibraryAction, LibraryUi};
@@ -54,6 +54,14 @@ const FLOW_FULL_COL_W: f32 = 20_000.0;
 const FLOW_ANCHOR_FRAC: f32 = 0.32;
 /// Mouse-wheel travel (egui raw scroll points) that turns one paged Flow view.
 const FLOW_WHEEL_TURN: f32 = 24.0;
+/// Camera magnification limits relative to the fitted layout scale. These are
+/// deliberately independent of viewport size and column count: every Flow
+/// layout can be magnified until the camera limits, including eight columns.
+const FLOW_MIN_MAGNIFICATION: f32 = 0.25;
+const FLOW_MAX_MAGNIFICATION: f32 = 16.0;
+/// A column sliver narrower than this is not treated as the reading column
+/// while panning parallel Flow.
+const FLOW_READABLE_COL_WIDTH: f32 = 24.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Fit {
@@ -203,27 +211,163 @@ struct GridLayout {
     base: Vec<f32>,
 }
 
-/// Geometry a Flow layout was last reflowed for. Kept next to the layout so
-/// zoom changes can preview the old columns smoothly and then restore the
-/// exact reading anchor when the new layout is ready.
+/// Geometry-independent camera and semantic cursor for the active Flow layout.
+///
+/// The layout is always built for `fit_zoom`: the comfortable scale at which
+/// its columns fill the viewport. Zooming only changes `self.zoom` and the
+/// camera, never this layout. `camera_x`/`camera_y` are the top-left of the
+/// visible region in layout units. For paged Flow (columns > 1), the camera is
+/// local to the active spread `row`; for single-column Flow it is the top-left
+/// of the continuous vertical strip.
 struct FlowState {
     layout: Arc<FlowLayout>,
-    zoom: f32,
+    fit_zoom: f32,
     columns: usize,
     view_width: f32,
     view_height: f32,
-    /// Flow side-padding percent used to build this layout.
+    /// Effective single-column side padding. Multi-column Flow stores 100,
+    /// since its gutters are fixed and ignore the single-column control.
     side_padding: u8,
-    /// Scrolled distance in screen points from the top of the Flow content.
-    scroll_y: f32,
+    camera_x: f32,
+    camera_y: f32,
+    /// Active spread for paged Flow; zero for single-column continuous Flow.
+    row: usize,
+    /// Logical reading position. Only reading movements replace this; zooming
+    /// magnifies around a screen focal point without changing page or anchor.
+    cursor: Option<FlowCursor>,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct FlowAnchor {
-    /// Global word ordinal of the line under the reading focus point.
-    word: u32,
-    /// Screen y (points) of that line's top, kept fixed across a reflow.
-    screen_y: f32,
+#[derive(Clone, Debug, PartialEq)]
+struct FlowCursor {
+    /// Canonical typography-independent token: `w:<word>:<offset>` or
+    /// `i:<image>`. It survives layout rebuilds and resolves image-only blocks.
+    token: String,
+    /// Position in the current layout (global column, block and source page).
+    pos: FlowPos,
+}
+
+/// Layout-unit padding on one side. Multi-column Flow ignores the adjustable
+/// single-column padding setting and keeps its fixed gutters.
+fn flow_pad_x_units(columns: usize, side_padding: u8, fit_zoom: f32) -> f32 {
+    let percent = if columns <= 1 { side_padding.clamp(0, 100) } else { 100 };
+    FLOW_SIDE_PAD * (percent as f32 / 100.0) / fit_zoom.max(1e-5)
+}
+
+/// Clamp one camera axis. When the content (including its scaled outer
+/// padding) is smaller than the viewport the limits cross; paged layouts and
+/// horizontal axes centre, while the single continuous strip stays top-aligned.
+fn flow_clamp_axis(value: f32, min: f32, max: f32, top_align_when_free: bool) -> f32 {
+    if max < min {
+        if top_align_when_free {
+            min
+        } else {
+            (min + max) * 0.5
+        }
+    } else if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        min
+    }
+}
+
+/// Camera limits in layout units at physical `zoom`: `(min_x, max_x, min_y,
+/// max_y)`. For paged Flow y is local to the active spread.
+fn flow_camera_limits(
+    layout: &FlowLayout,
+    fit_zoom: f32,
+    side_padding: u8,
+    view: egui::Rect,
+    zoom: f32,
+) -> (f32, f32, f32, f32) {
+    let z = zoom.max(1e-5);
+    let fit = fit_zoom.max(1e-5);
+    let n = layout.columns.max(1);
+    let pad_x = flow_pad_x_units(n, side_padding, fit);
+    let pad_y = FLOW_TOP_PAD / fit;
+    let gap_x = FLOW_GUTTER / fit;
+    let gap_y = FLOW_ROW_GAP / fit;
+    let grid_w = n as f32 * layout.col_w + n.saturating_sub(1) as f32 * gap_x;
+    let vw = (view.width() / z).max(0.0);
+    let vh = (view.height() / z).max(0.0);
+    let min_x = -pad_x;
+    let max_x = grid_w + pad_x - vw;
+    let (min_y, max_y) = if n > 1 {
+        (-pad_y, layout.col_h + pad_y - vh)
+    } else {
+        let rows = layout.rows.max(1) as f32;
+        let content_h = rows * layout.col_h + (rows - 1.0) * gap_y;
+        (-pad_y, content_h + pad_y - vh)
+    };
+    (min_x, max_x, min_y, max_y)
+}
+
+/// Clamp a proposed camera position at `zoom`, using the layout's fitted frame.
+fn flow_clamp_camera(
+    layout: &FlowLayout,
+    fit_zoom: f32,
+    side_padding: u8,
+    view: egui::Rect,
+    zoom: f32,
+    x: f32,
+    y: f32,
+) -> (f32, f32) {
+    let (min_x, max_x, min_y, max_y) = flow_camera_limits(layout, fit_zoom, side_padding, view, zoom);
+    let cx = flow_clamp_axis(x, min_x, max_x, false);
+    let cy = flow_clamp_axis(y, min_y, max_y, layout.columns <= 1);
+    (cx, cy)
+}
+
+/// Fitted/top-left home camera at the current magnification. At fit this is
+/// the centred whole spread; magnified it is the top-left reading corner.
+fn flow_home_camera(
+    layout: &FlowLayout,
+    fit_zoom: f32,
+    side_padding: u8,
+    view: egui::Rect,
+    zoom: f32,
+) -> (f32, f32) {
+    let fit = fit_zoom.max(1e-5);
+    let pad_x = flow_pad_x_units(layout.columns, side_padding, fit);
+    let pad_y = FLOW_TOP_PAD / fit;
+    flow_clamp_camera(layout, fit_zoom, side_padding, view, zoom, -pad_x, -pad_y)
+}
+
+/// Camera and spread row that put layout position `pos` under the reading
+/// focus line (or optional `target_y`). At fit the whole spread stays home;
+/// when magnified horizontally the target column becomes the left reading
+/// column, and vertically its block sits near the focus line.
+fn flow_camera_for_pos(
+    layout: &FlowLayout,
+    fit_zoom: f32,
+    side_padding: u8,
+    view: egui::Rect,
+    zoom: f32,
+    pos: FlowPos,
+    target_y: Option<f32>,
+) -> (usize, f32, f32) {
+    let z = zoom.max(1e-5);
+    let fit = fit_zoom.max(1e-5);
+    let n = layout.columns.max(1);
+    let row = (pos.column / n).min(layout.rows.saturating_sub(1));
+    let col = pos.column % n;
+    let pad_x = flow_pad_x_units(n, side_padding, fit);
+    let gap_x = FLOW_GUTTER / fit;
+    let gap_y = FLOW_ROW_GAP / fit;
+    let grid_w = n as f32 * layout.col_w + n.saturating_sub(1) as f32 * gap_x;
+    let anchor_y = target_y.unwrap_or(view.min.y + view.height() * FLOW_ANCHOR_FRAC);
+    let world_y = if n > 1 { pos.y } else { row as f32 * (layout.col_h + gap_y) + pos.y };
+    let proposed_y = world_y - (anchor_y - view.min.y) / z;
+    let proposed_x = if n > 1 {
+        if grid_w * z <= view.width() + 0.01 {
+            -pad_x
+        } else {
+            col as f32 * (layout.col_w + gap_x) - pad_x
+        }
+    } else {
+        -pad_x
+    };
+    let (x, y) = flow_clamp_camera(layout, fit_zoom, side_padding, view, z, proposed_x, proposed_y);
+    (row, x, y)
 }
 
 #[derive(Clone)]
@@ -293,8 +437,6 @@ pub struct Ketab {
     // Whole-screen Flow reading mode (reflowable EPUB only).
     flow: bool,
     flow_state: Option<FlowState>,
-    flow_pending_since: Option<Instant>,
-    flow_pending_anchor: Option<FlowAnchor>,
     /// Accumulated wheel delta for paged Flow with 2..=8 parallel columns.
     flow_wheel_accum: f32,
     /// False while Flow zoom tracks the comfortable per-column-count default;
@@ -413,8 +555,6 @@ impl Ketab {
             pending_scroll_page: None,
             flow: false,
             flow_state: None,
-            flow_pending_since: None,
-            flow_pending_anchor: None,
             flow_wheel_accum: 0.0,
             flow_zoom_custom: false,
             top_collapsed: false,
@@ -820,8 +960,6 @@ impl Ketab {
             old_doc.set_flow_layout(None);
         }
         self.flow_state = None;
-        self.flow_pending_since = None;
-        self.flow_pending_anchor = None;
         let old_multi = self.is_multi();
         let prev_scroll = self.scroll;
         self.epoch = self.epoch.wrapping_add(1);
@@ -833,7 +971,7 @@ impl Ketab {
         let flow_kept = self.flow && can_flow;
         if flow_kept {
             let cols = self.settings.flow_columns.clamp(1, 8);
-            self.zoom = self.flow_clamp_zoom_for(self.flow_default_zoom_for(cols), self.view_rect, Some(cols));
+            self.zoom = self.flow_fit_zoom_for(self.view_rect, cols);
             self.flow_zoom_custom = false;
         } else {
             self.zoom = 1.0;
@@ -913,8 +1051,6 @@ impl Ketab {
         }
         let flow_kept = self.flow && doc.supports_flow();
         self.flow_state = None;
-        self.flow_pending_since = None;
-        self.flow_pending_anchor = None;
         if self.flow && !flow_kept {
             self.flow = false;
             self.scroll = false;
@@ -935,7 +1071,7 @@ impl Ketab {
         self.doc_panel.reset_for_document();
         if flow_kept {
             let cols = self.settings.flow_columns.clamp(1, 8);
-            self.zoom = self.flow_clamp_zoom_for(self.flow_default_zoom_for(cols), self.view_rect, Some(cols));
+            self.zoom = self.flow_fit_zoom_for(self.view_rect, cols);
             self.flow_zoom_custom = false;
             self.fit = Fit::Free;
             self.view_size = egui::Vec2::ZERO;
@@ -983,8 +1119,8 @@ impl Ketab {
         }
         if self.is_flow() {
             if let Some(st) = self.flow_state.as_ref() {
-                if let Some(tok) = self.flow_token_in(&st.layout, st.zoom, st.scroll_y, self.view_rect) {
-                    return Some(tok);
+                if let Some(cursor) = st.cursor.as_ref() {
+                    return Some(cursor.token.clone());
                 }
             }
             // Before the first Flow layout exists the fixed layout can still
@@ -1058,8 +1194,6 @@ impl Ketab {
         }
         let flow_kept = self.flow;
         self.flow_state = None;
-        self.flow_pending_since = None;
-        self.flow_pending_anchor = None;
         self.flow_wheel_accum = 0.0;
         self.pending_scroll_page = None;
         let new_count = new_doc.page_count();
@@ -1085,30 +1219,9 @@ impl Ketab {
             self.view_size = egui::Vec2::ZERO;
             self.slot.reset();
             let view = self.view_rect;
-            if self.flow_reflow(view, None, Some(target_page)) {
-                if let Some(st) = self.flow_state.as_ref() {
-                    if let Some(tok) = anchor.as_deref() {
-                        if let Some(pos) = st.layout.locate_anchor(tok) {
-                            let (layout, zoom) = (st.layout.clone(), st.zoom);
-                            let max = self.flow_max_scroll_for(&layout, zoom, view);
-                            let (_, _, _, stride) = self.flow_metrics(&layout, zoom, view);
-                            let row = pos.column / layout.columns.max(1);
-                            let scroll = if layout.columns > 1 {
-                                row as f32 * stride
-                            } else {
-                                let focus_y = view.min.y + view.height() * FLOW_ANCHOR_FRAC;
-                                let top = view.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * zoom;
-                                top - focus_y
-                            };
-                            let scroll = scroll.clamp(0.0, max);
-                            let page = pos.source_page.min(new_count.saturating_sub(1));
-                            if let Some(st) = self.flow_state.as_mut() {
-                                st.scroll_y = scroll;
-                            }
-                            self.page = page;
-                            target_page = page;
-                        }
-                    }
+            if self.flow_reflow(view, anchor.clone(), Some(target_page)) {
+                if let Some(cursor) = self.flow_state.as_ref().and_then(|st| st.cursor.as_ref()) {
+                    target_page = cursor.pos.source_page.min(new_count.saturating_sub(1));
                 }
             }
         } else if self.is_multi() {
@@ -1909,21 +2022,14 @@ impl Ketab {
 
     // -- Whole-screen Flow reading mode ------------------------------------
 
-    /// Default comfortable Flow zoom for a column count: larger for the
-    /// single continuous page, lighter for multiple parallel columns so each
-    /// column keeps a readable measure.
+    /// Comfortable fitted scale for a column count: larger for the single
+    /// continuous page, lighter for parallel columns.
     fn flow_default_zoom_for(&self, columns: usize) -> f32 {
         if columns.clamp(1, 8) <= 1 {
             FLOW_DEFAULT_ZOOM_SINGLE
         } else {
             FLOW_DEFAULT_ZOOM_MULTI
         }
-    }
-
-    fn flow_reset_default_zoom(&mut self, view: egui::Rect, ctx: &egui::Context) {
-        let target = self.flow_default_zoom_for(self.settings.flow_columns.clamp(1, 8));
-        self.flow_set_zoom(target, view, ctx);
-        self.flow_zoom_custom = false;
     }
 
     /// Horizontal page padding for Flow columns. The adjustable side padding
@@ -1948,268 +2054,468 @@ impl Ketab {
         }
     }
 
-    fn flow_max_zoom_for(&self, view: egui::Rect, columns: usize) -> f32 {
+    /// Largest fit scale that still gives every parallel column at least the
+    /// minimum readable measure. This caps the baseline, never user zoom.
+    fn flow_fit_cap_for(&self, view: egui::Rect, columns: usize) -> f32 {
         let n = columns.clamp(1, 8) as f32;
-        let pad = self.flow_side_pad_for(columns as usize);
+        let pad = self.flow_side_pad_for(columns.clamp(1, 8));
         let avail = (view.width() - 2.0 * pad - (n - 1.0) * FLOW_GUTTER).max(120.0);
         (avail / (n * FLOW_MIN_COL_W)).clamp(FLOW_MIN_ZOOM, MAX_ZOOM)
     }
 
-    fn flow_clamp_zoom_for(&self, zoom: f32, view: egui::Rect, columns: Option<usize>) -> f32 {
-        let n = columns.unwrap_or_else(|| self.settings.flow_columns.clamp(1, 8));
-        let max = self.flow_max_zoom_for(view, n);
-        if zoom.is_finite() {
-            zoom.clamp(FLOW_MIN_ZOOM, max)
+    /// Baseline physical scale used when building a Flow layout. It depends
+    /// only on columns and viewport, never on the reader's current zoom.
+    fn flow_fit_zoom_for(&self, view: egui::Rect, columns: usize) -> f32 {
+        let n = columns.clamp(1, 8);
+        let cap = self.flow_fit_cap_for(view, n);
+        let wanted = self.flow_default_zoom_for(n);
+        if wanted.is_finite() {
+            wanted.clamp(FLOW_MIN_ZOOM, cap)
         } else {
-            self.flow_default_zoom_for(n).min(max)
+            wanted.min(cap)
         }
     }
 
-    /// `(grid_x, column_width_px, column_height_px, row_stride_px)`.
-    fn flow_metrics(&self, layout: &FlowLayout, zoom: f32, view: egui::Rect) -> (f32, f32, f32, f32) {
+    /// Camera zoom limits are a fixed magnification range around the fitted
+    /// scale. They do not depend on viewport width or column count, so even
+    /// eight columns can be magnified freely without changing the layout.
+    fn flow_clamp_camera_zoom(&self, fit_zoom: f32, wanted: f32) -> f32 {
+        let fit = fit_zoom.max(1e-5);
+        let lo = fit * FLOW_MIN_MAGNIFICATION;
+        let hi = fit * FLOW_MAX_MAGNIFICATION;
+        if wanted.is_finite() {
+            wanted.clamp(lo, hi)
+        } else {
+            fit
+        }
+    }
+
+    /// Reset is a camera operation: return to this layout's fitted scale and
+    /// re-home on the semantic cursor without rebuilding or changing page.
+    fn flow_reset_default_zoom(&mut self, view: egui::Rect, ctx: &egui::Context) {
+        let columns = self.settings.flow_columns.clamp(1, 8);
+        let Some((layout, fit_zoom, side_padding, cursor)) = self.flow_state.as_ref().map(|st| {
+            (st.layout.clone(), st.fit_zoom, st.side_padding, st.cursor.clone())
+        }) else {
+            self.zoom = self.flow_fit_zoom_for(view, columns);
+            self.flow_zoom_custom = false;
+            self.flow_wheel_accum = 0.0;
+            ctx.request_repaint();
+            return;
+        };
+        self.zoom = fit_zoom;
+        if let Some(cursor) = cursor {
+            let (row, x, y) =
+                flow_camera_for_pos(&layout, fit_zoom, side_padding, view, fit_zoom, cursor.pos, None);
+            if let Some(st) = self.flow_state.as_mut() {
+                st.row = row;
+                st.camera_x = x;
+                st.camera_y = y;
+            }
+        } else {
+            let (x, y) = flow_home_camera(&layout, fit_zoom, side_padding, view, fit_zoom);
+            if let Some(st) = self.flow_state.as_mut() {
+                st.camera_x = x;
+                st.camera_y = y;
+            }
+        }
+        self.flow_zoom_custom = false;
+        self.flow_wheel_accum = 0.0;
+        self.fit = Fit::Free;
+        self.slot.note_interaction(ctx);
+        ctx.request_repaint();
+    }
+
+    /// The leftmost column with a meaningful visible slice in the active
+    /// spread. At fit this is column zero; after horizontal panning it is the
+    /// column the reader is actually looking at.
+    fn flow_reading_column(&self, st: &FlowState, view: egui::Rect) -> usize {
+        let layout = &st.layout;
         let n = layout.columns.max(1);
-        let cw = layout.col_w * zoom;
-        let ch = layout.col_h * zoom;
-        let grid_w = n as f32 * cw + (n.saturating_sub(1)) as f32 * FLOW_GUTTER;
-        let grid_x = view.center().x - grid_w * 0.5;
-        (grid_x, cw, ch, ch + FLOW_ROW_GAP)
-    }
-
-    fn flow_max_scroll_for(&self, layout: &FlowLayout, zoom: f32, view: egui::Rect) -> f32 {
-        let ch = layout.col_h * zoom;
-        if layout.columns > 1 {
-            // Paged Flow: every screen holds one complete row of columns; the
-            // only valid offsets are row boundaries (0 ..= last row * stride).
-            let stride = ch + FLOW_ROW_GAP;
-            return layout.rows.saturating_sub(1) as f32 * stride;
+        if n <= 1 || layout.rows == 0 || layout.column_count == 0 {
+            return 0;
         }
-        let rows = layout.rows.max(1);
-        let total = FLOW_TOP_PAD * 2.0 + rows as f32 * ch + (rows.saturating_sub(1)) as f32 * FLOW_ROW_GAP;
-        (total - view.height()).max(0.0)
+        let z = self.zoom.max(1e-5);
+        let fit = st.fit_zoom.max(1e-5);
+        let row = st.row.min(layout.rows.saturating_sub(1));
+        let pitch = layout.col_w + FLOW_GUTTER / fit;
+        let min_world = st.camera_x;
+        let max_world = st.camera_x + view.width() / z;
+        let mut chosen = None;
+        let mut best = 0usize;
+        let mut best_overlap = -1.0f32;
+        for c in 0..n {
+            if row * n + c >= layout.column_count {
+                break;
+            }
+            let x0 = c as f32 * pitch;
+            let x1 = x0 + layout.col_w;
+            let overlap = ((x1.min(max_world) - x0.max(min_world)) * z).max(0.0);
+            if overlap >= FLOW_READABLE_COL_WIDTH {
+                chosen = Some(c);
+                break;
+            }
+            if overlap > best_overlap {
+                best_overlap = overlap;
+                best = c;
+            }
+        }
+        chosen.unwrap_or(best)
     }
 
-    /// Column and y (in column units) of the reading focus line: 32% down the
-    /// viewport in the first column of the current row. Shared by visual
-    /// anchoring and by the typography-independent canonical anchor tokens.
-    fn flow_focus_col_y(&self, layout: &FlowLayout, zoom: f32, scroll_y: f32, view: egui::Rect) -> Option<(usize, f32)> {
-        if layout.rows == 0 || layout.column_count == 0 || zoom <= 0.0 {
+    /// Screen point used as the focal point for toolbar/keyboard zoom: the
+    /// reading focus height and, in parallel Flow, the centre of the leftmost
+    /// readable column.
+    fn flow_reading_focus_screen(&self, st: &FlowState, view: egui::Rect) -> egui::Pos2 {
+        let z = self.zoom.max(1e-5);
+        let focus_y = view.min.y + view.height() * FLOW_ANCHOR_FRAC;
+        if st.layout.columns <= 1 {
+            return egui::pos2(view.center().x, focus_y);
+        }
+        let fit = st.fit_zoom.max(1e-5);
+        let c = self.flow_reading_column(st, view);
+        let pitch = st.layout.col_w + FLOW_GUTTER / fit;
+        let left = view.min.x + (c as f32 * pitch - st.camera_x) * z;
+        let center = left + st.layout.col_w * z * 0.5;
+        egui::pos2(center.clamp(view.min.x + 1.0, view.max.x - 1.0), focus_y)
+    }
+
+    /// Resolve the passage at the current viewport reading focus. This is a
+    /// view of the camera; it never mutates state and is used only after a
+    /// reading movement, not on pure magnification.
+    fn flow_cursor_from_view(&self, st: &FlowState, view: egui::Rect) -> Option<FlowCursor> {
+        let layout = &st.layout;
+        let n = layout.columns.max(1);
+        if layout.rows == 0 || layout.column_count == 0 {
             return None;
         }
-        let (_, _, _, stride) = self.flow_metrics(layout, zoom, view);
+        let z = self.zoom.max(1e-5);
+        let fit = st.fit_zoom.max(1e-5);
         let focus_y = view.min.y + view.height() * FLOW_ANCHOR_FRAC;
-        let cols = layout.columns.max(1);
-        let (row, col_top) = if cols > 1 {
-            let rows = layout.rows.max(1);
-            let row = ((scroll_y / stride.max(1.0)).round() as isize).clamp(0, rows as isize - 1) as usize;
-            (row, view.min.y + FLOW_TOP_PAD)
+        let (col, y_units) = if n > 1 {
+            let row = st.row.min(layout.rows.saturating_sub(1));
+            let c = self.flow_reading_column(st, view);
+            let global = row * n + c;
+            if global >= layout.column_count {
+                return None;
+            }
+            let y = (st.camera_y + (focus_y - view.min.y) / z).clamp(0.0, layout.col_h);
+            (global, y)
         } else {
-            let content_y = focus_y - view.min.y - FLOW_TOP_PAD + scroll_y;
-            let row = ((content_y / stride.max(1.0)).floor() as isize).clamp(0, layout.rows.saturating_sub(1) as isize) as usize;
-            (row, view.min.y + FLOW_TOP_PAD + row as f32 * stride - scroll_y)
+            let pitch = layout.col_h + FLOW_ROW_GAP / fit;
+            let world_y = st.camera_y + (focus_y - view.min.y) / z;
+            let row = ((world_y / pitch.max(1e-5)).floor() as isize)
+                .clamp(0, layout.rows.saturating_sub(1) as isize) as usize;
+            let y = (world_y - row as f32 * pitch).clamp(0.0, layout.col_h);
+            (row.min(layout.column_count.saturating_sub(1)), y)
         };
-        let y_units = ((focus_y - col_top) / zoom).clamp(0.0, layout.col_h);
-        let col = (row * cols).min(layout.column_count.saturating_sub(1));
-        Some((col, y_units))
-    }
-
-    /// Capture the passage at the reading focus line so a reflow can keep it
-    /// under the eye.
-    fn flow_anchor_in(&self, layout: &FlowLayout, zoom: f32, scroll_y: f32, view: egui::Rect) -> Option<FlowAnchor> {
-        let (col, y_units) = self.flow_focus_col_y(layout, zoom, scroll_y, view)?;
         let pos = layout.anchor_at(col, y_units)?;
-        let (_, _, _, stride) = self.flow_metrics(layout, zoom, view);
-        let row = pos.column / layout.columns.max(1);
-        let col_top = view.min.y + FLOW_TOP_PAD + row as f32 * stride - scroll_y;
-        Some(FlowAnchor { word: pos.word, screen_y: col_top + pos.y * zoom })
+        let token = layout.token_at(col, y_units)?;
+        Some(FlowCursor { token, pos })
     }
 
-    fn flow_token_in(&self, layout: &FlowLayout, zoom: f32, scroll_y: f32, view: egui::Rect) -> Option<String> {
-        let (col, y_units) = self.flow_focus_col_y(layout, zoom, scroll_y, view)?;
-        layout.token_at(col, y_units)
-    }
-
-    fn flow_capture_anchor(&self, view: egui::Rect) -> Option<FlowAnchor> {
-        let st = self.flow_state.as_ref()?;
-        self.flow_anchor_in(&st.layout, st.zoom, st.scroll_y, view)
-    }
-
-    fn flow_scroll_for_anchor(&self, layout: &FlowLayout, zoom: f32, view: egui::Rect, anchor: FlowAnchor) -> (f32, Option<usize>) {
-        let max = self.flow_max_scroll_for(layout, zoom, view);
-        let Some(pos) = layout.locate_word(anchor.word) else {
-            return (0.0, None);
+    /// Screen rectangles for the Flow columns that can intersect `view` at
+    /// the current camera. Origins are snapped to physical pixels; multi Flow
+    /// emits only the active spread, so an adjacent row can never bleed in.
+    fn flow_visible_panes(&self, view: egui::Rect, ppp: f32) -> Vec<PagePane> {
+        let Some(st) = self.flow_state.as_ref() else { return Vec::new() };
+        let layout = &st.layout;
+        let zoom = self.zoom.max(1e-5);
+        let fit = st.fit_zoom.max(1e-5);
+        let cw = layout.col_w * zoom;
+        let ch = layout.col_h * zoom;
+        let gap_x_units = FLOW_GUTTER / fit;
+        let row_pitch_units = layout.col_h + FLOW_ROW_GAP / fit;
+        let rows = layout.rows.max(1);
+        let (row_start, row_end) = if layout.columns > 1 {
+            // Paged Flow: only the active spread is visible/requested, even
+            // when its magnified columns overflow the viewport.
+            let row = st.row.min(rows - 1);
+            (row, row + 1)
+        } else {
+            // Continuous Flow: only rows whose vertical extent can intersect
+            // the viewport. Avoid walking a whole novel.
+            let pitch = row_pitch_units.max(1e-5);
+            let visible_top = st.camera_y;
+            let visible_bottom = st.camera_y + view.height() / zoom;
+            let first = ((visible_top / pitch).floor() as isize).clamp(0, rows as isize - 1) as usize;
+            let last = (((visible_bottom / pitch).floor() as isize) + 1)
+                .clamp(first as isize + 1, rows as isize) as usize;
+            (first, last)
         };
-        let (_, _, _, stride) = self.flow_metrics(layout, zoom, view);
-        let row = pos.column / layout.columns.max(1);
-        if layout.columns > 1 {
-            return ((row as f32 * stride).clamp(0.0, max), Some(pos.source_page));
+        let mut panes = Vec::new();
+        for row in row_start..row_end {
+            let world_y = if layout.columns > 1 { 0.0 } else { row as f32 * row_pitch_units };
+            let top = view.min.y + (world_y - st.camera_y) * zoom;
+            if top + ch < view.min.y - 2.0 {
+                continue;
+            }
+            if top > view.max.y + 2.0 {
+                break;
+            }
+            for c in 0..layout.columns.max(1) {
+                let col = row * layout.columns + c;
+                if col >= layout.column_count {
+                    break;
+                }
+                let world_x = c as f32 * (layout.col_w + gap_x_units);
+                let x = view.min.x + (world_x - st.camera_x) * zoom;
+                let ideal = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(cw, ch));
+                // Snap only the origin to a physical pixel. Independent
+                // min/max snapping would distort width and gutter spacing.
+                let screen = egui::Rect::from_min_size(self.snap(ideal.min, ppp), ideal.size());
+                if screen.width() <= 0.5 || screen.height() <= 0.5 {
+                    continue;
+                }
+                let visible = screen.intersect(view);
+                if visible.width() <= 0.5 || visible.height() <= 0.5 {
+                    continue;
+                }
+                panes.push(PagePane {
+                    page: (FLOW_PAGE_BIT | col as u32) as usize,
+                    screen,
+                    // Only the viewport slice is visible/requested; magnified
+                    // columns extend outside it but never request offscreen tiles.
+                    clip: view,
+                    zoom,
+                    selected: false,
+                });
+            }
         }
-        let top = view.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * zoom;
-        ((top - anchor.screen_y).clamp(0.0, max), Some(pos.source_page))
+        panes
     }
 
-    fn flow_jump_scroll_for(&self, layout: &FlowLayout, zoom: f32, view: egui::Rect, page: usize) -> (f32, Option<usize>) {
-        let Some(pos) = layout.locate_page(page) else {
-            return (0.0, None);
+    /// Recompute the persistent semantic cursor and displayed source page
+    /// after a reading movement (scroll, drag, turn, jump).
+    fn flow_sync_cursor_from_view(&mut self, view: egui::Rect) {
+        let Some(st) = self.flow_state.as_ref() else {
+            return;
         };
-        let max = self.flow_max_scroll_for(layout, zoom, view);
-        let (_, _, _, stride) = self.flow_metrics(layout, zoom, view);
-        let row = pos.column / layout.columns.max(1);
-        if layout.columns > 1 {
-            return ((row as f32 * stride).clamp(0.0, max), Some(pos.source_page));
+        let Some(cursor) = self.flow_cursor_from_view(st, view) else {
+            return;
+        };
+        let count = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
+        if let Some(st) = self.flow_state.as_mut() {
+            if st.cursor.as_ref() != Some(&cursor) {
+                st.cursor = Some(cursor.clone());
+            }
         }
-        let target_top = view.min.y + FLOW_TOP_PAD + 10.0;
-        let top = view.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * zoom;
-        ((top - target_top).clamp(0.0, max), Some(pos.source_page))
+        if count > 0 {
+            let page = cursor.pos.source_page.min(count - 1);
+            if page != self.page {
+                self.page = page;
+                self.record_progress();
+            }
+        }
     }
 
-    /// Rebuild the Flow layout for the current viewport/zoom/columns and keep
-    /// either the supplied passage anchor or the requested source page in view.
-    fn flow_reflow(&mut self, view: egui::Rect, anchor: Option<FlowAnchor>, target_page: Option<usize>) -> bool {
+    /// Move the semantic cursor to a known layout position and place it under
+    /// the reading focus. This is used by jumps, anchors and the scrubber.
+    fn flow_place_cursor(
+        &mut self,
+        view: egui::Rect,
+        token: String,
+        pos: FlowPos,
+        target_y: Option<f32>,
+    ) -> bool {
+        let Some((layout, fit_zoom, side_padding, zoom, count)) = self.flow_state.as_ref().map(|st| {
+            (
+                st.layout.clone(),
+                st.fit_zoom,
+                st.side_padding,
+                self.zoom,
+                self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0),
+            )
+        }) else {
+            return false;
+        };
+        let (row, x, y) = flow_camera_for_pos(&layout, fit_zoom, side_padding, view, zoom, pos, target_y);
+        if let Some(st) = self.flow_state.as_mut() {
+            st.row = row;
+            st.camera_x = x;
+            st.camera_y = y;
+            st.cursor = Some(FlowCursor { token, pos });
+        }
+        if count > 0 {
+            self.page = pos.source_page.min(count - 1);
+        }
+        self.flow_wheel_accum = 0.0;
+        self.record_progress();
+        true
+    }
+
+    /// Rebuild the Flow layout for a real structural change (viewport,
+    /// columns, effective padding or typography). Zoom only chooses the
+    /// camera scale, never the layout measure. The supplied canonical token is
+    /// restored in the new layout; otherwise the target/source page is used.
+    fn flow_reflow(&mut self, view: egui::Rect, cursor_token: Option<String>, target_page: Option<usize>) -> bool {
         let Some(doc) = self.doc.clone() else { return false };
         if !doc.supports_flow() || view.width() < 60.0 || view.height() < 60.0 {
             return false;
         }
         let columns = self.settings.flow_columns.clamp(1, 8);
-        let zoom = self.flow_clamp_zoom_for(self.zoom, view, Some(columns));
-        self.zoom = zoom;
-        let side_pad = self.flow_side_pad_for(columns);
-        let avail = (view.width() - 2.0 * side_pad - (columns.saturating_sub(1)) as f32 * FLOW_GUTTER).max(100.0);
-        let col_w = (avail / (columns as f32 * zoom)).clamp(FLOW_MIN_COL_W, self.flow_max_col_w_for(columns));
-        let col_h = ((view.height() - 2.0 * FLOW_TOP_PAD) / zoom).clamp(100.0, 40_000.0);
+        let side_padding = if columns <= 1 { self.settings.flow_side_padding.clamp(0, 100) } else { 100 };
+        let fit_zoom = self.flow_fit_zoom_for(view, columns);
+        // Default mode stays fitted. A reader who explicitly zoomed keeps the
+        // physical type size, clamped only to the fixed camera magnification
+        // range around the new fit baseline.
+        self.zoom = if self.flow_zoom_custom {
+            self.flow_clamp_camera_zoom(fit_zoom, self.zoom)
+        } else {
+            fit_zoom
+        };
+        let zoom = self.zoom;
+        let side_pad_screen = self.flow_side_pad_for(columns);
+        let avail = (view.width() - 2.0 * side_pad_screen - (columns.saturating_sub(1)) as f32 * FLOW_GUTTER).max(100.0);
+        let col_w = (avail / (columns as f32 * fit_zoom)).clamp(FLOW_MIN_COL_W, self.flow_max_col_w_for(columns));
+        let col_h = ((view.height() - 2.0 * FLOW_TOP_PAD) / fit_zoom).clamp(100.0, 40_000.0);
         let Some(layout) = doc.make_flow_layout(col_w, col_h, columns).map(Arc::new) else {
             return false;
         };
         doc.set_flow_layout(Some(layout.clone()));
-        // Content positions changed: discard old tile jobs and textures.
+        // Only a real layout change invalidates rasterized tiles and jobs.
         self.epoch = self.epoch.wrapping_add(1);
         self.pool.clear();
         self.tiles.clear();
         self.slot.reset();
-        let (scroll_y, mapped_page) = match anchor {
-            Some(a) => self.flow_scroll_for_anchor(&layout, zoom, view, a),
-            None => self.flow_jump_scroll_for(&layout, zoom, view, target_page.unwrap_or(self.page)),
+
+        let requested_token = cursor_token.filter(|tok| !tok.is_empty());
+        let resolved = requested_token
+            .as_deref()
+            .and_then(|tok| layout.locate_anchor(tok).map(|pos| FlowCursor { token: tok.to_string(), pos }));
+        let cursor = resolved.or_else(|| {
+            let page = target_page.unwrap_or(self.page);
+            layout.locate_page(page).and_then(|pos| {
+                layout.token_at(pos.column, pos.y).map(|token| FlowCursor { token, pos })
+            })
+        });
+        let (row, camera_x, camera_y) = if let Some(c) = cursor.as_ref() {
+            flow_camera_for_pos(&layout, fit_zoom, side_padding, view, zoom, c.pos, None)
+        } else {
+            let (x, y) = flow_home_camera(&layout, fit_zoom, side_padding, view, zoom);
+            (0, x, y)
         };
         let count = doc.page_count();
-        if let Some(page) = mapped_page.or(target_page) {
+        if let Some(c) = cursor.as_ref() {
+            if count > 0 {
+                self.page = c.pos.source_page.min(count - 1);
+            }
+        } else if let Some(page) = target_page {
             if count > 0 {
                 self.page = page.min(count - 1);
             }
         }
         self.flow_state = Some(FlowState {
             layout,
-            zoom,
+            fit_zoom,
             columns,
             view_width: view.width(),
             view_height: view.height(),
-            side_padding: self.settings.flow_side_padding,
-            scroll_y,
+            side_padding,
+            camera_x,
+            camera_y,
+            row,
+            cursor,
         });
-        self.flow_pending_since = None;
-        self.flow_pending_anchor = None;
         self.flow_wheel_accum = 0.0;
         self.fit = Fit::Free;
         self.record_progress();
         true
     }
 
-    fn flow_commit_pending(&mut self, view: egui::Rect) -> bool {
-        if self.flow_pending_since.is_none() {
-            return false;
-        }
-        let anchor = self.flow_pending_anchor.take().or_else(|| self.flow_capture_anchor(view));
-        self.flow_pending_since = None;
-        self.flow_reflow(view, anchor, None)
-    }
-
-    /// Called once per viewer frame before input. Schedules a reflow after a
-    /// zoom gesture settles, and reflows immediately for column/viewport
-    /// changes; while a zoom is pending the old layout is previewed smoothly.
-    fn flow_update(&mut self, view: egui::Rect, ctx: &egui::Context, now: Instant) {
+    /// Called once per viewer frame before input. Only real layout inputs
+    /// trigger a rebuild; pure zoom and panning never enter flow_reflow.
+    fn flow_update(&mut self, view: egui::Rect, _ctx: &egui::Context, _now: Instant) {
         if !self.flow || !self.doc.as_ref().is_some_and(|d| d.supports_flow()) {
             return;
         }
         let columns = self.settings.flow_columns.clamp(1, 8);
-        let desired_zoom = self.flow_clamp_zoom_for(self.zoom, view, Some(columns));
-        if (desired_zoom - self.zoom).abs() > 1e-7 {
-            self.zoom = desired_zoom;
-        }
-        let Some(st_zoom) = self.flow_state.as_ref().map(|s| s.zoom) else {
-            self.flow_reflow(view, None, Some(self.page));
-            return;
-        };
-        let st_cols = self.flow_state.as_ref().map(|s| s.columns).unwrap_or(0);
-        let st_vw = self.flow_state.as_ref().map(|s| s.view_width).unwrap_or(0.0);
-        let st_vh = self.flow_state.as_ref().map(|s| s.view_height).unwrap_or(0.0);
-        let st_pad = self.flow_state.as_ref().map(|s| s.side_padding).unwrap_or(100);
-        let shape_changed = columns != st_cols
-            || self.settings.flow_side_padding != st_pad
-            || (view.width() - st_vw).abs() > 0.5
-            || (view.height() - st_vh).abs() > 0.5;
-        let zoom_differs = (self.zoom - st_zoom).abs() > 1e-5;
-        if !shape_changed && !zoom_differs {
-            // Zoom returned to the settled value while a preview was pending.
-            if self.flow_pending_since.is_some() {
-                if let Some(a) = self.flow_pending_anchor.take() {
-                    if let Some(st) = self.flow_state.as_ref() {
-                        let (scroll, page) = self.flow_scroll_for_anchor(&st.layout, st.zoom, view, a);
-                        let max = self.flow_max_scroll_for(&st.layout, st.zoom, view);
-                        if let Some(st) = self.flow_state.as_mut() {
-                            st.scroll_y = scroll.clamp(0.0, max);
-                        }
-                        if let Some(p) = page {
-                            if let Some(doc) = self.doc.as_ref() {
-                                self.page = p.min(doc.page_count().saturating_sub(1));
-                            }
-                        }
-                    }
-                }
-                self.flow_pending_since = None;
+        let effective_padding = if columns <= 1 { self.settings.flow_side_padding.clamp(0, 100) } else { 100 };
+        let Some((columns_before, padding_before, width_before, height_before, token)) = self.flow_state.as_ref().map(|st| {
+            (
+                st.columns,
+                st.side_padding,
+                st.view_width,
+                st.view_height,
+                st.cursor.as_ref().map(|c| c.token.clone()),
+            )
+        }) else {
+            if view.width() >= 60.0 && view.height() >= 60.0 {
+                self.flow_reflow(view, None, Some(self.page));
             }
             return;
-        }
-        if shape_changed {
-            let anchor = self.flow_pending_anchor.take().or_else(|| self.flow_capture_anchor(view));
-            self.flow_pending_since = None;
-            self.flow_reflow(view, anchor, Some(self.page));
-            return;
-        }
-        if self.flow_pending_since.is_none() {
-            self.flow_pending_anchor = self.flow_capture_anchor(view);
-            self.flow_pending_since = Some(now);
-        }
-        let since = self.flow_pending_since.unwrap_or(now);
-        let elapsed = now.saturating_duration_since(since);
-        if elapsed >= TILE_SETTLE {
-            let anchor = self.flow_pending_anchor.take();
-            self.flow_pending_since = None;
-            self.flow_reflow(view, anchor, None);
-        } else {
-            ctx.request_repaint_after(TILE_SETTLE - elapsed);
+        };
+        let shape_changed = columns != columns_before
+            || effective_padding != padding_before
+            || (view.width() - width_before).abs() > 0.5
+            || (view.height() - height_before).abs() > 0.5;
+        if shape_changed && view.width() >= 60.0 && view.height() >= 60.0 {
+            self.flow_reflow(view, token, Some(self.page));
         }
     }
 
-    fn flow_set_zoom(&mut self, new_zoom: f32, view: egui::Rect, ctx: &egui::Context) {
+    /// Focal-point camera zoom. Nothing here rebuilds a layout or clears tile
+    /// caches/epoch; only `self.zoom` and the camera change. The semantic
+    /// cursor and source page stay put until a reading movement.
+    fn flow_zoom_at(
+        &mut self,
+        new_zoom: f32,
+        focal: Option<egui::Pos2>,
+        view: egui::Rect,
+        ctx: &egui::Context,
+    ) {
         if !self.is_flow() {
             return;
         }
-        let Some(st_zoom) = self.flow_state.as_ref().map(|s| s.zoom) else {
-            self.zoom = self.flow_clamp_zoom_for(new_zoom, view, None);
-            ctx.request_repaint();
+        let Some((layout, fit_zoom, side_padding, old_camera_x, old_camera_y, old_zoom)) = self.flow_state.as_ref().map(|st| {
+            (
+                st.layout.clone(),
+                st.fit_zoom,
+                st.side_padding,
+                st.camera_x,
+                st.camera_y,
+                self.zoom,
+            )
+        }) else {
+            if new_zoom.is_finite() {
+                self.zoom = new_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+                self.flow_zoom_custom = true;
+                ctx.request_repaint();
+            }
             return;
         };
-        let z = self.flow_clamp_zoom_for(new_zoom, view, None);
-        let current = if self.flow_pending_since.is_some() { self.zoom } else { st_zoom };
-        if (z - current).abs() < 1e-6 {
+        let target = self.flow_clamp_camera_zoom(fit_zoom, new_zoom);
+        let old = old_zoom.max(1e-5);
+        if (target - old_zoom).abs() < 1e-6 {
             return;
         }
-        if self.flow_pending_since.is_none() {
-            self.flow_pending_anchor = self.flow_capture_anchor(view);
-            self.flow_pending_since = Some(Instant::now());
+        let focal = focal.unwrap_or_else(|| {
+            self.flow_state
+                .as_ref()
+                .map(|st| self.flow_reading_focus_screen(st, view))
+                .unwrap_or_else(|| view.center())
+        });
+        let world_x = old_camera_x + (focal.x - view.min.x) / old;
+        let world_y = old_camera_y + (focal.y - view.min.y) / old;
+        let proposed_x = world_x - (focal.x - view.min.x) / target;
+        let proposed_y = world_y - (focal.y - view.min.y) / target;
+        let (camera_x, camera_y) =
+            flow_clamp_camera(&layout, fit_zoom, side_padding, view, target, proposed_x, proposed_y);
+        self.zoom = target;
+        if let Some(st) = self.flow_state.as_mut() {
+            st.camera_x = camera_x;
+            st.camera_y = camera_y;
         }
         self.flow_zoom_custom = true;
-        self.zoom = z;
         self.fit = Fit::Free;
-        ctx.request_repaint_after(TILE_SETTLE + Duration::from_millis(20));
+        self.slot.note_interaction(ctx);
+        ctx.request_repaint();
+    }
+
+    /// Toolbar/keyboard zoom uses the currently visible reading focus so the
+    /// passage the reader is looking at stays under the eye.
+    fn flow_set_zoom(&mut self, new_zoom: f32, view: egui::Rect, ctx: &egui::Context) {
+        self.flow_zoom_at(new_zoom, None, view, ctx);
     }
 
     fn flow_announce_paging(&mut self, columns: usize) {
@@ -2226,16 +2532,15 @@ impl Ketab {
             return;
         }
         let view = self.view_rect;
-        let anchor = self.flow_pending_anchor.take().or_else(|| self.flow_capture_anchor(view));
-        let was_custom = self.flow_zoom_custom;
+        let token = self
+            .flow_state
+            .as_ref()
+            .and_then(|st| st.cursor.as_ref().map(|c| c.token.clone()));
         self.settings.flow_columns = n;
         self.mark_settings_changed(Instant::now());
         self.flow_wheel_accum = 0.0;
         if self.is_flow() && self.flow_state.is_some() {
-            self.flow_pending_since = None;
-            let desired = if was_custom { self.zoom } else { self.flow_default_zoom_for(n) };
-            self.zoom = self.flow_clamp_zoom_for(desired, view, Some(n));
-            self.flow_reflow(view, anchor, Some(self.page));
+            self.flow_reflow(view, token, Some(self.page));
             if n > 1 {
                 self.flow_announce_paging(n);
             }
@@ -2243,26 +2548,51 @@ impl Ketab {
         ctx.request_repaint();
     }
 
-    fn flow_refresh_page(&mut self, view: egui::Rect) {
-        let Some(pos) = (|| {
-            let st = self.flow_state.as_ref()?;
-            let anchor = self.flow_anchor_in(&st.layout, st.zoom, st.scroll_y, view)?;
-            st.layout.locate_word(anchor.word)
-        })() else {
-            return;
-        };
-        let Some(doc) = self.doc.as_ref() else { return };
-        let count = doc.page_count();
-        if count == 0 {
-            return;
-        }
-        let page = pos.source_page.min(count - 1);
-        if page != self.page {
-            self.page = page;
-            self.record_progress();
-        }
+    /// True when the current camera can move on either axis at this zoom.
+    /// At fit a spread is wholly visible, so dragging does nothing.
+    fn flow_can_pan(&self, view: egui::Rect) -> bool {
+        let Some(st) = self.flow_state.as_ref() else { return false };
+        let (min_x, max_x, min_y, max_y) =
+            flow_camera_limits(&st.layout, st.fit_zoom, st.side_padding, view, self.zoom);
+        max_x - min_x > 0.01 || max_y - min_y > 0.01
     }
 
+    /// Move content by a screen-space delta (positive moves content right/
+    /// down, following a drag). Returns the actually applied screen delta
+    /// after camera clamping, which lets paged wheel handling measure how much
+    /// travel reached the page edge.
+    fn flow_pan_by(&mut self, screen_dx: f32, screen_dy: f32, view: egui::Rect) -> egui::Vec2 {
+        let Some((layout, fit_zoom, side_padding, old_x, old_y, zoom)) = self.flow_state.as_ref().map(|st| {
+            (
+                st.layout.clone(),
+                st.fit_zoom,
+                st.side_padding,
+                st.camera_x,
+                st.camera_y,
+                self.zoom,
+            )
+        }) else {
+            return egui::Vec2::ZERO;
+        };
+        let z = zoom.max(1e-5);
+        let proposed_x = old_x - screen_dx / z;
+        let proposed_y = old_y - screen_dy / z;
+        let (new_x, new_y) =
+            flow_clamp_camera(&layout, fit_zoom, side_padding, view, zoom, proposed_x, proposed_y);
+        let applied = egui::vec2((old_x - new_x) * z, (old_y - new_y) * z);
+        if applied.x.abs() + applied.y.abs() <= 1e-4 {
+            return egui::Vec2::ZERO;
+        }
+        if let Some(st) = self.flow_state.as_mut() {
+            st.camera_x = new_x;
+            st.camera_y = new_y;
+        }
+        self.flow_sync_cursor_from_view(view);
+        applied
+    }
+
+    /// Single-column Flow scrolls/keys move the continuous camera down/up by
+    /// a screen-point delta. Paged Flow keeps its whole-spread turn semantics.
     fn flow_scroll_by(&mut self, delta: f32) {
         let paged = self.flow_state.as_ref().is_some_and(|st| st.layout.columns > 1) || self.settings.flow_columns > 1;
         if paged {
@@ -2271,45 +2601,96 @@ impl Ketab {
             }
             return;
         }
-        if self.flow_pending_since.is_some() {
-            self.flow_commit_pending(self.view_rect);
-        }
         let view = self.view_rect;
-        let Some(st) = self.flow_state.as_ref() else { return };
-        let max = self.flow_max_scroll_for(&st.layout, st.zoom, view);
+        let Some((layout, fit_zoom, side_padding, old_x, old_y, zoom)) = self.flow_state.as_ref().map(|st| {
+            (
+                st.layout.clone(),
+                st.fit_zoom,
+                st.side_padding,
+                st.camera_x,
+                st.camera_y,
+                self.zoom,
+            )
+        }) else {
+            return;
+        };
+        let z = zoom.max(1e-5);
+        let proposed_y = old_y + delta / z;
+        let (new_x, new_y) =
+            flow_clamp_camera(&layout, fit_zoom, side_padding, view, zoom, old_x, proposed_y);
         if let Some(st) = self.flow_state.as_mut() {
-            st.scroll_y = (st.scroll_y + delta).clamp(0.0, max);
+            st.camera_x = new_x;
+            st.camera_y = new_y;
         }
-        self.flow_refresh_page(view);
+        self.flow_wheel_accum = 0.0;
+        self.flow_sync_cursor_from_view(view);
     }
 
     fn flow_current_row(&self) -> Option<(usize, usize, f32)> {
         let st = self.flow_state.as_ref()?;
         let rows = st.layout.rows.max(1);
-        let stride = st.layout.col_h * st.zoom + FLOW_ROW_GAP;
-        if stride <= 0.0 {
+        let pitch_units = st.layout.col_h + FLOW_ROW_GAP / st.fit_zoom.max(1e-5);
+        let stride = pitch_units * self.zoom;
+        if !stride.is_finite() || stride <= 0.0 {
             return None;
         }
-        let row = ((st.scroll_y / stride).round() as isize).clamp(0, rows as isize - 1) as usize;
-        Some((row, rows, stride))
+        Some((st.row.min(rows - 1), rows, stride))
     }
 
-    /// Paged Flow (2..=8 parallel columns): move exactly one screen/row.
-    fn flow_turn_spread(&mut self, dir: isize) {
-        if self.flow_pending_since.is_some() {
-            self.flow_commit_pending(self.view_rect);
+    /// Start a known spread at its top-left/home camera and first block. This
+    /// is shared by paged turns and the scrubber.
+    fn flow_goto_row(&mut self, target: usize, view: egui::Rect) -> bool {
+        let Some((layout, fit_zoom, side_padding, zoom, rows, current)) = self.flow_state.as_ref().map(|st| {
+            (
+                st.layout.clone(),
+                st.fit_zoom,
+                st.side_padding,
+                self.zoom,
+                st.layout.rows.max(1),
+                st.row.min(st.layout.rows.max(1).saturating_sub(1)),
+            )
+        }) else {
+            return false;
+        };
+        let target = target.min(rows.saturating_sub(1));
+        if target == current {
+            self.flow_wheel_accum = 0.0;
+            return false;
+        }
+        let (x, y) = flow_home_camera(&layout, fit_zoom, side_padding, view, zoom);
+        let n = layout.columns.max(1);
+        let global = target.saturating_mul(n).min(layout.column_count.saturating_sub(1));
+        let cursor = layout.anchor_at(global, 0.0).and_then(|pos| {
+            layout.token_at(global, 0.0).map(|token| FlowCursor { token, pos })
+        });
+        let count = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
+        if let Some(st) = self.flow_state.as_mut() {
+            st.row = target;
+            st.camera_x = x;
+            st.camera_y = y;
+            st.cursor = cursor.clone();
+        }
+        if let Some(c) = cursor {
+            if count > 0 {
+                self.page = c.pos.source_page.min(count - 1);
+            }
         }
         self.flow_wheel_accum = 0.0;
+        self.record_progress();
+        true
+    }
+
+    /// Paged Flow (2..=8 parallel columns): move exactly one whole spread.
+    /// A magnified spread starts at its top-left next time; zoom is preserved.
+    fn flow_turn_spread(&mut self, dir: isize) {
         let view = self.view_rect;
-        let Some((row, rows, stride)) = self.flow_current_row() else { return };
+        let Some((row, rows, _)) = self.flow_current_row() else { return };
         let target = (row as isize + dir).clamp(0, rows as isize - 1) as usize;
         if target == row {
+            self.flow_wheel_accum = 0.0;
             return;
         }
-        if let Some(st) = self.flow_state.as_mut() {
-            st.scroll_y = target as f32 * stride;
-        }
-        self.flow_refresh_page(view);
+        self.flow_goto_row(target, view);
     }
 
     fn flow_jump_to_page(&mut self, target: usize) {
@@ -2319,24 +2700,26 @@ impl Ketab {
             return;
         }
         let target = target.min(count - 1);
-        if self.flow_pending_since.is_some() {
-            let anchor = self.flow_pending_anchor.take();
-            self.flow_pending_since = None;
-            self.zoom = self.flow_clamp_zoom_for(self.zoom, self.view_rect, None);
-            self.flow_reflow(self.view_rect, anchor, Some(target));
-        }
         let view = self.view_rect;
-        if let Some(st) = self.flow_state.as_ref() {
-            let (scroll, _) = self.flow_jump_scroll_for(&st.layout, st.zoom, view, target);
-            let max = self.flow_max_scroll_for(&st.layout, st.zoom, view);
-            if let Some(st) = self.flow_state.as_mut() {
-                st.scroll_y = scroll.clamp(0.0, max);
-            }
-            self.page = target;
-            self.record_progress();
-        } else {
-            self.page = target;
+        if self.flow_state.is_none() {
+            self.flow_reflow(view, None, Some(target));
+            return;
         }
+        let Some((layout, pos)) = self
+            .flow_state
+            .as_ref()
+            .map(|st| (st.layout.clone(), st.layout.locate_page(target)))
+        else {
+            return;
+        };
+        if let Some(pos) = pos {
+            if let Some(token) = layout.token_at(pos.column, pos.y) {
+                self.flow_place_cursor(view, token, pos, None);
+                return;
+            }
+        }
+        self.page = target;
+        self.record_progress();
     }
 
     fn enter_flow(&mut self, ctx: &egui::Context) {
@@ -2351,18 +2734,17 @@ impl Ketab {
         self.flow = true;
         self.scroll = false;
         self.flow_state = None;
-        self.flow_pending_since = None;
-        self.flow_pending_anchor = None;
         self.flow_wheel_accum = 0.0;
         self.pending_scroll_page = None;
         self.multi_drag_pane = None;
         self.last_grid = None;
         let view = self.view_rect;
         let cols = self.settings.flow_columns.clamp(1, 8);
-        self.zoom = self.flow_clamp_zoom_for(self.flow_default_zoom_for(cols), view, Some(cols));
+        self.zoom = self.flow_fit_zoom_for(view, cols);
         self.flow_zoom_custom = false;
         self.fit = Fit::Free;
-        self.flow_announce_paging(self.settings.flow_columns.clamp(1, 8));
+        self.slot.reset();
+        self.flow_announce_paging(cols);
         ctx.request_repaint();
     }
 
@@ -2372,13 +2754,52 @@ impl Ketab {
         }
         self.flow = false;
         self.flow_state = None;
-        self.flow_pending_since = None;
-        self.flow_pending_anchor = None;
         self.flow_wheel_accum = 0.0;
         self.epoch = self.epoch.wrapping_add(1);
         self.pool.clear();
         self.tiles.clear();
         self.slot.reset();
+    }
+
+    /// Plain/horizontal wheel handling for paged Flow. Vertical wheel travel
+    /// first pans the magnified active spread; only travel that reaches an edge
+    /// (or all travel when the spread already fits) accumulates toward a
+    /// whole-spread turn. Horizontal trackpad/Shift-wheel travel pans x only.
+    fn flow_paged_wheel(&mut self, wheel: f32, wheel_x: f32, shift: bool, view: egui::Rect, speed: f32) {
+        let mut panned = false;
+        if shift && wheel.abs() > 0.01 {
+            let applied = self.flow_pan_by(wheel * speed, 0.0, view);
+            panned |= applied.x.abs() > 0.0001;
+        } else {
+            if wheel_x.abs() > 0.01 {
+                let applied = self.flow_pan_by(wheel_x * speed, 0.0, view);
+                panned |= applied.x.abs() > 0.0001;
+            }
+            if wheel.abs() > 0.01 {
+                let applied = self.flow_pan_by(0.0, wheel * speed, view);
+                panned |= applied.y.abs() > 0.0001;
+                let consumed_wheel = applied.y / speed;
+                let residual = wheel - consumed_wheel;
+                if residual.abs() > 0.01 {
+                    if self.flow_wheel_accum != 0.0 && self.flow_wheel_accum.signum() != residual.signum() {
+                        self.flow_wheel_accum = 0.0;
+                    }
+                    self.flow_wheel_accum += residual;
+                    if self.flow_wheel_accum <= -FLOW_WHEEL_TURN {
+                        self.flow_turn_spread(1);
+                    } else if self.flow_wheel_accum >= FLOW_WHEEL_TURN {
+                        self.flow_turn_spread(-1);
+                    }
+                } else if panned {
+                    self.flow_wheel_accum = 0.0;
+                }
+            } else if panned {
+                self.flow_wheel_accum = 0.0;
+            }
+        }
+        if shift && !panned {
+            self.flow_wheel_accum = 0.0;
+        }
     }
 
     fn flow_input(&mut self, response: &egui::Response, view: egui::Rect, ctx: &egui::Context) {
@@ -2389,58 +2810,58 @@ impl Ketab {
         let hit_hover = pointer.map(|p| self.overlay_hit(view, p)).unwrap_or(OverlayHit::None);
         let over_overlay = hit_hover != OverlayHit::None;
         let mut wheel = 0.0f32;
+        let mut wheel_x = 0.0f32;
         let mut pinch = 1.0f32;
+        let mut command = false;
+        let mut shift = false;
         if hovered && !over_overlay {
             ctx.input(|i| {
                 wheel = i.raw_scroll_delta.y;
+                wheel_x = i.raw_scroll_delta.x;
                 pinch = i.zoom_delta();
+                command = i.modifiers.command || i.modifiers.ctrl;
+                shift = i.modifiers.shift;
             });
         }
+        let mut zoom_gesture = false;
         if (pinch - 1.0).abs() > 0.001 {
-            self.flow_set_zoom(self.zoom * pinch, view, ctx);
-        } else if wheel.abs() > 0.01 {
-            if self.flow_pending_since.is_some() {
-                self.flow_commit_pending(view);
-            }
-            let paged = self.settings.flow_columns > 1;
+            self.flow_zoom_at(self.zoom * pinch, pointer, view, ctx);
+            zoom_gesture = true;
+        } else if command && wheel.abs() > 0.01 {
+            // Ctrl/Command + wheel zooms about the pointer, never pages.
+            let factor = (wheel * 0.0022).exp();
+            self.flow_zoom_at(self.zoom * factor, pointer, view, ctx);
+            zoom_gesture = true;
+        }
+        if !zoom_gesture && (wheel.abs() > 0.01 || wheel_x.abs() > 0.01) {
+            let speed = self.settings.scroll_speed.clamp(0.25, 5.0);
+            let paged = self
+                .flow_state
+                .as_ref()
+                .is_some_and(|st| st.layout.columns > 1)
+                || self.settings.flow_columns > 1;
             if paged {
-                // With two or more side-by-side columns every screen is a
-                // discrete page: a wheel notch turns one spread, never a free
-                // scroll that blends the next row of columns into this one.
-                if self.flow_wheel_accum != 0.0 && self.flow_wheel_accum.signum() != wheel.signum() {
-                    self.flow_wheel_accum = 0.0;
-                }
-                self.flow_wheel_accum += wheel;
-                if self.flow_wheel_accum <= -FLOW_WHEEL_TURN {
-                    self.flow_turn_spread(1);
-                } else if self.flow_wheel_accum >= FLOW_WHEEL_TURN {
-                    self.flow_turn_spread(-1);
-                }
+                self.flow_paged_wheel(wheel, wheel_x, shift, view, speed);
+            } else if shift && wheel.abs() > 0.01 {
+                self.flow_pan_by(wheel * speed, 0.0, view);
             } else {
-                let speed = self.settings.scroll_speed.clamp(0.25, 5.0);
-                let delta = -wheel * speed;
-                let Some(st) = self.flow_state.as_ref() else { return };
-                let max = self.flow_max_scroll_for(&st.layout, st.zoom, view);
-                if let Some(st) = self.flow_state.as_mut() {
-                    st.scroll_y = (st.scroll_y + delta).clamp(0.0, max);
+                if wheel_x.abs() > 0.01 {
+                    self.flow_pan_by(wheel_x * speed, 0.0, view);
                 }
-                self.flow_refresh_page(view);
+                if wheel.abs() > 0.01 {
+                    self.flow_pan_by(0.0, wheel * speed, view);
+                }
             }
             ctx.request_repaint();
         }
-        let paged = self.settings.flow_columns > 1;
-        if response.dragged() && !suppress && !paged {
+        if response.dragged() && !suppress {
             let delta = response.drag_delta();
             if delta.length_sq() > 0.0 {
-                if self.flow_pending_since.is_some() {
-                    self.flow_commit_pending(view);
+                let applied = self.flow_pan_by(delta.x, delta.y, view);
+                if applied.length_sq() > 1e-6 {
+                    self.flow_wheel_accum = 0.0;
+                    ctx.request_repaint();
                 }
-                let Some(st) = self.flow_state.as_ref() else { return };
-                let max = self.flow_max_scroll_for(&st.layout, st.zoom, view);
-                if let Some(st) = self.flow_state.as_mut() {
-                    st.scroll_y = (st.scroll_y - delta.y).clamp(0.0, max);
-                }
-                self.flow_refresh_page(view);
             }
         }
         if response.double_clicked() && !suppress {
@@ -2450,8 +2871,11 @@ impl Ketab {
                 self.handle_overlay_click(view, pos);
             }
         }
-        let fallback = if hit_hover == OverlayHit::None && response.dragged() && !suppress && !paged {
+        let can_pan = self.flow_can_pan(view);
+        let fallback = if hit_hover == OverlayHit::None && can_pan && response.dragged() && !suppress {
             egui::CursorIcon::Grabbing
+        } else if hit_hover == OverlayHit::None && can_pan && hovered && !over_overlay {
+            egui::CursorIcon::Grab
         } else {
             egui::CursorIcon::Default
         };
@@ -2610,15 +3034,18 @@ impl Ketab {
             let Some(st) = self.flow_state.as_ref() else { return true };
             if st.layout.columns > 1 {
                 let rows = st.layout.rows.max(1) as isize;
-                let stride = st.layout.col_h * st.zoom + FLOW_ROW_GAP;
-                let row = ((st.scroll_y / stride.max(1.0)).round() as isize).clamp(0, rows - 1);
+                let row = (st.row as isize).clamp(0, rows - 1);
                 return if dir < 0 { row > 0 } else { row + 1 < rows };
             }
-            let max = self.flow_max_scroll_for(&st.layout, st.zoom, self.view_rect);
+            let (_, _, min_y, max_y) =
+                flow_camera_limits(&st.layout, st.fit_zoom, st.side_padding, self.view_rect, self.zoom);
+            if max_y < min_y + 0.5 {
+                return false;
+            }
             if dir < 0 {
-                st.scroll_y > 0.5
+                st.camera_y > min_y + 0.5
             } else {
-                st.scroll_y < max - 0.5
+                st.camera_y < max_y - 0.5
             }
         } else if self.is_multi() {
             let start = self.batch_start(self.page) as isize;
@@ -2697,33 +3124,20 @@ impl Ketab {
         let count = doc.page_count();
         let view = self.view_rect;
         if self.is_flow() {
-            if self.flow_pending_since.is_some() {
-                self.flow_commit_pending(view);
-            }
             if self.flow_state.is_none() {
                 let target = fallback_page.unwrap_or(self.page).min(count - 1);
                 self.flow_reflow(view, None, Some(target));
             }
-            let Some(st) = self.flow_state.as_ref() else { return false };
-            let Some(pos) = st.layout.locate_anchor(token) else { return false };
-            let (layout, zoom) = (st.layout.clone(), st.zoom);
-            let max = self.flow_max_scroll_for(&layout, zoom, view);
-            let (_, _, _, stride) = self.flow_metrics(&layout, zoom, view);
-            let row = pos.column / layout.columns.max(1);
-            let scroll = if layout.columns > 1 {
-                row as f32 * stride
-            } else {
-                let focus_y = view.min.y + view.height() * FLOW_ANCHOR_FRAC;
-                let top = view.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * zoom;
-                top - focus_y
+            let Some(pos) = self
+                .flow_state
+                .as_ref()
+                .and_then(|st| st.layout.locate_anchor(token))
+            else {
+                return false;
             };
-            let scroll = scroll.clamp(0.0, max);
-            if let Some(st) = self.flow_state.as_mut() {
-                st.scroll_y = scroll;
+            if !self.flow_place_cursor(view, token.to_string(), pos, None) {
+                return false;
             }
-            self.page = pos.source_page.min(count - 1);
-            self.flow_wheel_accum = 0.0;
-            self.record_progress();
             ctx.request_repaint();
             return true;
         }
@@ -2774,19 +3188,15 @@ impl Ketab {
                 if rows <= 1 {
                     return 0.0;
                 }
-                let stride = st.layout.col_h * st.zoom + FLOW_ROW_GAP;
-                let row = ((st.scroll_y / stride.max(1.0)).round() as isize).clamp(0, rows as isize - 1) as usize;
+                let row = st.row.min(rows - 1);
                 return (row as f32 / (rows - 1) as f32).clamp(0.0, 1.0);
             }
             let total = st.layout.total_words;
             if total <= 1 {
                 return 0.0;
             }
-            let word = self
-                .flow_anchor_in(&st.layout, st.zoom, st.scroll_y, bounds)
-                .and_then(|a| st.layout.locate_word(a.word))
-                .map(|p| p.word)
-                .unwrap_or(0);
+            let _ = bounds;
+            let word = st.cursor.as_ref().map(|c| c.pos.word).unwrap_or(0);
             (word as f32 / (total - 1) as f32).clamp(0.0, 1.0)
         } else if !self.is_multi() && self.is_scroll() {
             let total = self.scroll_total();
@@ -3260,74 +3670,14 @@ impl Ketab {
         // Build the panes and settle the tile scale for each zoomable view.
         let mut draw_panes: Vec<(PagePane, u32, bool)> = Vec::new();
         if self.is_flow() {
-            if let Some(st) = self.flow_state.as_ref() {
-                let layout = st.layout.clone();
-                let pending = self.flow_pending_since.is_some();
-                let zoom = if pending { self.flow_clamp_zoom_for(self.zoom, view, None) } else { st.zoom };
-                let scroll_y = if pending {
-                    self.flow_pending_anchor
-                        .map(|a| self.flow_scroll_for_anchor(&layout, zoom, view, a).0)
-                        .unwrap_or(st.scroll_y)
-                } else {
-                    st.scroll_y
-                };
-                let (grid_x, cw, ch, stride) = self.flow_metrics(&layout, zoom, view);
-                let desired = tiles::quantize((zoom * ppp).max(1e-4));
-                let (q, allow, switched) = self.slot.settle(desired, now, ctx);
-                if switched {
-                    self.pool.clear_pending();
-                }
-                let rows = layout.rows.max(1);
-                let row_range = if layout.columns > 1 && layout.rows > 0 {
-                    // Paged Flow (2..=8 columns): only the current row is a
-                    // page. Adjacent rows are never shown below/above it.
-                    let row = ((scroll_y / stride.max(1.0)).round() as isize).clamp(0, rows as isize - 1) as usize;
-                    row..row + 1
-                } else {
-                    0..rows
-                };
-                for row in row_range {
-                    let top = view.min.y + FLOW_TOP_PAD + row as f32 * stride - scroll_y;
-                    if top + ch < view.min.y - 2.0 {
-                        continue;
-                    }
-                    if top > view.max.y + 2.0 {
-                        break;
-                    }
-                    for c in 0..layout.columns.max(1) {
-                        let col = row * layout.columns + c;
-                        if col >= layout.column_count {
-                            break;
-                        }
-                        let x = grid_x + c as f32 * (cw + FLOW_GUTTER);
-                        let ideal = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(cw, ch));
-                        // Snap every column to the physical pixel grid. Without
-                        // this a fractional grid_x / scroll offset resamples the
-                        // 1:1 tile texture with bilinear filtering and softens
-                        // Flow text; fixed pages already snap the same way.
-                        let screen = egui::Rect::from_min_max(self.snap(ideal.min, ppp), self.snap(ideal.max, ppp));
-                        if screen.width() <= 0.5 || screen.height() <= 0.5 {
-                            continue;
-                        }
-                        let visible = screen.intersect(view);
-                        if visible.width() <= 0.5 || visible.height() <= 0.5 {
-                            continue;
-                        }
-                        draw_panes.push((
-                            PagePane {
-                                page: (FLOW_PAGE_BIT | col as u32) as usize,
-                                screen,
-                                clip: screen,
-                                zoom,
-                                selected: false,
-                            },
-                            q,
-                            allow,
-                        ));
-                    }
-                }
+            let desired = tiles::quantize((self.zoom.max(1e-5) * ppp).max(1e-4));
+            let (q, allow, switched) = self.slot.settle(desired, now, ctx);
+            if switched {
+                self.pool.clear_pending();
             }
-        } else if let Some(g) = &grid {
+            for pane in self.flow_visible_panes(view, ppp) {
+                draw_panes.push((pane, q, allow));
+            }        } else if let Some(g) = &grid {
             let batch_len = g.cells.len();
             for idx in 0..batch_len.min(8) {
                 let page = g.batch_start + idx;
@@ -3752,32 +4102,23 @@ impl Ketab {
         }
         let v = value.clamp(0.0, 1.0);
         if self.is_flow() {
-            if self.flow_pending_since.is_some() {
-                self.flow_commit_pending(view);
-            }
             let view_rect = self.view_rect;
-            let info = self.flow_state.as_ref().map(|st| (st.layout.clone(), st.zoom));
-            if let Some((layout, zoom)) = info {
+            let info = self.flow_state.as_ref().map(|st| (st.layout.clone(), st.layout.rows.max(1)));
+            if let Some((layout, rows)) = info {
+                if layout.columns > 1 {
+                    let target = (v * rows.saturating_sub(1) as f32).round() as usize;
+                    if self.flow_goto_row(target.min(rows - 1), view_rect) {
+                        ctx.request_repaint();
+                    }
+                    return;
+                }
                 let total = layout.total_words;
                 if total > 0 {
                     let word = ((total - 1) as f32 * v).round() as u32;
                     if let Some(pos) = layout.locate_word(word) {
-                        let max = self.flow_max_scroll_for(&layout, zoom, view_rect);
-                        let (_, _, _, stride) = self.flow_metrics(&layout, zoom, view_rect);
-                        let row = pos.column / layout.columns.max(1);
-                        let raw = if layout.columns > 1 {
-                            row as f32 * stride
-                        } else {
-                            let target_top = view_rect.min.y + FLOW_TOP_PAD + 24.0;
-                            view_rect.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * zoom - target_top
-                        };
-                        let scroll = raw.clamp(0.0, max);
-                        if let Some(st) = self.flow_state.as_mut() {
-                            st.scroll_y = scroll;
+                        if let Some(token) = layout.token_at(pos.column, pos.y) {
+                            self.flow_place_cursor(view_rect, token, pos, None);
                         }
-                        self.flow_wheel_accum = 0.0;
-                        self.page = pos.source_page.min(count - 1);
-                        self.record_progress();
                     }
                 }
             }
@@ -4629,13 +4970,18 @@ impl Ketab {
             if outcome.typography_changed {
                 self.typography_dirty_since = Some(Instant::now());
                 ctx.request_repaint_after(Duration::from_millis(240));
-            } else if self.settings.flow_side_padding != padding_before && self.is_flow() {
+            } else if self.settings.flow_side_padding != padding_before
+                && self.is_flow()
+                && self.settings.flow_columns.clamp(1, 8) <= 1
+            {
                 // Padding-only edit: reflow Flow geometry immediately around
                 // the current passage; no EPUB reload is needed.
                 let view = self.view_rect;
-                let anchor = self.flow_pending_anchor.take().or_else(|| self.flow_capture_anchor(view));
-                self.flow_pending_since = None;
-                self.flow_reflow(view, anchor, Some(self.page));
+                let token = self
+                    .flow_state
+                    .as_ref()
+                    .and_then(|st| st.cursor.as_ref().map(|c| c.token.clone()));
+                self.flow_reflow(view, token, Some(self.page));
             }
         }
         if !self.show_text_settings {
@@ -5520,12 +5866,67 @@ mod tests {
         app
     }
 
-    fn flow_word_screen_y(app: &Ketab, view: egui::Rect, word: u32) -> Option<f32> {
+    fn flow_world_at_screen(app: &Ketab, view: egui::Rect, point: egui::Pos2) -> (f32, f32) {
+        let st = app.flow_state.as_ref().expect("flow state");
+        let z = app.zoom.max(1e-5);
+        (st.camera_x + (point.x - view.min.x) / z, st.camera_y + (point.y - view.min.y) / z)
+    }
+
+    fn flow_ptr(app: &Ketab) -> usize {
+        Arc::as_ptr(&app.flow_state.as_ref().expect("flow state").layout) as usize
+    }
+
+    fn flow_limits(app: &Ketab, view: egui::Rect) -> (f32, f32, f32, f32) {
+        let st = app.flow_state.as_ref().expect("flow state");
+        flow_camera_limits(&st.layout, st.fit_zoom, st.side_padding, view, app.zoom)
+    }
+
+    fn flow_pos_rect(app: &Ketab, view: egui::Rect, pos: FlowPos) -> Option<egui::Rect> {
         let st = app.flow_state.as_ref()?;
-        let pos = st.layout.locate_word(word)?;
-        let (_, _, _, stride) = app.flow_metrics(&st.layout, st.zoom, view);
-        let row = pos.column / st.layout.columns.max(1);
-        Some(view.min.y + FLOW_TOP_PAD + row as f32 * stride + pos.y * st.zoom - st.scroll_y)
+        let layout = &st.layout;
+        let n = layout.columns.max(1);
+        let row = pos.column / n;
+        if n > 1 && row != st.row {
+            return None;
+        }
+        let z = app.zoom.max(1e-5);
+        let fit = st.fit_zoom.max(1e-5);
+        let c = pos.column % n;
+        let world_x = c as f32 * (layout.col_w + FLOW_GUTTER / fit);
+        let world_y = if n > 1 {
+            pos.y
+        } else {
+            row as f32 * (layout.col_h + FLOW_ROW_GAP / fit) + pos.y
+        };
+        let min = egui::pos2(
+            view.min.x + (world_x - st.camera_x) * z,
+            view.min.y + (world_y - st.camera_y) * z,
+        );
+        Some(egui::Rect::from_min_size(min, egui::vec2(layout.col_w * z, pos.height.max(1.0) * z)))
+    }
+
+    /// True when two Flow layouts differ in pagination or in at least one
+    /// block position. Used to prove typography changes real line/paragraph
+    /// geometry even when the final column count happens to be unchanged.
+    fn flow_layout_moved(before: &FlowLayout, after: &FlowLayout) -> bool {
+        if before.col_w != after.col_w
+            || before.col_h != after.col_h
+            || before.column_count != after.column_count
+            || before.total_words != after.total_words
+        {
+            return true;
+        }
+        (0..before.total_words).any(|word| {
+            let a = before.locate_word(word);
+            let b = after.locate_word(word);
+            match (a, b) {
+                (Some(a), Some(b)) => {
+                    a.column != b.column || (a.y - b.y).abs() > 0.01 || (a.height - b.height).abs() > 0.01
+                }
+                (None, None) => false,
+                _ => true,
+            }
+        })
     }
 
     #[test]
@@ -5539,10 +5940,13 @@ mod tests {
         assert_eq!(st.layout.rows, st.layout.column_count, "one column per row in single-column Flow");
         assert!(st.layout.column_count > 3, "fixture book creates several screen blocks");
         assert!(st.layout.total_words > 500);
+        assert!((st.fit_zoom - FLOW_DEFAULT_ZOOM_SINGLE).abs() < 0.01);
+        assert!((app.zoom - st.fit_zoom).abs() < 1e-5, "initial camera is fitted");
         let doc = app.doc.clone().unwrap();
         assert!(doc.current_flow_layout().is_some(), "layout is published for worker tiles");
         let (col_w, col_h) = (st.layout.col_w, st.layout.col_h);
         let single_column_count = st.layout.column_count;
+        let single_layout = st.layout.clone();
         // The first virtual page is the cover image drawn inline on the paper background.
         let c = doc.render_tile_styled(
             (FLOW_PAGE_BIT | 0) as usize,
@@ -5561,57 +5965,299 @@ mod tests {
         assert_eq!(st3.layout.rows, st3.layout.column_count.div_ceil(3));
         assert_eq!(app.settings.flow_columns, 3);
         assert_eq!(app.settings.pages_per_view, 1, "Flow columns must not silently enable the page grid");
-        // More narrow parallel columns than a single full-width column.
+        assert!(!Arc::ptr_eq(&st3.layout, &single_layout), "column change builds a new layout while the old one is alive");
+        // More narrow parallel columns than a single full-width column; a
+        // non-custom column change starts at the new fitted scale.
         assert!(st3.layout.column_count >= single_column_count);
         assert!(st3.layout.col_w < col_w);
+        assert!((app.zoom - st3.fit_zoom).abs() < 1e-5);
+        assert!((st3.fit_zoom - FLOW_DEFAULT_ZOOM_MULTI).abs() < 0.01);
         assert!(doc.current_flow_layout().is_some());
-        let _ = std::fs::remove_dir_all(&app.data_dir);
         let _ = view;
+        let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
     #[test]
-    fn flow_single_column_zoom_preserves_the_passage_and_page_across_reflow() {
+    fn flow_single_pure_zoom_is_camera_only_and_preserves_layout_cursor_page_and_tiles() {
         let ctx = egui::Context::default();
-        let mut app = flow_app("flow-zoom");
+        let mut app = flow_app("flow-pure-zoom");
         let view = app.view_rect;
-        assert_eq!(app.settings.flow_columns, 1);
+        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() * 2 / 3);
         let st = app.flow_state.as_ref().unwrap();
-        assert!((st.zoom - FLOW_DEFAULT_ZOOM_SINGLE).abs() < 0.01, "single Flow defaults to a comfortable crisp size");
-        // Move deep into the continuous single-column flow.
-        if let Some((layout, zoom)) = app.flow_state.as_ref().map(|s| (s.layout.clone(), s.zoom)) {
-            let max = app.flow_max_scroll_for(&layout, zoom, view);
-            if let Some(st) = app.flow_state.as_mut() {
-                st.scroll_y = (max * 0.47).max(1500.0).min(max);
-            }
+        assert!((app.zoom - FLOW_DEFAULT_ZOOM_SINGLE).abs() < 0.01, "single Flow defaults to a comfortable fitted size");
+        let layout_ptr = flow_ptr(&app);
+        let (col_w, col_h, columns, rows, col_count) =
+            (st.layout.col_w, st.layout.col_h, st.layout.columns, st.layout.rows, st.layout.column_count);
+        let fit = st.fit_zoom;
+        let cursor = st.cursor.clone().expect("jumped Flow has a semantic cursor");
+        let token = app.current_epub_anchor().expect("cursor supplies canonical anchor");
+        assert_eq!(token, cursor.token);
+        let page = app.page;
+        let epoch = app.epoch;
+        let marker_q = tiles::quantize(app.zoom);
+        let marker_key = TileKey {
+            epoch,
+            page: (FLOW_PAGE_BIT | (cursor.pos.column as u32)) as usize as u32,
+            scale_q: marker_q,
+            tx: u16::MAX,
+            ty: u16::MAX,
+        };
+        let marker_tex = ctx.load_texture(
+            "flow-zoom-cache-marker",
+            egui::ColorImage { size: [1, 1], pixels: vec![egui::Color32::WHITE] },
+            egui::TextureOptions::LINEAR,
+        );
+        app.tiles.insert(marker_key, TileEntry { tex: marker_tex, used: app.tick });
+        assert!(cursor.pos.word > 300, "jump should land deep in the book");
+        let initial_progress = app.view_progress(view);
+
+        for target in [fit * 1.8, fit * 0.55, fit * 2.4, fit * 0.8, fit * 1.25] {
+            app.flow_set_zoom(target, view, &ctx);
+            assert!((app.zoom - target).abs() < 1e-4, "zoom {target} lands immediately without a reflow delay");
+            app.flow_update(view, &ctx, Instant::now() + Duration::from_millis(250));
+            let st = app.flow_state.as_ref().unwrap();
+            assert_eq!(flow_ptr(&app), layout_ptr, "zoom must reuse the exact layout allocation");
+            assert_eq!((st.layout.col_w, st.layout.col_h, st.layout.columns, st.layout.rows, st.layout.column_count), (col_w, col_h, columns, rows, col_count));
+            assert_eq!(st.fit_zoom, fit, "the fitted baseline is fixed");
+            assert_eq!(app.epoch, epoch, "pure zoom never invalidates the tile generation");
+            assert!(app.tiles.contains_key(&marker_key), "pure zoom must not clear cached tiles");
+            assert_eq!(st.cursor.as_ref(), Some(&cursor), "logical cursor is unchanged by magnification");
+            assert_eq!(app.page, page, "displayed source page is stable while zooming");
+            assert_eq!(app.current_epub_anchor().as_deref(), Some(token.as_str()));
+            assert!((app.view_progress(view) - initial_progress).abs() < 1e-6, "progress follows the cursor, not the camera");
+            assert!(app.flow_zoom_custom);
         }
-        app.flow_refresh_page(view);
-        let before_anchor = app.flow_capture_anchor(view).expect("reading anchor");
-        let before_y = flow_word_screen_y(&app, view, before_anchor.word).unwrap();
-        let before_page = app.page;
-        assert!(before_anchor.word > 300, "anchor should be deep in the book");
-        assert!(app.flow_state.as_ref().unwrap().scroll_y > 100.0);
 
-        // Zoom in through the toolbar/keyboard path: preview first, reflow after settle.
-        app.flow_set_zoom(1.35, view, &ctx);
-        assert!(app.flow_pending_since.is_some(), "zoom preview is pending before reflow");
+        let before_reset_ptr = flow_ptr(&app);
+        let before_reset_cursor = app.flow_state.as_ref().unwrap().cursor.clone();
+        app.flow_reset_default_zoom(view, &ctx);
         app.flow_update(view, &ctx, Instant::now() + Duration::from_millis(250));
         let st = app.flow_state.as_ref().unwrap();
-        assert!(app.flow_pending_since.is_none());
-        assert!((st.zoom - 1.35).abs() < 0.02, "zoom should settle at 135%: {}", st.zoom);
-        let after_y = flow_word_screen_y(&app, view, before_anchor.word).expect("same passage survives reflow");
-        assert!((after_y - before_y).abs() < 2.0, "continuous Flow keeps the passage under the eye: {before_y} -> {after_y}");
-        assert_eq!(app.page, before_page, "zoom must keep the same source page");
-
-        // Zoom back out; the same continuous passage stays in place.
-        let anchor2 = app.flow_capture_anchor(view).unwrap();
-        let y2 = flow_word_screen_y(&app, view, anchor2.word).unwrap();
-        app.flow_set_zoom(0.9, view, &ctx);
-        app.flow_update(view, &ctx, Instant::now() + Duration::from_millis(250));
-        let st = app.flow_state.as_ref().unwrap();
-        assert!((st.zoom - 0.9).abs() < 0.02, "zoom should settle at 90%: {}", st.zoom);
-        let y3 = flow_word_screen_y(&app, view, anchor2.word).expect("word still exists");
-        assert!((y3 - y2).abs() < 2.0, "zooming out keeps the continuous passage: {y2} -> {y3}");
+        assert!((app.zoom - fit).abs() < 1e-6, "Reset returns to the layout's fitted scale");
+        assert_eq!(flow_ptr(&app), before_reset_ptr, "Reset is camera-only");
+        assert_eq!(st.cursor, before_reset_cursor);
+        assert_eq!(app.page, page);
+        assert_eq!(app.epoch, epoch);
+        assert!(app.tiles.contains_key(&marker_key));
+        assert!(!app.flow_zoom_custom);
+        // A second reset is idempotent and still never touches the layout.
+        app.flow_reset_default_zoom(view, &ctx);
+        assert_eq!(flow_ptr(&app), layout_ptr);
+        assert_eq!(app.epoch, epoch);
         let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn flow_focal_pointer_and_toolbar_zoom_preserve_world_point_and_cursor_for_all_modes() {
+        let ctx = egui::Context::default();
+        for columns in [1usize, 2, 5, 8] {
+            let mut app = flow_app(&format!("flow-focal-{columns}"));
+            let view = app.view_rect;
+            if columns > 1 {
+                app.set_flow_columns(columns, &ctx);
+            }
+            app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+            let fit = app.flow_state.as_ref().unwrap().fit_zoom;
+            let cursor = app.flow_state.as_ref().unwrap().cursor.clone().unwrap();
+            let page = app.page;
+            let ptr = flow_ptr(&app);
+            let epoch = app.epoch;
+
+            // Pointer-centred magnification (wheel/pinch focal path). Pick an
+            // interior point so the camera does not hit a clamp.
+            let pointer = egui::pos2(view.min.x + view.width() * 0.56, view.min.y + view.height() * 0.46);
+            let world_before = flow_world_at_screen(&app, view, pointer);
+            app.flow_zoom_at(app.zoom * 1.8, Some(pointer), view, &ctx);
+            assert!(app.zoom > fit * 1.7);
+            let world_after = flow_world_at_screen(&app, view, pointer);
+            assert!((world_after.0 - world_before.0).abs() < 0.03 && (world_after.1 - world_before.1).abs() < 0.03,
+                "column {columns}: world point under pointer must stay fixed: {world_before:?} -> {world_after:?}");
+            assert_eq!(flow_ptr(&app), ptr);
+            assert_eq!(app.epoch, epoch);
+            assert_eq!(app.flow_state.as_ref().unwrap().cursor.as_ref(), Some(&cursor));
+            assert_eq!(app.page, page);
+
+            // Reset is camera-only and homes the cursor. Toolbar/keyboard zoom
+            // then pivots on the visible reading focus, not on a rebuilt layout.
+            app.flow_reset_default_zoom(view, &ctx);
+            assert!((app.zoom - fit).abs() < 1e-6);
+            assert_eq!(app.flow_state.as_ref().unwrap().cursor.as_ref(), Some(&cursor));
+            assert_eq!(app.page, page);
+            let focus = app.flow_reading_focus_screen(app.flow_state.as_ref().unwrap(), view);
+            let focus_world_before = flow_world_at_screen(&app, view, focus);
+            app.flow_set_zoom(fit * 1.6, view, &ctx);
+            let focus_world_after = flow_world_at_screen(&app, view, focus);
+            assert!((app.zoom - fit * 1.6).abs() < 1e-4);
+            assert!((focus_world_after.0 - focus_world_before.0).abs() < 0.03 && (focus_world_after.1 - focus_world_before.1).abs() < 0.03,
+                "column {columns}: toolbar zoom keeps the reading focus fixed: {focus_world_before:?} -> {focus_world_after:?}");
+            assert_eq!(flow_ptr(&app), ptr);
+            assert_eq!(app.epoch, epoch);
+            assert_eq!(app.flow_state.as_ref().unwrap().cursor.as_ref(), Some(&cursor));
+            assert_eq!(app.page, page);
+            // Any later reading movement may replace the cursor; a pure zoom
+            // immediately after it must preserve the new cursor and layout.
+            let moved_cursor = app.flow_state.as_ref().unwrap().cursor.clone().unwrap();
+            let moved_page = app.page;
+            app.flow_set_zoom(fit * 0.7, view, &ctx);
+            assert_eq!(app.flow_state.as_ref().unwrap().cursor.as_ref(), Some(&moved_cursor));
+            assert_eq!(app.page, moved_page);
+            assert_eq!(flow_ptr(&app), ptr);
+            let _ = std::fs::remove_dir_all(&app.data_dir);
+        }
+    }
+
+    #[test]
+    fn flow_zoom_is_spacing_invariant_and_each_text_setting_reflows_the_typography() {
+        let ctx = egui::Context::default();
+        let mut app = flow_app("flow-typography-separation");
+        let view = app.view_rect;
+        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() * 2 / 3);
+        let token = app.current_epub_anchor().expect("Flow cursor token");
+        let original_ptr = flow_ptr(&app);
+        // Magnification never alters block geometry or spacing.
+        for target in [app.zoom * 1.7, app.zoom * 0.65, app.zoom * 2.2, app.zoom * 0.9] {
+            app.flow_set_zoom(target, view, &ctx);
+            assert_eq!(flow_ptr(&app), original_ptr);
+            assert_eq!(app.current_epub_anchor().as_deref(), Some(token.as_str()));
+        }
+        app.flow_set_zoom(2.0, view, &ctx);
+        let custom_zoom = app.zoom;
+        let mut previous_layout = app.flow_state.as_ref().unwrap().layout.clone();
+        let changes: [(&str, fn(&mut FontSettings)); 4] = [
+            ("font size", |f| f.size = 40.0),
+            ("line spacing", |f| f.line_spacing = 1.8),
+            ("letter spacing", |f| f.letter_spacing = 0.8),
+            ("paragraph spacing", |f| f.paragraph_spacing = 12.0),
+        ];
+        for (name, change) in changes {
+            let before_zoom = app.zoom;
+            let before_epoch = app.epoch;
+            change(&mut app.settings.font);
+            app.apply_typography(&ctx);
+            assert!(app.is_flow());
+            let st = app.flow_state.as_ref().unwrap();
+            assert!(!Arc::ptr_eq(&st.layout, &previous_layout), "{name}: typography must publish a fresh layout");
+            assert!(app.epoch > before_epoch, "{name}: typography invalidates old raster tiles");
+            assert!(flow_layout_moved(&previous_layout, &st.layout), "{name}: typography must change pagination or block spacing");
+            assert!(st.layout.column_count >= previous_layout.column_count,
+                "{name}: larger spacing/type never needs fewer blocks: {} -> {}", previous_layout.column_count, st.layout.column_count);
+            assert!((app.zoom - custom_zoom).abs() < 1e-4, "{name}: custom physical zoom survives reflow ({before_zoom} -> {})", app.zoom);
+            assert!(app.flow_zoom_custom);
+            assert_eq!(st.cursor.as_ref().map(|c| c.token.as_str()), Some(token.as_str()), "{name}: canonical reading cursor survives");
+            assert_eq!(app.current_epub_anchor().as_deref(), Some(token.as_str()));
+            let pos = st.layout.locate_anchor(&token).expect("token locates in reflowed layout");
+            assert!((app.page as isize - pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1) as isize).abs() <= 2,
+                "{name}: page follows the relocated passage");
+            // The fitted frame width still comes from viewport/fit_zoom, not
+            // from the custom camera zoom.
+            let expected_col_w = ((view.width() - 2.0 * FLOW_SIDE_PAD).max(100.0) / st.fit_zoom).clamp(FLOW_MIN_COL_W, app.flow_max_col_w_for(1));
+            assert!((st.layout.col_w - expected_col_w).abs() < 0.02, "{name}: measure was not reflowed using camera zoom");
+            previous_layout = st.layout.clone();
+            let preserved_ptr = flow_ptr(&app);
+            let preserved_cursor = st.cursor.clone();
+            let preserved_page = app.page;
+            app.flow_set_zoom(app.zoom * 0.72, view, &ctx);
+            assert_eq!(flow_ptr(&app), preserved_ptr, "{name}: zooming after typography reuses that layout");
+            assert_eq!(app.flow_state.as_ref().unwrap().cursor, preserved_cursor);
+            assert_eq!(app.page, preserved_page);
+            app.flow_set_zoom(custom_zoom, view, &ctx);
+        }
+        let final_ptr = flow_ptr(&app);
+        let final_cursor = app.flow_state.as_ref().unwrap().cursor.clone();
+        let final_page = app.page;
+        app.flow_reset_default_zoom(view, &ctx);
+        assert_eq!(flow_ptr(&app), final_ptr);
+        assert_eq!(app.flow_state.as_ref().unwrap().cursor, final_cursor);
+        assert_eq!(app.page, final_page);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn flow_all_column_counts_fit_zoom_freely_and_pan_within_bounds() {
+        let ctx = egui::Context::default();
+        for n in 1..=8usize {
+            let mut app = flow_app(&format!("flow-columns-{n}"));
+            let view = app.view_rect;
+            app.set_flow_columns(n, &ctx);
+            let (fit, fit_ptr, epoch, epoch_cursor, epoch_page) = {
+                let st = app.flow_state.as_ref().unwrap();
+                assert_eq!(st.layout.columns, n);
+                assert_eq!(st.layout.rows, st.layout.column_count.div_ceil(n));
+                assert!((app.zoom - st.fit_zoom).abs() < 1e-5, "{n} columns start fitted");
+                (st.fit_zoom, flow_ptr(&app), app.epoch, st.cursor.clone(), app.page)
+            };
+            let (min_x, max_x, min_y, max_y) = flow_limits(&app, view);
+            assert!((max_x - min_x).abs() < 0.05, "{n}: fitted horizontal measure spans the viewport: {}", max_x - min_x);
+            if n > 1 {
+                assert!((max_y - min_y).abs() < 0.05, "{n}: a fitted spread fits vertically: {}", max_y - min_y);
+            } else {
+                assert!(max_y - min_y > view.height(), "single-column fitted Flow is a continuous vertical strip");
+            }
+            let target = fit * 2.0;
+            app.flow_set_zoom(target, view, &ctx);
+            assert!((app.zoom - target).abs() < 1e-4, "{n}: can magnify to 200% of fit");
+            if n == 8 {
+                assert!(app.zoom > fit * 1.99, "eight columns must zoom in freely, not stay capped at the fitted scale");
+                assert!(app.zoom > 1.4, "eight-column camera zoom exceeds the old fit cap: {}", app.zoom);
+            }
+            assert_eq!(flow_ptr(&app), fit_ptr, "{n}: zoom preserved layout");
+            assert_eq!(app.epoch, epoch, "{n}: zoom preserved tile epoch");
+            assert_eq!(app.flow_state.as_ref().unwrap().cursor, epoch_cursor);
+            assert_eq!(app.page, epoch_page);
+            let (min_x, max_x, min_y, max_y) = flow_limits(&app, view);
+            assert!(max_x - min_x > 1.0 && max_y - min_y > 1.0, "{n}: 200% content overflows both axes");
+            // Negative content movement pulls the camera toward its maxima.
+            let applied = app.flow_pan_by(-100_000.0, -100_000.0, view);
+            assert!(applied.x < -100.0 && applied.y < -100.0, "{n}: drag translates across both axes");
+            let (active_row, rows) = {
+                let st = app.flow_state.as_ref().unwrap();
+                assert!((st.camera_x - max_x).abs() < 0.02 && (st.camera_y - max_y).abs() < 0.02, "{n}: pan clamps at bottom-right padding");
+                (st.row, st.layout.rows.max(1))
+            };
+            assert_eq!(app.epoch, epoch);
+            assert_eq!(flow_ptr(&app), fit_ptr);
+            let beyond = app.flow_pan_by(-500.0, -500.0, view);
+            assert!(beyond.x.abs() + beyond.y.abs() < 1e-4, "{n}: no overscroll past the clamp");
+            let panes = app.flow_visible_panes(view, 1.0);
+            assert!(!panes.is_empty());
+            for pane in &panes {
+                let col = pane.page & !(FLOW_PAGE_BIT as usize);
+                if n > 1 {
+                    assert_eq!(col / n, active_row, "{n}: only the active spread is drawn");
+                } else {
+                    assert_eq!(col % 1, 0);
+                }
+                assert_eq!(pane.clip, view, "{n}: tile clip is the viewport");
+                assert!(pane.screen.intersect(view).width() > 0.0);
+            }
+            if n > 1 {
+                if rows > 1 {
+                    assert!(app.flow_goto_row(1, view));
+                    let home_ptr = flow_ptr(&app);
+                    assert_eq!(home_ptr, fit_ptr, "turning spreads is not a reflow");
+                    let st1 = app.flow_state.as_ref().unwrap();
+                    assert_eq!(st1.row, 1);
+                    let (_, _, home_min_y, _) = flow_limits(&app, view);
+                    assert!((st1.camera_y - home_min_y).abs() < 0.02, "{n}: magnified next spread starts at its top");
+                    assert_eq!(st1.cursor.as_ref().unwrap().pos.column / n, 1);
+                    app.flow_turn_spread(-1);
+                    assert_eq!(app.flow_state.as_ref().unwrap().row, 0);
+                }
+            } else {
+                let before_y = app.flow_state.as_ref().unwrap().camera_y;
+                app.flow_scroll_by(-100_000.0);
+                let st_top = app.flow_state.as_ref().unwrap();
+                assert!(st_top.camera_y < before_y, "single Flow scrolls continuously back through its strip");
+                assert!((st_top.camera_y - min_y).abs() < 0.02);
+            }
+            // Reset is a fitted camera view of the still-identical layout.
+            let ptr_before_reset = flow_ptr(&app);
+            app.flow_reset_default_zoom(view, &ctx);
+            assert_eq!(flow_ptr(&app), ptr_before_reset);
+            assert_eq!(app.epoch, epoch);
+            assert!((app.zoom - fit).abs() < 1e-5);
+            let _ = std::fs::remove_dir_all(&app.data_dir);
+        }
     }
 
     #[test]
@@ -5623,59 +6269,137 @@ mod tests {
         let st = app.flow_state.as_ref().unwrap();
         assert_eq!(st.layout.columns, 3);
         assert!(st.layout.rows > 5);
-        let stride = st.layout.col_h * st.zoom + FLOW_ROW_GAP;
         let rows = st.layout.rows;
-        // The maximum valid offset is exactly the last row boundary: no partial
-        // scroll into a blended next row of columns.
-        assert!((app.flow_max_scroll_for(&st.layout, st.zoom, view) - (rows - 1) as f32 * stride).abs() < 0.01);
+        let fit_ptr = flow_ptr(&app);
+        let fitted_limits = flow_limits(&app, view);
+        assert!((fitted_limits.1 - fitted_limits.0).abs() < 0.02 && (fitted_limits.3 - fitted_limits.2).abs() < 0.02,
+            "a fitted spread fills the viewport exactly within its camera limits");
         // Move to a known middle screen by jumping to the middle of the book.
         app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
-        let (row0, _, stride0) = app.flow_current_row().expect("current paged row");
+        let (row0, _, _) = app.flow_current_row().expect("current paged row");
         assert!(row0 > 0 && row0 + 1 < rows, "middle jump should land inside the book: row {row0}/{rows}");
-        assert!((app.flow_state.as_ref().unwrap().scroll_y - row0 as f32 * stride0).abs() < 0.05, "paged Flow snaps to a row boundary");
-        let word_at_row = app
-            .flow_state
-            .as_ref()
-            .and_then(|st| st.layout.anchor_at(row0 * 3, 10.0))
-            .map(|p| p.word)
-            .unwrap();
-        let page0 = app.page;
+        let st = app.flow_state.as_ref().unwrap();
+        let cursor0 = st.cursor.clone().expect("jump updates cursor");
+        assert_eq!(cursor0.pos.column / 3, row0, "cursor belongs to the displayed spread");
+        assert_eq!(app.page, cursor0.pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
+        let (min_y, max_y) = (fitted_limits.2, fitted_limits.3);
+        assert!(st.camera_y >= min_y - 0.02 && st.camera_y <= max_y + 0.02);
         // Next/previous are discrete whole-screen turns.
         app.turn(1);
-        let (row1, _, stride1) = app.flow_current_row().unwrap();
+        let (row1, _, _) = app.flow_current_row().unwrap();
         assert_eq!(row1, row0 + 1, "one next turns exactly one screenful of columns");
-        assert!((app.flow_state.as_ref().unwrap().scroll_y - row1 as f32 * stride1).abs() < 0.05);
+        let st = app.flow_state.as_ref().unwrap();
+        assert_eq!(st.row, row1);
+        assert_eq!(st.cursor.as_ref().unwrap().pos.column / 3, row1);
+        assert_eq!(app.page, st.cursor.as_ref().unwrap().pos.source_page);
         // Even a request for a small partial delta still turns a whole screen
         // in paged Flow rather than sliding the next row into view.
         app.flow_scroll_by(8.0);
         assert_eq!(app.flow_current_row().unwrap().0, row1 + 1);
-        assert!((app.flow_state.as_ref().unwrap().scroll_y - (row1 + 1) as f32 * stride1).abs() < 0.05);
         app.turn(-1);
         app.turn(-1);
         assert_eq!(app.flow_current_row().unwrap().0, row0);
-        // The passage from the originating row is visible again, on the same page family.
-        let _ = word_at_row;
-        let _ = page0;
         // At the top there is no previous screen; at the bottom no next screen.
         app.flow_jump_to_page(0);
         assert_eq!(app.flow_current_row().unwrap().0, 0);
         assert!(!app.can_turn(-1));
         assert!(app.can_turn(1));
-        // The synthetic fixture's final source pages may be blank or trailing
-        // images that Flow does not emit a text block for; place the view at
-        // the genuine last screen boundary to verify bottom-of-Flow paging.
-        let last_stride = app.flow_state.as_ref().unwrap().layout.col_h * app.flow_state.as_ref().unwrap().zoom + FLOW_ROW_GAP;
-        app.flow_state.as_mut().unwrap().scroll_y = (rows - 1) as f32 * last_stride;
-        app.flow_refresh_page(view);
+        assert!(app.flow_goto_row(rows - 1, view));
         let last = app.flow_current_row().unwrap();
         assert_eq!(last.0, rows - 1);
         assert!(app.can_turn(-1));
         assert!(!app.can_turn(1));
+        assert_eq!(flow_ptr(&app), fit_ptr, "paging never reflows the layout");
+
         // A single-column Flow stays continuous (not clipped to one screen row).
         app.set_flow_columns(1, &ctx);
         let st = app.flow_state.as_ref().unwrap();
         assert_eq!(st.layout.columns, 1);
-        assert!(app.flow_max_scroll_for(&st.layout, st.zoom, view) > view.height(), "single-column Flow keeps continuous scrolling");
+        let (_, _, cmin, cmax) = flow_limits(&app, view);
+        assert!(cmax - cmin > view.height(), "single-column Flow keeps continuous scrolling");
+        app.flow_jump_to_page(0);
+        assert!(!app.can_turn(-1));
+        app.turn(1);
+        assert!(app.flow_state.as_ref().unwrap().camera_y > -FLOW_TOP_PAD - 0.01);
+        assert!(app.can_turn(-1));
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn flow_magnified_paged_wheel_pans_inside_row_then_residual_turns() {
+        let ctx = egui::Context::default();
+        let mut app = flow_app("flow-wheel-zoom");
+        let view = app.view_rect;
+        app.set_flow_columns(3, &ctx);
+        let fit = app.flow_state.as_ref().unwrap().fit_zoom;
+        let rows = app.flow_state.as_ref().unwrap().layout.rows;
+        assert!(rows > 2);
+        // At fit, plain wheel retains its accumulated whole-spread paging.
+        app.flow_paged_wheel(-(FLOW_WHEEL_TURN + 0.25), 0.0, false, view, 1.0);
+        assert_eq!(app.flow_state.as_ref().unwrap().row, 1, "fitted wheel turns a whole spread");
+        app.flow_jump_to_page(0);
+        assert_eq!(app.flow_state.as_ref().unwrap().row, 0);
+        app.flow_wheel_accum = 0.0;
+
+        app.flow_set_zoom(fit * 2.5, view, &ctx);
+        let st_ptr = flow_ptr(&app);
+        let epoch = app.epoch;
+        let (min_x, max_x, min_y, max_y) = flow_limits(&app, view);
+        assert!(max_x - min_x > 100.0 && max_y - min_y > 100.0, "magnified spread overflows both axes");
+        let start_x = app.flow_state.as_ref().unwrap().camera_x;
+        let start_y = app.flow_state.as_ref().unwrap().camera_y;
+        // A small vertical notch pans down within the current spread, no turn.
+        app.flow_paged_wheel(-20.0, 0.0, false, view, 1.0);
+        let st = app.flow_state.as_ref().unwrap();
+        assert_eq!(st.row, 0, "zoomed wheel must pan before turning");
+        assert!(st.camera_y > start_y + 1.0, "wheel down advances inside the magnified spread");
+        assert_eq!(app.flow_wheel_accum, 0.0, "travel consumed by panning does not accumulate for a turn");
+        assert_eq!(flow_ptr(&app), st_ptr);
+        assert_eq!(app.epoch, epoch);
+        // Horizontal trackpad travel and Shift+wheel pan x without changing
+        // row. Egui's raw wheel delta is the direction content should move,
+        // so negative x moves the camera right toward later columns.
+        app.flow_paged_wheel(0.0, -20.0, false, view, 1.0);
+        let after_trackpad_x = app.flow_state.as_ref().unwrap().camera_x;
+        assert!(after_trackpad_x > start_x + 1.0, "horizontal wheel delta pans the spread");
+        assert_eq!(app.flow_state.as_ref().unwrap().row, 0);
+        app.flow_paged_wheel(-15.0, 0.0, true, view, 1.0);
+        let after_shift_x = app.flow_state.as_ref().unwrap().camera_x;
+        assert!(after_shift_x > after_trackpad_x + 1.0, "Shift+wheel pans horizontally");
+        assert_eq!(app.flow_state.as_ref().unwrap().row, 0);
+        app.flow_wheel_accum = 0.0;
+        // Exhaust downward travel; until the row actually turns, the active
+        // spread stays row zero and its camera stays inside row-zero limits.
+        let mut turned_at = None;
+        for step in 0..400 {
+            app.flow_paged_wheel(-20.0, 0.0, false, view, 1.0);
+            let st = app.flow_state.as_ref().unwrap();
+            if st.row != 0 {
+                assert_eq!(st.row, 1, "one residual threshold moves exactly one spread forward");
+                turned_at = Some(step);
+                break;
+            }
+            assert!(st.row == 0);
+            assert!(st.camera_x >= min_x - 0.02 && st.camera_x <= max_x + 0.02);
+            assert!(st.camera_y >= min_y - 0.02 && st.camera_y <= max_y + 0.02);
+            for pane in app.flow_visible_panes(view, 1.0) {
+                let col = pane.page & !(FLOW_PAGE_BIT as usize);
+                assert_eq!(col / 3, 0, "panning the magnified spread never bleeds row 1 into view");
+                assert_eq!(pane.clip, view);
+            }
+        }
+        assert!(turned_at.is_some(), "residual wheel travel reaches the next spread after panning to the bottom");
+        let st = app.flow_state.as_ref().unwrap();
+        let (_, _, new_min_y, _) = flow_limits(&app, view);
+        assert!((st.camera_y - new_min_y).abs() < 0.02, "the next magnified spread starts at its top");
+        assert_eq!(st.cursor.as_ref().unwrap().pos.column / 3, 1);
+        assert_eq!(flow_ptr(&app), st_ptr, "paged wheel panning/turning never reflows");
+        assert_eq!(app.epoch, epoch);
+        for pane in app.flow_visible_panes(view, 1.0) {
+            let col = pane.page & !(FLOW_PAGE_BIT as usize);
+            assert_eq!(col / 3, 1, "after turning, only the new spread is drawable");
+            assert_eq!(pane.clip, view);
+        }
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -5685,34 +6409,38 @@ mod tests {
         let mut app = flow_app("flow-cols");
         let view = app.view_rect;
         app.set_flow_columns(2, &ctx);
-        let rows = app.flow_state.as_ref().unwrap().layout.rows;
-        let stride = app.flow_state.as_ref().unwrap().layout.col_h * app.flow_state.as_ref().unwrap().zoom + FLOW_ROW_GAP;
-        let target_row = (rows / 3).max(1);
-        app.flow_state.as_mut().unwrap().scroll_y = target_row as f32 * stride;
-        app.flow_refresh_page(view);
-        let anchor = app.flow_capture_anchor(view).expect("Flow anchor");
-        let token = app.current_epub_anchor().expect("canonical token for Flow passage");
-        let word = anchor.word;
+        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 3);
+        let old_layout = app.flow_state.as_ref().unwrap().layout.clone();
+        let cursor = app.flow_state.as_ref().unwrap().cursor.clone().expect("Flow cursor");
+        let token = cursor.token.clone();
+        let word = cursor.pos.word;
         let old_page = app.page;
+        assert!(old_page > 1);
         app.set_flow_columns(4, &ctx);
         let st = app.flow_state.as_ref().unwrap();
         assert_eq!(st.layout.columns, 4);
+        assert!(!Arc::ptr_eq(&st.layout, &old_layout), "changing columns is a real reflow");
         let pos = st.layout.locate_word(word).expect("passage survives column reflow");
-        let stride4 = st.layout.col_h * st.zoom + FLOW_ROW_GAP;
+        let located = st.layout.locate_anchor(&token).expect("canonical Flow token relocates");
         let expected_row = pos.column / 4;
         let (actual_row, _, _) = app.flow_current_row().unwrap();
         assert_eq!(actual_row, expected_row, "the spread holding the passage is shown");
-        assert!((st.scroll_y - expected_row as f32 * stride4).abs() < 0.05, "paged Flow lands on a clean screen boundary");
-        let located = st.layout.locate_anchor(&token).expect("canonical Flow token relocates");
-        assert_eq!(located.column / 4, actual_row);
+        assert_eq!(actual_row, located.column / 4);
+        assert_eq!(st.cursor.as_ref().map(|c| c.token.as_str()), Some(token.as_str()));
+        assert_eq!(st.cursor.as_ref().map(|c| c.pos), Some(located));
+        let (min_x, max_x, min_y, max_y) = flow_limits(&app, view);
+        assert!(st.camera_x >= min_x - 0.02 && st.camera_x <= max_x + 0.02);
+        assert!(st.camera_y >= min_y - 0.02 && st.camera_y <= max_y + 0.02);
         assert_eq!(app.page, pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1), "source page follows the passage");
         assert!(app.page + 40 >= old_page, "reflow does not send the reader back to page one");
-        // Turning works from the reflowed columns.
+        // Turning works from the reflowed columns and keeps the same layout.
         let before = app.flow_current_row().unwrap().0;
+        let ptr_after = flow_ptr(&app);
         app.turn(1);
         assert_eq!(app.flow_current_row().unwrap().0, before + 1);
         app.turn(-1);
         assert_eq!(app.flow_current_row().unwrap().0, before);
+        assert_eq!(flow_ptr(&app), ptr_after);
 
         // Flow is only offered to reflowable EPUBs.
         let mut pdf = app_with(Some(sample_path()), "flow-pdf");
@@ -5728,30 +6456,343 @@ mod tests {
         let mut app = flow_app("flow-typo");
         let view = app.view_rect;
         app.set_flow_columns(2, &ctx);
-        let rows = app.flow_state.as_ref().unwrap().layout.rows;
-        let st0 = app.flow_state.as_ref().unwrap();
-        let stride = st0.layout.col_h * st0.zoom + FLOW_ROW_GAP;
-        app.flow_state.as_mut().unwrap().scroll_y = (rows / 3).max(1) as f32 * stride;
-        app.flow_refresh_page(view);
+        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 3);
         let token = app.current_epub_anchor().expect("Flow canonical anchor");
+        let old_layout = app.flow_state.as_ref().unwrap().layout.clone();
         let old_columns = app.flow_state.as_ref().unwrap().layout.column_count;
         let old_page = app.page;
+        let fit_before = app.flow_state.as_ref().unwrap().fit_zoom;
         app.settings.font.size = 40.0;
         app.settings.font.line_spacing = 1.8;
         app.apply_typography(&ctx);
         assert!(app.is_flow(), "typography changes keep Flow mode active");
         let st = app.flow_state.as_ref().expect("new Flow layout is built immediately around the passage");
+        assert!(!Arc::ptr_eq(&st.layout, &old_layout), "typography builds a new layout while the old one is alive");
         assert_eq!(st.layout.columns, 2);
         assert!(st.layout.column_count > old_columns, "larger text needs more columns: {old_columns} -> {}", st.layout.column_count);
         assert!((app.epub_style.font_size - 40.0).abs() < 1e-6);
         assert!(app.doc.as_ref().unwrap().current_flow_layout().is_some());
         let pos = st.layout.locate_anchor(&token).expect("same canonical passage resolves in the new style");
+        assert_eq!(st.cursor.as_ref().map(|c| c.token.as_str()), Some(token.as_str()));
+        assert_eq!(st.cursor.as_ref().map(|c| c.pos), Some(pos));
         assert_eq!(app.flow_current_row().unwrap().0, pos.column / 2, "new layout shows the screen holding the passage");
-        let stride_new = st.layout.col_h * st.zoom + FLOW_ROW_GAP;
-        assert!((app.flow_state.as_ref().unwrap().scroll_y - (pos.column / 2) as f32 * stride_new).abs() < 0.05);
         assert_eq!(app.page, pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
         assert!(app.page + 40 >= old_page, "reading position stays in the same part of the book");
+        assert!((app.zoom - st.fit_zoom).abs() < 1e-5, "non-custom zoom follows the new fitted baseline");
+        assert!((st.fit_zoom - fit_before).abs() < 1e-4, "fit baseline depends on view/columns, not font size");
+        let (min_x, max_x, min_y, max_y) = flow_limits(&app, view);
+        assert!(st.camera_x >= min_x - 0.02 && st.camera_x <= max_x + 0.02);
+        assert!(st.camera_y >= min_y - 0.02 && st.camera_y <= max_y + 0.02);
+        let typo_ptr = flow_ptr(&app);
+        let typo_cursor = st.cursor.clone();
+        let typo_page = app.page;
+        app.flow_set_zoom(app.zoom * 1.6, view, &ctx);
+        assert_eq!(flow_ptr(&app), typo_ptr);
+        assert_eq!(app.flow_state.as_ref().unwrap().cursor, typo_cursor);
+        assert_eq!(app.page, typo_page);
         let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn flow_viewport_resize_reflows_but_dpi_only_does_not_and_custom_zoom_survives() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = flow_app("flow-resize");
+        let wide = app.view_rect;
+        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+        let token = app.current_epub_anchor().unwrap();
+        let page = app.page;
+        let old_layout = app.flow_state.as_ref().unwrap().layout.clone();
+        let old_ptr = flow_ptr(&app);
+        let old_epoch = app.epoch;
+        let old_col_w = app.flow_state.as_ref().unwrap().layout.col_w;
+        // Same logical viewport: no shape change, no reflow.
+        app.flow_update(wide, &ctx, Instant::now());
+        assert_eq!(flow_ptr(&app), old_ptr);
+        assert_eq!(app.epoch, old_epoch);
+        // Changing only device pixel ratio is not a layout input.
+        ctx.set_pixels_per_point(1.5);
+        app.flow_update(wide, &ctx, Instant::now());
+        assert_eq!(flow_ptr(&app), old_ptr, "DPI-only change must not rebuild Flow geometry");
+        assert_eq!(app.epoch, old_epoch);
+        // A custom camera choice survives an orientation/aspect change as the
+        // same physical zoom; the layout still reflows to the new measure.
+        app.flow_set_zoom(1.7, wide, &ctx);
+        let custom_zoom = app.zoom;
+        let portrait = egui::Rect::from_min_size(egui::pos2(40.0, 20.0), egui::vec2(760.0, 980.0));
+        app.view_rect = portrait;
+        app.flow_update(portrait, &ctx, Instant::now());
+        let st = app.flow_state.as_ref().unwrap();
+        assert!(!Arc::ptr_eq(&st.layout, &old_layout), "viewport/orientation change rebuilds the measure");
+        assert!(app.epoch > old_epoch);
+        assert!(st.layout.col_w < old_col_w, "portrait measure is narrower: {} -> {}", old_col_w, st.layout.col_w);
+        assert!(st.layout.column_count > 3);
+        assert!((app.zoom - custom_zoom).abs() < 1e-4, "custom physical zoom preserved across resize");
+        assert_eq!(st.cursor.as_ref().map(|c| c.token.as_str()), Some(token.as_str()));
+        let pos = st.layout.locate_anchor(&token).unwrap();
+        let shown = flow_pos_rect(&app, portrait, pos).expect("resized Flow shows the cursor's row");
+        let visible = shown.intersect(portrait);
+        assert!(visible.width() > 1.0 && visible.height() > 1.0, "relocated passage is visible after resize");
+        let (min_x, max_x, min_y, max_y) = flow_limits(&app, portrait);
+        assert!(st.camera_x >= min_x - 0.02 && st.camera_x <= max_x + 0.02);
+        assert!(st.camera_y >= min_y - 0.02 && st.camera_y <= max_y + 0.02);
+        // Default (not custom) zoom follows the new layout's fit.
+        app.flow_reset_default_zoom(portrait, &ctx);
+        let fit_layout = app.flow_state.as_ref().unwrap().layout.clone();
+        let fit = app.flow_state.as_ref().unwrap().fit_zoom;
+        let landscape_small = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 620.0));
+        app.view_rect = landscape_small;
+        app.flow_update(landscape_small, &ctx, Instant::now());
+        let st = app.flow_state.as_ref().unwrap();
+        assert!(!Arc::ptr_eq(&st.layout, &fit_layout), "smaller landscape rebuilds the measure");
+        assert!((app.zoom - st.fit_zoom).abs() < 1e-5, "default camera refits after reflow");
+        assert!((st.layout.col_w - (1000.0 - 2.0 * FLOW_SIDE_PAD) / st.fit_zoom).abs() < 0.05);
+        let _ = (page, fit);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn flow_magnified_tiles_are_viewport_clipped_and_pixel_snapped() {
+        let ctx = egui::Context::default();
+        let mut app = flow_app("flow-tiles-crisp");
+        let view = app.view_rect;
+        app.set_flow_columns(3, &ctx);
+        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+        let fit = app.flow_state.as_ref().unwrap().fit_zoom;
+        app.flow_set_zoom(fit * 3.2, view, &ctx);
+        let doc = app.doc.clone().unwrap();
+        let st = app.flow_state.as_ref().unwrap();
+        let (col_w, col_h, cols, rows) = (st.layout.col_w, st.layout.col_h, st.layout.columns, st.layout.rows);
+        let active_row = st.row;
+        let mut checked = 0usize;
+        for ppp in [1.0f32, 1.25, 1.5, 2.0] {
+            let panes = app.flow_visible_panes(view, ppp);
+            assert!(!panes.is_empty());
+            assert!(panes.len() <= cols);
+            let q = tiles::quantize((app.zoom * ppp).max(1e-4));
+            let dev = tiles::scale_of(q);
+            let full_per_col = (col_w * dev / tiles::TILE_PX as f32).ceil().max(1.0) as usize
+                * (col_h * dev / tiles::TILE_PX as f32).ceil().max(1.0) as usize;
+            let mut visible_tiles = 0usize;
+            for pane in &panes {
+                assert_eq!(pane.clip, view, "Flow pane clip is the whole viewport, not the overflowing screen rect");
+                let col = pane.page & !(FLOW_PAGE_BIT as usize);
+                assert!((pane.page & FLOW_PAGE_BIT as usize) != 0);
+                assert_eq!(col / cols, active_row, "only active-row virtual pages are in the draw list");
+                assert!(pane.screen.intersect(view).width() > 0.0 && pane.screen.intersect(view).height() > 0.0);
+                assert_eq!(pane.screen.size(), egui::vec2(col_w * app.zoom, col_h * app.zoom), "destination size is the uniform camera scale");
+                // Only the origin is snapped to a physical pixel; width and
+                // height stay the exact scaled layout size.
+                assert!(((pane.screen.min.x * ppp).round() / ppp - pane.screen.min.x).abs() < 1e-3, "ppp {ppp}: x origin on pixel grid");
+                assert!(((pane.screen.min.y * ppp).round() / ppp - pane.screen.min.y).abs() < 1e-3, "ppp {ppp}: y origin on pixel grid");
+                let ts = app.visible_layer_tiles(&doc, pane, q, false);
+                assert!(!ts.is_empty());
+                visible_tiles += ts.len();
+                for t in &ts {
+                    assert!(t.screen.intersect(view).width() > 0.0 && t.screen.intersect(view).height() > 0.0,
+                        "ppp {ppp}: requested tile must intersect the viewport");
+                    assert!(t.key.epoch == app.epoch && t.key.scale_q == q);
+                }
+            }
+            assert!(visible_tiles > 0);
+            assert!(visible_tiles < panes.len() * full_per_col,
+                "ppp {ppp}: viewport clipping requests only a slice, got {visible_tiles} of {}*{full_per_col}", panes.len());
+            checked += panes.len();
+        }
+        assert!(checked >= 4);
+        assert!(rows > active_row);
+        // Single-column continuous Flow likewise only emits rows intersecting
+        // the viewport and keeps clip = view while magnified far beyond fit.
+        app.set_flow_columns(1, &ctx);
+        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+        app.flow_set_zoom(app.flow_state.as_ref().unwrap().fit_zoom * 4.0, view, &ctx);
+        let st = app.flow_state.as_ref().unwrap();
+        let total_rows = st.layout.rows;
+        let panes = app.flow_visible_panes(view, 1.25);
+        assert!(!panes.is_empty() && panes.len() < total_rows, "single Flow walks only visible rows: {} of {total_rows}", panes.len());
+        for pane in &panes {
+            assert_eq!(pane.clip, view);
+            assert!(pane.screen.intersect(view).height() > 0.0);
+            assert!(((pane.screen.min.y * 1.25).round() / 1.25 - pane.screen.min.y).abs() < 1e-3);
+        }
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn flow_zoom_preserves_bookmarks_search_and_canonical_jumps() {
+        let ctx = egui::Context::default();
+        let mut app = flow_app("flow-mapping");
+        let view = app.view_rect;
+        app.set_flow_columns(2, &ctx);
+        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+        let token = app.current_epub_anchor().expect("Flow canonical anchor");
+        let mark_ctx = app.current_mark_context();
+        assert_eq!(mark_ctx.anchor.as_deref(), Some(token.as_str()), "note/bookmark context stores the cursor token");
+        let saved_cursor = app.flow_state.as_ref().unwrap().cursor.clone().unwrap();
+        let saved_page = app.page;
+        let saved_ptr = flow_ptr(&app);
+        let fit = app.flow_state.as_ref().unwrap().fit_zoom;
+        app.flow_set_zoom(fit * 2.4, view, &ctx);
+        app.flow_pan_by(-37.0, -91.0, view);
+        // The zoom itself never replaced the cursor/page; the deliberate
+        // reading-movement pan above is allowed to update them.
+        let epoch = app.epoch;
+        let moved_cursor = app.flow_state.as_ref().unwrap().cursor.clone().unwrap();
+        let moved_page = app.page;
+        assert_eq!(flow_ptr(&app), saved_ptr);
+        assert_eq!(epoch, app.epoch);
+        // Even after camera panning, the saved canonical token resolves and a
+        // note/bookmark jump relocates it at the current zoom without reflow.
+        app.flow_jump_to_page(0);
+        assert_ne!(app.current_epub_anchor().as_deref(), Some(token.as_str()));
+        assert!(app.navigate_to_anchor(&token, None, &ctx));
+        let st = app.flow_state.as_ref().unwrap();
+        let pos = st.layout.locate_anchor(&token).unwrap();
+        assert_eq!(flow_ptr(&app), saved_ptr, "anchor navigation at zoom does not rebuild");
+        assert_eq!(app.epoch, epoch);
+        assert!(st.cursor.as_ref().is_some_and(|c| c.token == token && c.pos == pos));
+        assert_eq!(st.row, pos.column / 2);
+        assert_eq!(app.page, pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
+        let target_rect = flow_pos_rect(&app, view, pos).expect("anchor target is on active row");
+        assert!(target_rect.intersect(view).width() > 1.0 && target_rect.intersect(view).height() > 1.0, "anchor target is visible at custom zoom");
+        assert!((app.zoom - fit * 2.4).abs() < 1e-4, "navigation keeps the reader's zoom");
+
+        // Search jumps map a fixed source page through FlowLayout::locate_page
+        // to the right spread/column and respect the same zoom/camera.
+        let hits = app.doc.as_ref().unwrap().search("the");
+        assert!(!hits.is_empty(), "fixture has searchable text");
+        let hit = hits.iter().find(|h| h.page > 0).unwrap_or(&hits[0]);
+        let hit_page = hit.page.min(app.doc.as_ref().unwrap().page_count() - 1);
+        app.flow_jump_to_page(hit_page);
+        let st = app.flow_state.as_ref().unwrap();
+        let mapped = st.layout.locate_page(hit_page).expect("search page has a Flow block");
+        let cur = st.cursor.as_ref().expect("search jump sets semantic cursor");
+        assert_eq!(cur.pos, mapped);
+        assert_eq!(st.row, mapped.column / 2);
+        assert_eq!(app.page, mapped.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
+        let hit_rect = flow_pos_rect(&app, view, mapped).unwrap();
+        assert!(hit_rect.intersect(view).width() > 1.0 && hit_rect.intersect(view).height() > 1.0, "search target visible after magnified jump");
+        // Current source page is always the cursor's mapped page after a
+        // reading movement, never an artifact of camera zoom.
+        let expected = cur.pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1);
+        assert_eq!(app.page, expected);
+        let _ = (saved_cursor, saved_page, moved_cursor, moved_page);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn flow_real_wheel_and_drag_input_zoom_pages_pans_both_axes_without_reflow() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = flow_app("flow-real-input");
+        let view = app.view_rect;
+        app.set_flow_columns(3, &ctx);
+        let fit = app.flow_state.as_ref().unwrap().fit_zoom;
+        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+        app.flow_set_zoom(fit * 2.5, view, &ctx);
+        let ptr = flow_ptr(&app);
+        let epoch = app.epoch;
+        let cursor = app.flow_state.as_ref().unwrap().cursor.clone();
+        let page = app.page;
+        let row = app.flow_state.as_ref().unwrap().row;
+        let center = view.center();
+        flow_input_frame(&ctx, &mut app, view, vec![egui::Event::PointerMoved(center)], 1.0);
+        flow_input_frame(&ctx, &mut app, view, vec![], 1.05);
+
+        // A real plain wheel event pans down within the magnified spread.
+        let cam_y = app.flow_state.as_ref().unwrap().camera_y;
+        flow_input_frame(&ctx, &mut app, view, vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -20.0),
+            modifiers: egui::Modifiers::default(),
+        }], 1.10);
+        let st = app.flow_state.as_ref().unwrap();
+        assert_eq!(st.row, row);
+        assert!(st.camera_y > cam_y + 1.0, "real wheel down pans within the active spread");
+        assert_eq!(app.flow_wheel_accum, 0.0);
+        assert_eq!(flow_ptr(&app), ptr);
+        assert_eq!(app.epoch, epoch);
+        // The wheel was reading movement, so the page tracking the visible
+        // line may update; pure zoom below must then freeze the new cursor.
+        let cursor_after_wheel = app.flow_state.as_ref().unwrap().cursor.clone();
+        let page_after_wheel = app.page;
+        let zoom_before = app.zoom;
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        flow_input_frame(&ctx, &mut app, view, vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, 18.0),
+            modifiers: ctrl,
+        }], 1.15);
+        assert!(app.zoom > zoom_before, "real Ctrl+wheel magnifies the camera");
+        assert_eq!(flow_ptr(&app), ptr, "Ctrl+wheel never reflows");
+        assert_eq!(app.epoch, epoch);
+        assert_eq!(app.flow_state.as_ref().unwrap().cursor, cursor_after_wheel);
+        assert_eq!(app.page, page_after_wheel);
+        assert_eq!(app.flow_state.as_ref().unwrap().row, row);
+        assert_ne!(Some(app.zoom), Some(zoom_before));
+
+        // Shift+wheel arrives as horizontal raw scrolling in egui.
+        let cam_x = app.flow_state.as_ref().unwrap().camera_x;
+        let shift = egui::Modifiers { shift: true, ..Default::default() };
+        flow_input_frame(&ctx, &mut app, view, vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -24.0),
+            modifiers: shift,
+        }], 1.20);
+        let st = app.flow_state.as_ref().unwrap();
+        assert!(st.camera_x > cam_x + 1.0, "real Shift+wheel pans horizontally");
+        assert_eq!(st.row, row);
+        assert_eq!(flow_ptr(&app), ptr);
+        assert_eq!(app.epoch, epoch);
+
+        // Real pointer drag pans both axes (and stops at camera bounds).
+        let before_drag = {
+            let st = app.flow_state.as_ref().unwrap();
+            (st.camera_x, st.camera_y)
+        };
+        let down = egui::Event::PointerButton {
+            pos: center,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        };
+        let moved = egui::Event::PointerMoved(center + egui::vec2(-28.0, -32.0));
+        let up = egui::Event::PointerButton {
+            pos: center + egui::vec2(-28.0, -32.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        flow_input_frame(&ctx, &mut app, view, vec![egui::Event::PointerMoved(center)], 1.25);
+        flow_input_frame(&ctx, &mut app, view, vec![down], 1.30);
+        flow_input_frame(&ctx, &mut app, view, vec![moved], 1.33);
+        flow_input_frame(&ctx, &mut app, view, vec![], 1.36);
+        let st = app.flow_state.as_ref().unwrap();
+        assert!(st.camera_x > before_drag.0 + 1.0 && st.camera_y > before_drag.1 + 1.0,
+            "dragging up-left moves the camera down-right on both axes: {before_drag:?} -> ({}, {})", st.camera_x, st.camera_y);
+        assert_eq!(st.row, row, "paged drag is confined to the active spread");
+        assert_eq!(flow_ptr(&app), ptr);
+        assert_eq!(app.epoch, epoch);
+        flow_input_frame(&ctx, &mut app, view, vec![up], 1.40);
+        let _ = (cursor, page);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    fn flow_input_frame(ctx: &egui::Context, app: &mut Ketab, view: egui::Rect, events: Vec<egui::Event>, time: f64) {
+        let raw = egui::RawInput {
+            screen_rect: Some(view),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    let response = ui.interact(view, egui::Id::new("flow-real-input-view"), egui::Sense::click_and_drag());
+                    app.flow_input(&response, view, ctx);
+                });
+        });
     }
 
     fn headless_frame(ctx: &egui::Context, app: &mut Ketab, events: Vec<egui::Event>, time: f64) {
@@ -6092,33 +7133,50 @@ mod tests {
         let st = app.flow_state.as_ref().unwrap();
         assert_eq!(st.layout.columns, 1);
         let col_w_100 = st.layout.col_w;
-        let zoom = st.zoom;
+        let zoom = app.zoom;
+        let fit = st.fit_zoom;
         let px_w_100 = col_w_100 * zoom;
         assert!((view.width() - px_w_100 - 2.0 * FLOW_SIDE_PAD).abs() < 2.0, "default single-column Flow fills between its side padding (or cap)");
 
         // Less padding -> wider text column, same zoom and same single-column mode.
+        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+        let token = app.current_epub_anchor();
         app.settings.flow_side_padding = 0;
-        let anchor = app.flow_capture_anchor(view);
-        assert!(app.flow_reflow(view, anchor, Some(app.page)));
+        assert!(app.flow_reflow(view, token.clone(), Some(app.page)));
         let st = app.flow_state.as_ref().unwrap();
         assert_eq!(st.layout.columns, 1);
         assert_eq!(st.side_padding, 0);
-        assert!((st.zoom - zoom).abs() < 1e-6);
+        assert!((app.zoom - zoom).abs() < 1e-6);
+        assert!((st.fit_zoom - fit).abs() < 1e-6);
+        assert_eq!(st.cursor.as_ref().map(|c| c.token.clone()), token);
         assert!(st.layout.col_w > col_w_100, "padding 0% widens the column: {col_w_100} -> {}", st.layout.col_w);
-        assert!((st.layout.col_w * st.zoom - view.width()).abs() < 2.0, "0% padding lets the single Flow column use the whole screen width");
+        assert!((st.layout.col_w * app.zoom - view.width()).abs() < 2.0, "0% padding lets the single Flow column use the whole screen width");
 
         // Multi-column Flow ignores the single-column padding setting and keeps fixed gutters.
         app.set_flow_columns(2, &ctx);
         let st = app.flow_state.as_ref().unwrap();
+        assert!((app.zoom - st.fit_zoom).abs() < 1e-5, "non-custom column change fits the new layout");
         let multi_w_a = st.layout.col_w;
         let multi_count_a = st.layout.column_count;
+        assert_eq!(st.side_padding, 100, "multi Flow stores its fixed effective gutter");
+        let multi_ptr = flow_ptr(&app);
+        let multi_epoch = app.epoch;
         app.settings.flow_side_padding = 60;
-        let anchor = app.flow_capture_anchor(view);
-        assert!(app.flow_reflow(view, anchor, Some(app.page)));
+        // The single-column control is ineffective in multi Flow, so even an
+        // explicit structural check must not publish a new layout.
+        app.flow_update(view, &ctx, Instant::now());
+        assert_eq!(flow_ptr(&app), multi_ptr, "ineffective padding edit does not reflow multi Flow");
+        assert_eq!(app.epoch, multi_epoch);
         let st = app.flow_state.as_ref().unwrap();
         assert_eq!(st.layout.columns, 2);
         assert!((st.layout.col_w - multi_w_a).abs() < 0.01, "multi-column gutters stay fixed");
         assert_eq!(st.layout.column_count, multi_count_a);
+        // Returning to single Flow picks up the stored 60% padding.
+        app.set_flow_columns(1, &ctx);
+        let st = app.flow_state.as_ref().unwrap();
+        assert_eq!(st.side_padding, 60);
+        let expected_pad = 2.0 * FLOW_SIDE_PAD * 0.6;
+        assert!((view.width() - st.layout.col_w * app.zoom - expected_pad).abs() < 2.0, "single Flow uses the effective 60% padding");
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
