@@ -55,10 +55,23 @@ Formats are sniffed by content as well as extension. On Windows, other formats s
 - **Custom colours:** eight live colour pickers (app background, panels, cards, chrome text, muted text, accent, page paper, page ink). Editing a colour switches to Custom; selecting Custom from a preset starts from that preset's look.
 - PDF and EPUB text, paper and vector shapes are rasterized directly in the active palette; embedded photographs keep their original colours. Changing the palette invalidates cached tiles automatically.
 - **Reading dimmer:** 0–75% dims the reading area below the toolbar.
-- **EPUB typography:** font family (Serif, Sans Serif, Monospace, or imported fonts), font size, line spacing, letter spacing and paragraph spacing. Changes reflow the current EPUB after a short pause while **keeping the exact passage you were reading under your eyes** in Single, Scroll and Flow modes — the reader no longer loses their line when font size or spacing changes. PDF pages keep their original layout.
+- **EPUB typography:** font family (Serif, Sans Serif, Monospace, seven bundled reading fonts, or imported fonts), font size, line spacing, letter spacing and paragraph spacing. Changes reflow the current EPUB after a short pause while **keeping the exact passage you were reading under your eyes** in Single, Scroll and Flow modes — the reader no longer loses their line when font size or spacing changes. PDF pages keep their original layout.
 - **Dedicated Text settings window:** the **Text settings** button beside Settings opens a compact popup (about 370 pt wide) with font family, font size, line spacing, letter spacing, paragraph spacing and a **Flow side padding** control. As you pause or release a slider the book behind reflows live so you can judge comfort directly. A **Fade window** slider now spans **10–100%** (default 94%): at low values every part of the popup — background, title, text, controls, border and shadow — fades until it is almost invisible and the page behind shows through. Clicking anywhere outside the popup closes it automatically (clicks inside and in the font dropdown keep it open). Reset text restores comfortable defaults while keeping imported fonts.
 - **Flow side padding (single-column Flow):** the Text settings popup lets you choose the default side padding (100%) or lessen it from 100% down to 0% for single-column Flow. Less padding relaxes the comfortable width cap so more text fits on screen; multi-column Flow keeps its fixed gutters.
-- **User fonts:** add `.ttf` or `.otf` files (up to 48 MB). Each font is validated, copied into Ketab's data folder, and listed in the font selector. Custom fonts can be removed from the same panel.
+- **Bundled reading fonts — no install, works offline:** seven popular open-source families ship inside the executable and appear in both the Text settings popup and Settings → Reading, grouped as **Bundled reading fonts** after the three generic choices. Serif readers get **Lora**, **Literata**, **EB Garamond** and **Merriweather**; sans-serif readers get **Inter**, **Open Sans** and **Atkinson Hyperlegible** (designed by the Braille Institute for high legibility). Every family carries four distinct static faces — regular, bold, italic and bold italic — so `<b>`, `<i>`, `<b><i>` and headings render with the designers' real weights and italics instead of synthesised styles. Font names never need installing and nothing is fetched at build or run time.
+
+  | Family | Style | Reading character |
+  |--------|-------|-------------------|
+  | Lora | Serif | Contemporary serif with calligraphic warmth |
+  | Literata | Serif | Long-form reading serif designed for screens |
+  | EB Garamond | Serif | Graceful old-style Garamond revival |
+  | Merriweather | Serif | Sturdy screen serif with a generous x-height |
+  | Inter | Sans Serif | Crisp, versatile sans tuned for screens |
+  | Open Sans | Sans Serif | Friendly humanist sans with open letterforms |
+  | Atkinson Hyperlegible | Sans Serif | High-clarity sans built for low-vision readers |
+
+  In Settings → Reading, selecting a bundled family shows its style and one-line character description beneath the selector. The generic Serif/Sans Serif/Monospace choices keep using the system fonts exactly as before, and `serif` remains the default.
+- **User fonts:** add `.ttf` or `.otf` files (up to 48 MB). Each font is validated, copied into Ketab's data folder, and listed in the font selector (after the bundled families, under **Your fonts**). A custom font still uses its single face for every role. Custom fonts can be removed from the same panel. Imported fonts with their own ids are never confused with the bundled keys; a custom entry whose id matches a bundled key (for example `lora`) is selected only through its explicit `custom:lora` reference.
 
 ### Text search
 
@@ -129,6 +142,7 @@ The custom title bar sits above the primary controls, which wrap inside the left
 - **Unified scroll zoom anchoring:** toolbar/field zoom in Scroll view converts the viewport centre to page coordinates before changing scale, adjusts the scroll offset to keep that point fixed, and updates the current page from the same anchor. There is no jump to a different page when pages become shorter or taller.
 - **Sidebar-safe Reset zoom and Contents navigation:** Scroll-mode Fit Width is tied to the full reader window rather than the temporary width left beside Contents/Notes. Opening or closing the sidebar therefore never changes the Reset zoom, and a Contents jump to a chapter stays on that chapter when the sidebar closes. Fit-driven changes from real window resizes or toolbar collapse still re-project the same passage under the viewport centre.
 - **Typographic anchoring:** EPUB notes, bookmarks and live typography changes use canonical word/image tokens (`w:<word>:<offset>` / `i:<image>`) that survive pagination, font changes and Flow reflow; lookups use lazy indexes and binary search with no extra layout pass.
+- **Bundled fonts stay light and lazy:** the 28 static faces (four per family) are embedded as raw-DEFLATE assets, **3,947,329 bytes (3.76 MiB)** in total versus 8,265,972 bytes raw. Selecting a family inflates its four faces on first use and caches them in `OnceLock` slots; every later selection only clones cached `FontArc` handles (reference-count bumps) with no decompression, file I/O, font copying or network access. In the dev profile (`opt-level = 1`) on the development machine, cold inflate-and-parse for all 28 faces totals about **31 ms**, so first use of a family costs roughly **1–10 ms** depending on the family (Atkinson Hyperlegible ~1 ms, EB Garamond ~10 ms). Run `cargo test --offline -- --ignored --nocapture bench_bundled_decode` to reproduce the per-face table and warm-resolve timing on your machine. Decoded faces remain cached for the session (0.2–2.5 MB for one family, at most ~7.9 MB if every family is visited). Generic Serif/Sans Serif/Monospace still come from the system-font cache.
 - **Settings → Performance:**
   - **Automatic** — selects the low-memory profile on machines with 2 or fewer logical CPUs or ≤4 GB RAM; otherwise balanced.
   - **Low memory (older PCs)** — one render worker, smaller tile/page caches, decoded image edge limit 4096 px, pyramid depth 8.
@@ -195,7 +209,7 @@ Default: `%APPDATA%\Ketab` on Windows; `$XDG_CONFIG_HOME/ketab` or `~/.config/ke
 | `annotations.json` | Per-document page notes and page bookmarks |
 | `library.json` | Optional library catalogue, categories, flags and reading progress |
 | `covers/<id>.png` | Lazy 240×360 cover thumbnails |
-| `fonts/` | Imported `.ttf` / `.otf` files |
+| `fonts/` | Imported `.ttf` / `.otf` files only; bundled reading fonts live compressed inside the executable |
 
 Writes are atomic where the filesystem permits. Loading tolerates missing or unknown fields and corrupt files. Settings and library files are plain JSON. Ketab is local-only and makes no network requests.
 
@@ -213,7 +227,7 @@ src/
   epub.rs         EPUB package parsing, fixed-page layout, whole-book Flow column layout, images, TOC and search
   theme.rs        colour themes and render palette
   settings.rs     persistent settings (including Flow columns and single-column Flow side padding) and data paths
-  fonts.rs        font resolution and custom font import
+  fonts.rs        font catalogue: generic system families, bundled compressed reading fonts with lazy cache, custom font import
   library.rs      optional library backend, persistence, export/import
   library_ui.rs   library sidebar, virtualised card grid, lazy covers
   annotations.rs  per-document notes and bookmarks storage
@@ -230,6 +244,8 @@ src/
   util.rs         LRU cache, natural sort, path helpers
   zip.rs          streaming ZIP reader
 build.rs          Windows icon/version resource embedding
+assets/fonts/     embedded raw-DEFLATE reading-font faces, verbatim OFL licence texts, provenance and format notes
+tools/fonts/      maintenance-only asset generator and pinned upstream manifest (never run by cargo)
 distro/
   ketab.ico       generated multi-size application icon used by build.rs
 tests/fixtures/   original synthetic test documents and generator
@@ -246,6 +262,23 @@ tests/fixtures/   original synthetic test documents and generator
 - Library progress is page-based. Import merges by id/canonical path; files moved to a different path show as missing until re-added. Export embeds covers that are already cached; missing covers regenerate lazily after import.
 - Native file dialogs (Add books, Import/Export library, Add font) are Windows dialogs. The main Open browser and drag-and-drop are cross-platform.
 - Kernel/OS-level features such as PDF encryption support only empty user/owner passwords. Unsupported or corrupt files produce an error instead of crashing; some malformed or exotic documents may render incompletely.
+- **Bundled font coverage and size:** the seven bundled families target Latin reading. All cover basic Latin, Western European accents and common typographic punctuation. EB Garamond and Open Sans cover all of Latin Extended-A; Lora, Literata, Merriweather and Inter omit only one or two rare letters, while Atkinson Hyperlegible covers 84 of 128 Latin Extended-A letters (Latin-1 is complete) and has no Cyrillic. The other six include at least 94 of the 96 basic Cyrillic letters; Greek is only partial in Inter, EB Garamond, Literata and Open Sans and effectively absent from the rest. None covers Arabic, Persian, Hebrew, Devanagari or CJK — import a custom font for those scripts. Bundled faces are compressed static fonts: they add about 3.8 MB to the executable and are not written to the data folder. They are not subsetted, so every glyph in the upstream font is preserved. Full coverage numbers, hashes and licences are in [assets/fonts/README.md](assets/fonts/README.md).
+
+## Bundled font licences and credits
+
+The bundled reading fonts are unmodified upstream static TrueType files redistributed under the [SIL Open Font License, Version 1.1](https://openfontlicense.org/). They are separate works: Ketab's own PolyForm Noncommercial licence does not apply to these font programs. The verbatim upstream licence texts are committed under [`assets/fonts/licenses/`](assets/fonts/licenses/):
+
+| Family | Upstream project (pinned revision) | Licence |
+|--------|-------------------------------------|---------|
+| Lora | [Cyreal / Lora-Cyrillic](https://github.com/cyrealtype/Lora-Cyrillic) @ `2d53b449` | [OFL 1.1](assets/fonts/licenses/Lora-OFL.txt) |
+| Literata | [Google Fonts / Literata](https://github.com/googlefonts/literata) @ `0c2761b7` | [OFL 1.1](assets/fonts/licenses/Literata-OFL.txt) |
+| EB Garamond | [EB Garamond Project](https://github.com/octaviopardo/EBGaramond12) @ `106a4a6d` | [OFL 1.1](assets/fonts/licenses/EBGaramond-OFL.txt) |
+| Merriweather | [Sorkin Type / Merriweather](https://github.com/SorkinType/Merriweather) @ `4481226b` | [OFL 1.1](assets/fonts/licenses/Merriweather-OFL.txt) |
+| Inter | [Rasmus Andersson / Inter](https://github.com/rsms/inter) release `v4.1` | [OFL 1.1](assets/fonts/licenses/Inter-OFL.txt) |
+| Open Sans | [Google Fonts / Open Sans](https://github.com/googlefonts/opensans) @ `6cbc400d` | [OFL 1.1](assets/fonts/licenses/OpenSans-OFL.txt) |
+| Atkinson Hyperlegible | [Braille Institute / Google Fonts](https://github.com/google/fonts) @ `d50d12f1` | [OFL 1.1](assets/fonts/licenses/AtkinsonHyperlegible-OFL.txt) |
+
+Exact upstream URLs, archive members, full commit hashes and SHA-256 digests for every raw and compressed face are recorded in [`assets/fonts/provenance.json`](assets/fonts/provenance.json), with copyright lines at the top of each licence file. Asset format, coverage tables and regeneration/audit instructions are in [`assets/fonts/README.md`](assets/fonts/README.md). The assets are regenerated only by the maintenance script `tools/fonts/build_fonts.py` when explicitly run by a maintainer — never by Cargo or at runtime.
 
 ## Author
 

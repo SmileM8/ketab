@@ -79,17 +79,23 @@ EPUB, themes and typography
     their aspect ratio and a sensible size; decorative rules are not stretched.
   * Five themes: Day, Night, Light sepia, Dark sepia, Custom. Custom exposes
     eight colour pickers. A reading dimmer (0-75%) helps in dark rooms.
-  * EPUB font family, font size, line spacing, letter spacing and paragraph
-    spacing are editable in Settings and in the dedicated Text settings
-    popup. Changes reflow the current book live after a short pause and
-    keep the exact passage under your eyes in Single, Scroll and Flow.
+  * EPUB font family (Serif, Sans Serif, Monospace, seven bundled reading
+    fonts, or your own imported fonts), font size, line spacing, letter
+    spacing and paragraph spacing are editable in Settings and in the
+    dedicated Text settings popup. Changes reflow the current book live after
+    a short pause and keep the exact passage under your eyes in Single,
+    Scroll and Flow.
   * Zooming in/out in Scroll view keeps the same passage and page under the
     viewport centre - you never lose your place when zooming out.
   * Opening/closing Contents or Notes never changes Scroll Reset zoom, and a
     Contents chapter jump stays put when the sidebar closes.
   * Notes and bookmarks remember the typography used when created and the
     semantic passage, restoring both when you jump back to them.
-  * You can add .ttf/.otf fonts in Settings.
+  * Bundled reading fonts work offline with no installation: the serifs Lora,
+    Literata, EB Garamond and Merriweather, and the sans-serifs Inter, Open
+    Sans and Atkinson Hyperlegible. Each has real regular, bold, italic and
+    bold-italic faces. They are embedded compressed and loaded only when
+    chosen. You can still add .ttf/.otf fonts in Settings.
   * PDFs keep their original embedded layout.
 
 Optional library
@@ -148,3 +154,10 @@ License
   written commercial license from SmileM8. SmileM8 retains all commercial
   rights. This is not an open-source license.
   Copies obtained earlier under the MIT License remain governed by MIT.
+
+  Bundled reading fonts (Lora, Literata, EB Garamond, Merriweather, Inter,
+  Open Sans and Atkinson Hyperlegible) are unmodified upstream fonts
+  redistributed under the SIL Open Font License 1.1. They are separate works
+  and are not covered by Ketab's PolyForm license. Their verbatim licence
+  texts, upstream revisions and hashes are in assets/fonts/ in the Ketab
+  source repository.
