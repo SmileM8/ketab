@@ -25,9 +25,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 /// WinHTTP timeouts, in milliseconds. DNS resolution, connect, send and receive
 /// are bounded so a dead connection can never hang a worker or the UI.
+#[cfg(windows)]
 const RESOLVE_TIMEOUT_MS: i32 = 5_000;
+#[cfg(windows)]
 const CONNECT_TIMEOUT_MS: i32 = 8_000;
+#[cfg(windows)]
 const SEND_TIMEOUT_MS: i32 = 8_000;
+#[cfg(windows)]
 const RECEIVE_TIMEOUT_MS: i32 = 15_000;
 
 /// Whole-family download progress in bytes. `total` is the sum of the four
@@ -851,17 +855,24 @@ mod tests {
             assert_eq!(fonts::optional_index(entry.key), Some(index));
             let mut settings = FontSettings::default();
             settings.family = entry.key.to_string();
+            let started = Instant::now();
             let resolved = fonts::resolve(&settings, &data);
+            let resolve_ms = started.elapsed().as_secs_f64() * 1000.0;
             check_usable(&resolved, entry.key);
-            println!("{:<16} installed {} bytes, resolved {} faces locally", entry.key, entry.download_bytes, FACE_ROLES.len());
+            println!(
+                "{:<16} installed {} bytes, resolved {} faces locally in {resolve_ms:.2} ms (verify + decode)",
+                entry.key, entry.download_bytes, FACE_ROLES.len()
+            );
         }
         assert!(!downloads.is_active());
         // Every family works locally after the downloads; no further network is needed.
+        let warm_started = Instant::now();
         for entry in &OPTIONAL_FONTS {
             let mut settings = FontSettings::default();
             settings.family = entry.key.to_string();
             check_usable(&fonts::resolve(&settings, &data), entry.key);
         }
+        println!("warm re-resolve of all {} families from the local cache: {:.3} ms", OPTIONAL_FONTS.len(), warm_started.elapsed().as_secs_f64() * 1000.0);
         println!("real-network smoke test: all {} families downloaded, verified and resolved", OPTIONAL_FONTS.len());
     }
 }

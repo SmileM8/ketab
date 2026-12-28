@@ -8,7 +8,7 @@
 //! deliberately not persisted in settings.
 
 use crate::font_download::{DownloadProgress, FontDownloads};
-use crate::fonts::{builtin_label, format_size, is_builtin_key, is_installed, FACE_ROLES, OPTIONAL_FONTS, GENERIC_FONTS};
+use crate::fonts::{builtin_label, format_size, is_builtin_key, is_installed, OPTIONAL_FONTS, GENERIC_FONTS};
 use crate::settings::{
     clamp_finite, AppSettings, CustomFont, DEFAULT_FLOW_SIDE_PADDING, MAX_FLOW_SIDE_PADDING, MIN_FLOW_SIDE_PADDING,
 };
@@ -711,6 +711,7 @@ fn primary_button<'a>(colors: &ThemeColors, text: &'a str) -> egui::Button<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fonts::FACE_ROLES;
     use crate::settings::FontSettings;
     use crate::theme::ThemePreset;
 
