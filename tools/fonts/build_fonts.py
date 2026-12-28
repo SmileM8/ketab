@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Rebuild Ketab's bundled reading-font assets from pinned upstream files.
+"""Rebuild Ketab's optional reading-font assets from pinned upstream files.
 
 This is maintenance tooling only: `cargo build` and `cargo test` never run it
-and never touch the network. The committed files under `assets/fonts/` are
-complete on their own:
+and never download fonts at build time. The committed files under
+`assets/fonts/` are the controlled download source served from Ketab's pinned
+public commit; the app does not embed them. They are complete on their own:
 
-    assets/fonts/<family>/<role>.deflate   embedded font face (see format below)
+    assets/fonts/<family>/<role>.deflate   compressed font face for download (see format below)
     assets/fonts/licenses/<Family>-OFL.txt exact upstream licence text
     assets/fonts/provenance.json           upstream revisions, URLs and hashes
 
@@ -14,7 +15,9 @@ Asset format
 A 4-byte little-endian unsigned uncompressed length, followed by a raw DEFLATE
 stream (RFC 1951) created with zlib level 9 and wbits -15. Ketab reads the
 length, inflates the stream with flate2 and parses the result with ab_glyph.
-The upstream TTF/OTF bytes are embedded unmodified; only the container is ours.
+The upstream TTF/OTF bytes are stored unmodified inside the container; only the
+container is ours. Ketab downloads the containers of selected families on
+demand and installs only those the user chooses.
 
 Usage
 -----
@@ -124,8 +127,8 @@ def build(manifest: dict[str, Any], cache: Path) -> tuple[dict[str, bytes], dict
         "manifest": "tools/fonts/sources.json",
         "asset_format": manifest["asset_format"],
         "note": (
-            "The font programs are unmodified upstream files embedded verbatim inside the "
-            "compressed asset payload. They are redistributed under the SIL Open Font "
+            "The font programs are unmodified upstream files stored verbatim inside the "
+            "compressed asset payload for on-demand download. They are redistributed under the SIL Open Font "
             "License 1.1; the full licence texts are committed under assets/fonts/licenses/."
         ),
         "families": [],

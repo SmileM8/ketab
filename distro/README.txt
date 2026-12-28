@@ -64,8 +64,10 @@ Reading controls
                      text on screen) and Fade window (10-100%; low = almost
                      invisible see-through). Clicking outside closes it. The
                      family menu shows the generic choices and all seven
-                     bundled fonts without scrolling; Settings > Reading shows
-                     the same list with a short description of each family.
+                     optional reading fonts without scrolling; downloaded
+                     families appear by name, others as "Family — download".
+                     Settings > Reading shows the same list with descriptions,
+                     sizes, download state and Download/Remove buttons.
   Collapse (top-right chevron button)
                      Hides the top toolbar for a bigger reading view; click
                      the same small floating button below the title bar or
@@ -86,7 +88,7 @@ Reading controls
                      Close button. F11: fullscreen. Esc: close dialog.
   Drag & drop        Drop a file anywhere in the window
   Settings button    Theme, custom colours, whole-window dimmer, text contrast,
-                     scroll speed, typography, bundled/add fonts, optional
+                     scroll speed, typography, optional downloaded/imported fonts,
                      library, performance profile
 
 EPUB, themes and typography
@@ -102,8 +104,8 @@ EPUB, themes and typography
     themes for crisper, easier reading. Paper colour, sepia warmth, coloured
     artwork and photos stay untouched. Changing contrast refreshes the tiles
     without reflowing or moving the page.
-  * EPUB font family (Serif, Sans Serif, Monospace, seven bundled reading
-    fonts, or your own imported fonts), font size, line spacing, letter
+  * EPUB font family (Serif, Sans Serif, Monospace, seven optional downloadable
+    reading fonts, or your own imported fonts), font size, line spacing, letter
     spacing and paragraph spacing are editable in Settings and in the
     dedicated Text settings popup. Changes reflow the current book live after
     a short pause and keep the exact passage under your eyes in Single,
@@ -116,11 +118,21 @@ EPUB, themes and typography
     Contents chapter jump stays put when the sidebar closes.
   * Notes and bookmarks remember the typography used when created and the
     semantic passage, restoring both when you jump back to them.
-  * Bundled reading fonts work offline with no installation: the serifs Lora,
-    Literata, EB Garamond and Merriweather, and the sans-serifs Inter, Open
-    Sans and Atkinson Hyperlegible. Each has real regular, bold, italic and
-    bold-italic faces. They are embedded compressed and loaded only when
-    chosen. You can still add .ttf/.otf fonts in Settings.
+  * Optional reading fonts are NOT embedded in ketab.exe; the small catalogue
+    lists Lora, Literata, EB Garamond and Merriweather (serifs) plus Inter,
+    Open Sans and Atkinson Hyperlegible (sans-serifs). Each family has real
+    regular, bold, italic and bold-italic faces and is about 120 KB-1.2 MB.
+    Pick one in Settings > Reading (Download button) or in either font menu,
+    where not-yet-downloaded families read "Family — download". Ketab fetches
+    the four faces once over HTTPS from its pinned public asset commit, checks
+    size and SHA-256, and installs them under your data folder. Once installed
+    the family works offline; clicking it in a font menu selects it normally.
+    Downloading shows progress; a failure leaves your current font untouched
+    and reports the error. Remove deletes only Ketab's downloaded copy and
+    falls back to Serif if that font was active. All seven together add about
+    3.8 MB to your data folder and nothing to the executable. Automatic
+    download uses Windows WinHTTP/Schannel (Windows only); you can still add
+    .ttf/.otf fonts manually in Settings on any platform.
   * PDFs keep their original embedded layout.
 
 Optional library
@@ -141,7 +153,8 @@ Where your data lives
   %APPDATA%\Ketab\annotations.json   notes and page bookmarks
   %APPDATA%\Ketab\library.json       optional library catalogue
   %APPDATA%\Ketab\covers\            cover thumbnails
-  %APPDATA%\Ketab\fonts\             added fonts
+  %APPDATA%\Ketab\fonts\             imported .ttf/.otf fonts
+  %APPDATA%\Ketab\fonts\optional\    downloaded optional reading fonts
   Set KETAB_DATA_DIR to keep these in a different/portable folder.
 
 Older PCs and fallback
@@ -181,9 +194,11 @@ License
   rights. This is not an open-source license.
   Copies obtained earlier under the MIT License remain governed by MIT.
 
-  Bundled reading fonts (Lora, Literata, EB Garamond, Merriweather, Inter,
+  Optional reading fonts (Lora, Literata, EB Garamond, Merriweather, Inter,
   Open Sans and Atkinson Hyperlegible) are unmodified upstream fonts
   redistributed under the SIL Open Font License 1.1. They are separate works
-  and are not covered by Ketab's PolyForm license. Their verbatim licence
-  texts, upstream revisions and hashes are in assets/fonts/ in the Ketab
-  source repository.
+  and are not covered by Ketab's PolyForm license. Downloaded copies come
+  from Ketab's immutable public asset commit
+  dfd7dd4d2551efd9bc9ecb652f75bce7b787c144 and are verified by SHA-256 before
+  installation. Their verbatim licence texts, upstream revisions and hashes
+  are in assets/fonts/ in the Ketab source repository.

@@ -3,7 +3,7 @@
   "generated_by": "tools/fonts/build_fonts.py",
   "manifest": "tools/fonts/sources.json",
   "asset_format": "4-byte little-endian u32 inflated byte length, followed by a raw DEFLATE (RFC 1951) stream produced with zlib level 9 and wbits -15.",
-  "note": "The font programs are unmodified upstream files embedded verbatim inside the compressed asset payload. They are redistributed under the SIL Open Font License 1.1; the full licence texts are committed under assets/fonts/licenses/.",
+  "note": "The font programs are unmodified upstream files stored verbatim inside the compressed asset payload for on-demand download. They are redistributed under the SIL Open Font License 1.1; the full licence texts are committed under assets/fonts/licenses/.",
   "families": [
     {
       "key": "lora",
