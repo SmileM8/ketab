@@ -968,7 +968,7 @@ mod tests {
     }
 
     #[test]
-    fn bundled_typography_round_trips_and_restores_for_notes_and_bookmarks() {
+    fn optional_typography_round_trips_and_restores_for_notes_and_bookmarks() {
         use crate::fonts::OPTIONAL_FONTS;
         for entry in &OPTIONAL_FONTS {
             let original = FontSettings {
@@ -982,15 +982,15 @@ mod tests {
             let saved = SavedTypography::from_font_settings(&original);
             assert_eq!(saved.family, entry.key);
             // Mark contexts (the payload stored with every note/bookmark) are
-            // plain JSON; the bundled family key and numbers survive the trip.
+            // plain JSON; the optional family key and numbers survive the trip.
             let context = MarkContext::new(Some(saved.clone()), Some("epub:flow:v1:para=3:word=9:y=0.125".into()));
             let json = serde_json::to_string(&context).unwrap();
             let reloaded: MarkContext = serde_json::from_str(&json).unwrap();
             assert_eq!(reloaded, context);
-            let restored = reloaded.typography.expect("bundled typography survives JSON");
+            let restored = reloaded.typography.expect("optional typography survives JSON");
             assert_eq!(restored, saved);
 
-            // Returning to the note/bookmark restores the bundled family and
+            // Returning to the note/bookmark restores the optional family and
             // every numeric setting, not the generic serif fallback.
             let mut target = FontSettings {
                 family: "serif".into(),
@@ -1003,7 +1003,7 @@ mod tests {
             restored.apply_to(&mut target);
             assert_eq!(target, original, "{} must be restored exactly", entry.key);
 
-            // A bare bundled key always restores the built-in, even when a
+            // A bare optional key always restores the built-in, even when a
             // custom entry happens to carry the same id.
             let colliding = vec![CustomFont { id: entry.key.into(), name: "Imported".into(), file: "imported.ttf".into() }];
             let mut with_collision = FontSettings { family: "sans".into(), custom: colliding, ..Default::default() };

@@ -4,7 +4,8 @@
 //! [`PrefsOutcome`]. It never saves, opens dialogs, imports fonts or touches
 //! files; the caller owns those side effects.
 
-use crate::fonts::{builtin_label, optional, is_builtin_key, OPTIONAL_FONTS, GENERIC_FONTS};
+use crate::font_download::{DownloadProgress, FontDownloads};
+use crate::fonts::{builtin_label, format_size, is_builtin_key, is_installed, optional, OPTIONAL_FONTS, GENERIC_FONTS};
 use crate::settings::{AppSettings, CustomFont, PerformanceMode};
 use crate::theme::{mix_rgb, ThemeColors, ThemePreset};
 use eframe::egui;
@@ -21,6 +22,14 @@ const MAX_SCROLL_H: f32 = 628.0;
 pub enum PrefsAction {
     ImportFont,
     RemoveFont(String),
+    /// Catalogue "Download" button: install the family without changing the
+    /// current selection.
+    DownloadOptionalFont(String),
+    /// Drop-down click on an uninstalled/downloading family: install it (if
+    /// needed) and select it once the download succeeds.
+    SelectOptionalFont(String),
+    /// Catalogue "Remove" button for a downloaded family.
+    RemoveOptionalFont(String),
     ImportLibrary,
     ExportLibrary,
     ResetDefaults,
@@ -63,6 +72,7 @@ impl PrefsUi {
         colors: &ThemeColors,
         font_label: &str,
         data_dir: &Path,
+        downloads: &FontDownloads,
         status: Option<&str>,
     ) -> PrefsOutcome {
         let mut out = PrefsOutcome::default();
@@ -100,7 +110,7 @@ impl PrefsUi {
                         ui.spacing_mut().button_padding = egui::vec2(9.0, 4.0);
                         ui.set_width(ui.available_width());
                         self.appearance_section(ui, settings, colors, &mut out);
-                        self.reading_section(ui, settings, colors, font_label, &mut out);
+                        self.reading_section(ui, settings, colors, font_label, data_dir, downloads, &mut out);
                         library_section(ui, settings, colors, data_dir, &mut out);
                         performance_section(ui, settings, colors, &mut out);
                         self.data_section(ui, colors, data_dir, &mut out);
@@ -220,6 +230,8 @@ impl PrefsUi {
         settings: &mut AppSettings,
         colors: &ThemeColors,
         font_label: &str,
+        data_dir: &Path,
+        downloads: &FontDownloads,
         out: &mut PrefsOutcome,
     ) {
         section_card(ui, colors, |ui| {
@@ -281,7 +293,7 @@ impl PrefsUi {
                     .selected_text(egui::RichText::new(shown).color(rgb(colors.text)))
                     .width(combo_w)
                     // Tall enough to show the generic choices and all seven
-                    // bundled families at once; imported fonts scroll below.
+                    // optional families at once; imported fonts scroll below.
                     .height(288.0)
                     .show_ui(ui, |ui| {
                         for (key, title) in GENERIC_FONTS {
@@ -290,13 +302,19 @@ impl PrefsUi {
                             }
                         }
                         ui.separator();
-                        menu_heading(ui, "Bundled reading fonts");
+                        menu_heading(ui, "Optional reading fonts");
                         for entry in &OPTIONAL_FONTS {
-                            let response = ui
-                                .selectable_label(family_matches(&settings.font.family, entry.key), entry.label)
-                                .on_hover_text(format!("{} — {}. Bundled with Ketab; works offline.", entry.category, entry.blurb));
+                            let progress = downloads.progress(entry.key);
+                            let installed = is_installed(data_dir, entry.key);
+                            let selected = family_matches(&settings.font.family, entry.key);
+                            let (text, tip) = optional_menu_entry(entry, progress, installed);
+                            let response = ui.selectable_label(selected, text).on_hover_text(tip);
                             if response.clicked() {
-                                chosen_family = Some(entry.key.to_owned());
+                                if installed && progress.is_none() {
+                                    chosen_family = Some(entry.key.to_owned());
+                                } else {
+                                    queue_action(out, PrefsAction::SelectOptionalFont(entry.key.to_owned()));
+                                }
                             }
                         }
                         if !settings.font.custom.is_empty() {
@@ -326,11 +344,14 @@ impl PrefsUi {
                 }
             }
             if let Some(entry) = optional(&settings.font.family) {
-                caption(
-                    ui,
-                    colors,
-                    &format!("{} · {}. Bundled with Ketab — works offline, no install needed.", entry.category, entry.blurb),
-                );
+                let status = if is_installed(data_dir, entry.key) {
+                    "Downloaded to your Ketab data folder; works offline."
+                } else if downloads.progress(entry.key).is_some() {
+                    "Downloading now; it will be ready offline once installed."
+                } else {
+                    "Not downloaded yet — choose it in the font list to download."
+                };
+                caption(ui, colors, &format!("{} · {}. {status}", entry.category, entry.blurb));
             }
             if let Some(entry) = selected_custom(&settings.font.family, &settings.font.custom) {
                 let id = entry.id.clone();
@@ -372,6 +393,21 @@ impl PrefsUi {
             }
             ui.add_space(2.0);
             caption(ui, colors, "PDFs keep their original page layout. Typography changes reflow EPUB books automatically.");
+
+            divider(ui, colors);
+            ui.label(egui::RichText::new("Optional reading fonts").color(rgb(colors.text)).strong().size(14.0));
+            caption(
+                ui,
+                colors,
+                &format!(
+                    "Free, open-source reading fonts you can download once and then use offline. Saved in your Ketab data folder, not in the app. About {} in total.",
+                    format_size(OPTIONAL_FONTS.iter().map(|entry| entry.download_bytes).sum())
+                ),
+            );
+            ui.add_space(2.0);
+            for entry in &OPTIONAL_FONTS {
+                optional_font_row(ui, colors, entry, &settings.font.family, data_dir, downloads, out);
+            }
         });
     }
 
@@ -537,7 +573,7 @@ fn reset_custom_to_day(settings: &mut AppSettings) -> bool {
 }
 
 /// Whether `stored` refers to the same font as a combo key (a generic key, a
-/// bundled family key or "custom:<id>"). Bare custom ids written by older
+/// optional family key or "custom:<id>"). Bare custom ids written by older
 /// versions match only when they are not also the key of a built-in family.
 fn family_matches(stored: &str, key: &str) -> bool {
     match key.strip_prefix("custom:") {
@@ -566,6 +602,102 @@ fn family_display_name<'a>(family: &'a str, custom: &'a [CustomFont]) -> &'a str
         Some(_) => "Custom font",
         None => "Unavailable font",
     }
+}
+
+/// Text and hover description for an optional family in a font drop-down.
+fn optional_menu_entry(entry: &crate::fonts::OptionalFont, progress: Option<DownloadProgress>, installed: bool) -> (String, String) {
+    if let Some(progress) = progress {
+        (
+            format!("{} — downloading… {}%", entry.label, progress.percent()),
+            format!(
+                "{} — {}. Downloading {} of {} ({}%).",
+                entry.label,
+                entry.category,
+                format_size(progress.received as usize),
+                format_size(entry.download_bytes),
+                progress.percent()
+            ),
+        )
+    } else if installed {
+        (entry.label.to_string(), format!("{} — {}. Downloaded; works offline.", entry.label, entry.blurb))
+    } else {
+        (
+            format!("{} — download", entry.label),
+            format!(
+                "Download {} ({}) — {}. Internet is needed once; it then works offline.",
+                entry.label,
+                format_size(entry.download_bytes),
+                entry.blurb
+            ),
+        )
+    }
+}
+
+/// One catalogue row in Settings -> Reading: name, category, size, character
+/// description and the current optional state with its Download/Remove control.
+fn optional_font_row(
+    ui: &mut egui::Ui,
+    colors: &ThemeColors,
+    entry: &crate::fonts::OptionalFont,
+    current_family: &str,
+    data_dir: &Path,
+    downloads: &FontDownloads,
+    out: &mut PrefsOutcome,
+) {
+    let progress = downloads.progress(entry.key);
+    let installed = is_installed(data_dir, entry.key);
+    let selected = current_family == entry.key;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let right_w = 136.0;
+        let left_w = (ui.available_width() - right_w - 10.0).max(150.0);
+        ui.allocate_ui_with_layout(egui::vec2(left_w, 42.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(5.0, 1.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let _ = ui.add(
+                    egui::Label::new(egui::RichText::new(entry.label).color(rgb(colors.text)).strong().size(13.0))
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                );
+                let meta = if selected {
+                    format!("{} · {} · in use", entry.category, format_size(entry.download_bytes))
+                } else {
+                    format!("{} · {}", entry.category, format_size(entry.download_bytes))
+                };
+                let _ = ui.add(egui::Label::new(egui::RichText::new(meta).color(rgb(colors.muted)).size(11.0)).wrap_mode(egui::TextWrapMode::Extend));
+            });
+            caption(ui, colors, entry.blurb);
+        });
+        ui.allocate_ui_with_layout(egui::vec2(right_w, 42.0), egui::Layout::top_down(egui::Align::RIGHT), |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(4.0, 2.0);
+            if let Some(progress) = progress {
+                let _ = ui.add(
+                    egui::Label::new(egui::RichText::new(format!("Downloading… {}%", progress.percent())).color(rgb(colors.accent)).size(11.5).strong())
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                );
+                let _ = ui.add(egui::ProgressBar::new(progress.percent() as f32 / 100.0).desired_width(right_w).desired_height(6.0).fill(rgb(colors.accent)));
+            } else if installed {
+                let _ = ui.add(egui::Label::new(egui::RichText::new("Installed").color(rgb(colors.accent)).size(11.5).strong()).wrap_mode(egui::TextWrapMode::Extend));
+                let remove = ui
+                    .add(egui::Button::new("Remove"))
+                    .on_hover_text("Delete Ketab's downloaded copy of this font. You can download it again later.");
+                if remove.clicked() {
+                    queue_action(out, PrefsAction::RemoveOptionalFont(entry.key.to_owned()));
+                }
+            } else {
+                let _ = ui.add(egui::Label::new(egui::RichText::new("Not downloaded").color(rgb(colors.muted)).size(11.5)).wrap_mode(egui::TextWrapMode::Extend));
+                let download = ui.add(egui::Button::new("Download")).on_hover_text(format!(
+                    "Download {} ({}). Internet is needed once; it then works offline.",
+                    entry.label,
+                    format_size(entry.download_bytes)
+                ));
+                if download.clicked() {
+                    queue_action(out, PrefsAction::DownloadOptionalFont(entry.key.to_owned()));
+                }
+            }
+        });
+    });
+    ui.add_space(4.0);
 }
 
 /// Non-interactive group heading inside the font drop-down.
@@ -842,6 +974,41 @@ fn status_banner(ui: &mut egui::Ui, colors: &ThemeColors, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static NEXT_TEST_DIR: AtomicU32 = AtomicU32::new(0);
+
+    struct TestDir(std::path::PathBuf);
+
+    impl TestDir {
+        fn new(tag: &str) -> Self {
+            let n = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!("ketab-prefs-{tag}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn install_fixture(data_dir: &Path, key: &str) {
+        let assets: Vec<Vec<u8>> = crate::fonts::FACE_ROLES
+            .iter()
+            .map(|role| {
+                let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("assets/fonts/{key}/{role}.deflate"));
+                std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+            })
+            .collect();
+        crate::fonts::store_optional_family(data_dir, key, &assets).expect("fixture installs");
+    }
 
     fn test_font(id: &str, name: &str) -> CustomFont {
         CustomFont { id: id.to_owned(), name: name.to_owned(), file: format!("{id}.ttf") }
@@ -898,6 +1065,8 @@ mod tests {
         prefs: &mut PrefsUi,
         s: &mut AppSettings,
         open: &mut bool,
+        data_dir: &Path,
+        downloads: &FontDownloads,
         events: Vec<egui::Event>,
     ) -> (PrefsOutcome, egui::FullOutput) {
         *time += 1.0 / 60.0;
@@ -906,7 +1075,7 @@ mod tests {
         let output = ctx.run(
             egui::RawInput { screen_rect: Some(screen), time: Some(*time), predicted_dt: 1.0 / 60.0, events, ..Default::default() },
             |ctx| {
-                outcome = prefs.show(ctx, open, s, &colors, "Preview label", Path::new(r"C:\Users\Example\AppData\Roaming\Ketab"), None);
+                outcome = prefs.show(ctx, open, s, &colors, "Preview label", data_dir, downloads, None);
             },
         );
         (outcome, output)
@@ -919,13 +1088,15 @@ mod tests {
         prefs: &mut PrefsUi,
         s: &mut AppSettings,
         open: &mut bool,
+        data_dir: &Path,
+        downloads: &FontDownloads,
         pos: egui::Pos2,
     ) -> (PrefsOutcome, egui::FullOutput) {
-        let _ = settings_frame(ctx, screen, time, prefs, s, open, vec![egui::Event::PointerMoved(pos)]);
+        let _ = settings_frame(ctx, screen, time, prefs, s, open, data_dir, downloads, vec![egui::Event::PointerMoved(pos)]);
         let press = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::default() };
-        let _ = settings_frame(ctx, screen, time, prefs, s, open, vec![press.clone()]);
+        let _ = settings_frame(ctx, screen, time, prefs, s, open, data_dir, downloads, vec![press.clone()]);
         let release = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::default() };
-        settings_frame(ctx, screen, time, prefs, s, open, vec![release])
+        settings_frame(ctx, screen, time, prefs, s, open, data_dir, downloads, vec![release])
     }
 
     #[test]
@@ -1058,12 +1229,12 @@ mod tests {
                 assert!(!family_matches(key, &format!("custom:{}", entry.id)), "{key} is a built-in, never a custom id");
             }
         }
-        // Bundled families appear with their catalogue labels in catalogue order.
-        let bundled_pairs: Vec<(&str, &str)> = OPTIONAL_FONTS.iter().map(|entry| (entry.key, entry.label)).collect();
-        assert_eq!(crate::fonts::BUILTIN_FONTS[GENERIC_FONTS.len()..], bundled_pairs[..]);
+        // Optional families appear with their catalogue labels in catalogue order.
+        let optional_pairs: Vec<(&str, &str)> = OPTIONAL_FONTS.iter().map(|entry| (entry.key, entry.label)).collect();
+        assert_eq!(crate::fonts::BUILTIN_FONTS[GENERIC_FONTS.len()..], optional_pairs[..]);
         assert_eq!(family_display_name("lora", &custom), "Lora");
         assert_eq!(family_display_name("custom:lora", &custom), "My Imported Lora");
-        // A legacy bare custom id that now names a bundled family resolves to
+        // A legacy bare custom id that now names an optional family resolves to
         // the built-in and is not offered as a removable custom selection.
         assert!(!family_matches("lora", "custom:lora"));
         assert!(family_matches("custom:lora", "custom:lora"));
@@ -1115,6 +1286,7 @@ mod tests {
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 800.0));
         let mut prefs = PrefsUi::new();
+        let downloads = FontDownloads::new();
         for preset in ThemePreset::ALL {
             let mut s = AppSettings::default();
             s.theme = preset;
@@ -1136,7 +1308,7 @@ mod tests {
                 };
                 let mut outcome = PrefsOutcome::default();
                 frame(&ctx, screen, |ctx| {
-                    outcome = prefs.show(ctx, &mut open, &mut s, &colors, "Vazirmatn", Path::new(r"C:\Users\Example\AppData\Roaming\Ketab"), status);
+                    outcome = prefs.show(ctx, &mut open, &mut s, &colors, "Vazirmatn", Path::new(r"C:\Users\Example\AppData\Roaming\Ketab"), &downloads, status);
                 });
                 assert!(open, "{} closed the window", preset.label());
                 assert!(!outcome.changed, "{}: rendering changed settings", preset.label());
@@ -1157,6 +1329,7 @@ mod tests {
         let ctx = egui::Context::default();
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(560.0, 420.0));
         let mut prefs = PrefsUi::new();
+        let downloads = FontDownloads::new();
         let mut s = AppSettings { library_enabled: true, performance: PerformanceMode::LowMemory, ..Default::default() };
         s.font.custom.push(test_font("vazir_1234", "Vazirmatn"));
         s.font.family = "sans".into();
@@ -1173,6 +1346,7 @@ mod tests {
                     &colors,
                     "Sans Serif",
                     Path::new(r"C:\Users\Example\AppData\Roaming\Ketab"),
+                    &downloads,
                     Some("Imported Vazirmatn."),
                 );
             });
@@ -1191,7 +1365,7 @@ mod tests {
     }
 
     #[test]
-    fn settings_selector_lists_and_selects_bundled_reading_fonts() {
+    fn settings_selector_lists_optional_fonts_and_selects_installed_or_requests_download() {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(1.0);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 1000.0));
@@ -1199,65 +1373,141 @@ mod tests {
         let mut s = AppSettings::default();
         let mut open = true;
         let mut time = 10.0;
+        let dir = TestDir::new("selector");
+        let downloads = FontDownloads::new();
+        install_fixture(dir.path(), "lora");
         for _ in 0..6 {
-            let (outcome, _) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, vec![]);
+            let (outcome, _) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
             assert!(open);
             assert_eq!(outcome, PrefsOutcome::default(), "drawing Settings must not edit anything");
         }
         let before = s.clone();
-        // Scroll the Settings contents down to the Reading section, where the
-        // EPUB font-family selector lives.
+        // Scroll the Settings contents down to the Reading section.
         let pointer = screen.center();
-        let _ = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, vec![egui::Event::PointerMoved(pointer)]);
+        let _ = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![egui::Event::PointerMoved(pointer)]);
         for _ in 0..3 {
-            let wheel = egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, -160.0),
-                modifiers: egui::Modifiers::default(),
-            };
-            let _ = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, vec![wheel]);
+            let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -160.0), modifiers: egui::Modifiers::default() };
+            let _ = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![wheel]);
         }
-        // Let egui's smooth-scroll animation finish so the row stays put
-        // between the click frames below.
+        // Let egui's smooth-scroll animation finish so rows stay put between click frames.
         let mut settled = None;
         for _ in 0..50 {
-            let (outcome, output) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, vec![]);
-            assert!(open);
-            assert_eq!(outcome, PrefsOutcome::default(), "drawing Settings must not edit anything");
+            let (outcome, output) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
+            assert_eq!(outcome, PrefsOutcome::default());
             settled = Some(output);
         }
         let settled = settled.unwrap();
         // Open the font-family drop-down from the selected generic family.
         let combo = text_rects(&settled, "Serif").first().expect("selected family painted in the combo").center();
-        let (outcome, _) = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, combo);
+        let (outcome, _) = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, combo);
         assert!(open && outcome == PrefsOutcome::default());
-        let (_, menu) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, vec![]);
+        let (_, menu) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
         let painted = painted_text(&menu);
         for wanted in [
-            "Sans Serif", "Monospace", "Bundled reading fonts", "Lora", "Literata", "EB Garamond", "Merriweather", "Inter",
-            "Open Sans", "Atkinson Hyperlegible",
+            "Sans Serif", "Monospace", "Optional reading fonts", "Lora", "Literata — download", "EB Garamond — download",
+            "Merriweather — download", "Inter — download", "Open Sans — download", "Atkinson Hyperlegible — download",
         ] {
             assert!(text_rects(&menu, wanted).len() >= 1, "{wanted:?} should be painted in the Settings font menu:\n{painted}");
         }
-        let lora = text_rects(&menu, "Lora").first().expect("Lora menu item").center();
-        let (outcome, _) = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, lora);
-        assert!(open, "Settings stays open after choosing a bundled font");
+        // Installed Lora works like any other family and is selected immediately.
+        // The catalogue behind the popup can also paint the word "Lora"; the
+        // foreground drop-down is painted last, so take the last match.
+        let lora = *text_rects(&menu, "Lora").last().expect("Lora menu item");
+        let lora = lora.center();
+        let (outcome, _) = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, lora);
+        assert!(open, "Settings stays open after choosing a downloaded font");
         assert!(outcome.changed && outcome.typography_changed);
+        assert_eq!(outcome.action, None);
         assert_eq!(s.font.family, "lora");
-        assert_eq!(s.font.custom, before.font.custom, "choosing a bundled font never touches imported fonts");
-        // The selection sticks, the menu closes, and the bundled-family caption appears.
+        assert_eq!(s.font.custom, before.font.custom, "choosing an optional font never touches imported fonts");
         let mut after = None;
         for _ in 0..4 {
-            let (outcome, output) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, vec![]);
+            let (outcome, output) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
             assert_eq!(outcome, PrefsOutcome::default());
             after = Some(output);
         }
         let after = after.unwrap();
         assert!(!ctx.memory(|memory| memory.any_popup_open()), "the font drop-down closes after choosing Lora");
-        assert!(text_rects(&after, "Lora").len() >= 1, "the combo shows the chosen bundled family");
+        assert!(text_rects(&after, "Lora").len() >= 1, "the combo shows the chosen optional family");
         let painted = painted_text(&after);
-        assert!(painted.contains("Bundled with Ketab"), "bundled-family caption should explain offline availability:\n{painted}");
-        assert!(painted.contains("Contemporary serif with calligraphic warmth"), "caption should describe the selected family");
-        assert_eq!(s.font.family, "lora");
+        assert!(painted.contains("Downloaded to your Ketab data folder; works offline."), "caption should explain local offline availability:\n{painted}");
+        assert!(painted.contains("Contemporary serif with calligraphic warmth"));
+
+        // Choosing an uninstalled family from the drop-down never changes the
+        // current font by itself; it asks the app to download and select it later.
+        let before_request = s.clone();
+        let combo = text_rects(&after, "Lora").first().expect("combo shows Lora").center();
+        let _ = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, combo);
+        let (_, menu) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
+        let literata = text_rects(&menu, "Literata — download").first().expect("Literata download row").center();
+        let (outcome, _) = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, literata);
+        assert!(open);
+        assert!(!outcome.changed && !outcome.typography_changed, "requesting a download is not a typography edit");
+        assert_eq!(outcome.action, Some(PrefsAction::SelectOptionalFont("literata".into())));
+        assert_eq!(s.font.family, before_request.font.family);
+        assert_eq!(s, before_request);
+    }
+
+    #[test]
+    fn settings_catalogue_shows_installed_downloading_and_not_downloaded_states() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 1000.0));
+        let mut prefs = PrefsUi::new();
+        let mut s = AppSettings { font: crate::settings::FontSettings { family: "lora".into(), ..Default::default() }, ..Default::default() };
+        let mut open = true;
+        let mut time = 10.0;
+        let dir = TestDir::new("catalogue");
+        let mut downloads = FontDownloads::new();
+        install_fixture(dir.path(), "lora");
+        let literata = crate::fonts::optional("literata").unwrap();
+        downloads.debug_set_progress("literata", literata.download_bytes as u64 / 2, literata.download_bytes as u64);
+        for _ in 0..4 {
+            let _ = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
+        }
+        // Scroll down into the optional-font catalogue at the end of Reading.
+        let pointer = screen.center();
+        let _ = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![egui::Event::PointerMoved(pointer)]);
+        for _ in 0..6 {
+            let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -150.0), modifiers: egui::Modifiers::default() };
+            let _ = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![wheel]);
+        }
+        let mut settled = None;
+        for _ in 0..60 {
+            let (outcome, output) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
+            assert!(open && outcome == PrefsOutcome::default());
+            settled = Some(output);
+        }
+        let settled = settled.unwrap();
+        let painted = painted_text(&settled);
+        for wanted in [
+            "Optional reading fonts", "Downloading… 50%", "Literata", "Installed", "Not downloaded", "Download", "Remove",
+        ] {
+            assert!(text_rects(&settled, wanted).len() >= 1, "{wanted:?} should be painted in the optional-font catalogue:\n{painted}");
+        }
+        for text in [
+            "Free, open-source reading fonts you can download once and then use offline.",
+            "Serif · 402 KB · in use", "Serif · 565 KB", "1.2 MB", "Graceful old-style Garamond revival",
+            "Sturdy screen serif with a generous x-height", "High-clarity sans built for low-vision readers",
+        ] {
+            assert!(painted.contains(text), "catalogue should show {text:?}:\n{painted}");
+        }
+        let not_downloaded = text_rects(&settled, "Not downloaded").len();
+        assert_eq!(not_downloaded, 5, "Lora installed, Literata downloading, five other families not downloaded");
+        // The app receives actions instead of the UI mutating files or settings.
+        let before = s.clone();
+        let remove = text_rects(&settled, "Remove").first().expect("Remove button").center();
+        let (outcome, _) = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, remove);
+        assert_eq!(outcome.action, Some(PrefsAction::RemoveOptionalFont("lora".into())));
+        assert_eq!(outcome, PrefsOutcome { action: Some(PrefsAction::RemoveOptionalFont("lora".into())), ..Default::default() });
+        assert_eq!(s, before, "clicking Remove must not edit settings directly");
+        let (_, again) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
+        // Lora is installed (Remove), Literata is downloading (no button), so
+        // the first Download button belongs to EB Garamond.
+        let download = text_rects(&again, "Download").first().expect("Download button").center();
+        let (outcome, _) = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, download);
+        assert_eq!(outcome.action, Some(PrefsAction::DownloadOptionalFont("eb-garamond".into())));
+        assert_eq!(outcome, PrefsOutcome { action: Some(PrefsAction::DownloadOptionalFont("eb-garamond".into())), ..Default::default() });
+        assert_eq!(s, before, "clicking Download must not edit settings directly");
     }
 }

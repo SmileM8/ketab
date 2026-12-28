@@ -12,6 +12,7 @@ use crate::book::{is_book_ext, Document};
 use crate::controls::{self, Scrubber};
 use crate::doc_panel::{DocJump, DocPanelUi, JumpKind, PanelTab};
 use crate::epub::{EpubStyle, FlowLayout, FlowPos, FLOW_PAGE_BIT};
+use crate::font_download::{DownloadEvent, FontDownloads, StartOutcome};
 use crate::fonts::{self, ResolvedFonts};
 use crate::library::Library;
 use crate::library_ui::{LibraryAction, LibraryUi};
@@ -467,6 +468,11 @@ pub struct Ketab {
     fonts: ResolvedFonts,
     font_label: String,
     font_status: Option<String>,
+    /// Optional downloadable reading fonts: detached worker channel, progress
+    /// and the last family the user asked to use once its download succeeds.
+    font_downloads: FontDownloads,
+    pending_font_select: Option<String>,
+    tracked_font_download: Option<String>,
     epub_style: EpubStyle,
     typography_dirty_since: Option<Instant>,
     data_dir: PathBuf,
@@ -512,6 +518,9 @@ impl Ketab {
     }
 
     fn with_settings_and_dir(initial: Option<PathBuf>, settings: AppSettings, data_dir: PathBuf) -> Self {
+        // Leftover staging folders from a download interrupted by a previous
+        // exit are never valid installs; remove them before any worker starts.
+        fonts::cleanup_stale_optional_staging(&data_dir);
         let fonts = fonts::resolve(&settings.font, &data_dir);
         let font_label = fonts.family_label.clone();
         let epub_style = make_epub_style(&fonts, &settings.font);
@@ -580,6 +589,9 @@ impl Ketab {
             fonts,
             font_label,
             font_status: None,
+            font_downloads: FontDownloads::new(),
+            pending_font_select: None,
+            tracked_font_download: None,
             epub_style,
             typography_dirty_since: None,
             data_dir: data_dir.clone(),
@@ -1490,6 +1502,9 @@ impl Ketab {
                     }
                     Err(e) => self.font_status = Some(format!("Could not remove font: {e}")),
                 },
+                PrefsAction::DownloadOptionalFont(key) => self.request_optional_font_download(key, false, ctx),
+                PrefsAction::SelectOptionalFont(key) => self.request_optional_font_download(key, true, ctx),
+                PrefsAction::RemoveOptionalFont(key) => self.remove_downloaded_optional_font(key, ctx),
                 PrefsAction::ImportLibrary => self.import_library_dialog(),
                 PrefsAction::ExportLibrary => self.export_library_dialog(),
                 PrefsAction::ResetDefaults => {
@@ -1526,6 +1541,205 @@ impl Ketab {
         // Apply the new palette immediately so the settings window itself
         // reflects colour changes without waiting for another frame.
         self.sync_theme(ctx);
+    }
+
+    /// Ask the download manager to fetch an optional family. `select_after`
+    /// remembers the family as the pending selection so that a successful
+    /// install immediately becomes the active typography and reflows the EPUB.
+    /// Failure never changes the current font or settings.
+    fn request_optional_font_download(&mut self, key: &str, select_after: bool, ctx: &egui::Context) {
+        let outcome = self.font_downloads.start(key, &self.data_dir);
+        self.handle_optional_download_start(key, select_after, outcome, ctx);
+    }
+
+    fn handle_optional_download_start(&mut self, key: &str, select_after: bool, outcome: StartOutcome, ctx: &egui::Context) {
+        let Some(entry) = fonts::optional(key) else {
+            self.font_status = Some("Could not download the requested font: unknown font.".to_string());
+            return;
+        };
+        let label = entry.label;
+        if select_after {
+            self.pending_font_select = Some(entry.key.to_string());
+        }
+        match outcome {
+            StartOutcome::Started => {
+                self.tracked_font_download = Some(entry.key.to_string());
+                let message = format!("Downloading {label}…");
+                self.font_status = Some(message.clone());
+                if self.show_text_settings {
+                    self.text_status = Some(message);
+                }
+            }
+            StartOutcome::AlreadyDownloading => {
+                if select_after {
+                    self.tracked_font_download = Some(entry.key.to_string());
+                    self.font_status = Some(format!("Still downloading {label}… it will be applied when ready."));
+                } else {
+                    self.font_status = Some(format!("{label} is already downloading."));
+                }
+            }
+            StartOutcome::AlreadyInstalled => {
+                if select_after {
+                    self.pending_font_select = None;
+                    self.apply_downloaded_optional_font(entry.key, ctx);
+                    self.font_status = Some(format!("{label} is already installed and has been applied."));
+                } else {
+                    self.font_status = Some(format!("{label} is already installed."));
+                }
+            }
+            StartOutcome::UnknownFont => {
+                if self.pending_font_select.as_deref() == Some(entry.key) {
+                    self.pending_font_select = None;
+                }
+                self.font_status = Some("Could not download the requested font: unknown font.".to_string());
+            }
+            StartOutcome::Failed(error) => {
+                if self.pending_font_select.as_deref() == Some(entry.key) {
+                    self.pending_font_select = None;
+                }
+                let message = format!("Could not download {label}: {error}");
+                self.font_status = Some(message.clone());
+                self.text_status = Some(message);
+            }
+        }
+    }
+
+    /// Test-only entry point that drives the real background-worker path with a
+    /// local fixture transport instead of WinHTTP.
+    #[cfg(test)]
+    fn start_optional_font_download_with<T: crate::font_download::FontTransport + Send + 'static>(
+        &mut self,
+        key: &str,
+        select_after: bool,
+        transport: T,
+        ctx: &egui::Context,
+    ) {
+        let outcome = self.font_downloads.start_with(key, &self.data_dir, transport);
+        self.handle_optional_download_start(key, select_after, outcome, ctx);
+    }
+
+    /// Install a downloaded optional family as the active EPUB typography and
+    /// reflow through the normal typography path.
+    fn apply_downloaded_optional_font(&mut self, key: &str, ctx: &egui::Context) {
+        let Some(entry) = fonts::optional(key) else {
+            return;
+        };
+        let now = Instant::now();
+        self.settings.font.family = entry.key.to_string();
+        self.settings_dirty = true;
+        self.settings_changed_at = Some(now);
+        self.apply_typography(ctx);
+        let pages = self.doc.as_ref().map(|doc| doc.page_count()).unwrap_or(0);
+        if self.show_text_settings {
+            self.text_status = Some(format!("Downloaded {} · Applied · {pages} pages", entry.label));
+        }
+    }
+
+    /// Remove a downloaded optional family. If it is currently selected, switch
+    /// back to generic serif and reflow; otherwise the current book is untouched.
+    fn remove_downloaded_optional_font(&mut self, key: &str, ctx: &egui::Context) {
+        let Some(entry) = fonts::optional(key) else {
+            self.font_status = Some("Could not remove the font: unknown font.".to_string());
+            return;
+        };
+        let label = entry.label;
+        match fonts::remove_optional_font(&self.data_dir, entry.key) {
+            Ok(removed) => {
+                if self.pending_font_select.as_deref() == Some(entry.key) {
+                    self.pending_font_select = None;
+                }
+                let was_selected = self.settings.font.family == entry.key;
+                if was_selected {
+                    let now = Instant::now();
+                    self.settings.font.family = "serif".to_string();
+                    self.settings_dirty = true;
+                    self.settings_changed_at = Some(now);
+                    self.apply_typography(ctx);
+                    let message = format!("Removed downloaded {label}. Switched back to Serif.");
+                    self.font_status = Some(message.clone());
+                    if self.show_text_settings {
+                        self.text_status = Some(format!("Removed {label} · Switched to Serif"));
+                    }
+                } else {
+                    let message = if removed {
+                        format!("Removed downloaded font: {label}.")
+                    } else {
+                        format!("{label} is not downloaded.")
+                    };
+                    self.font_status = Some(message.clone());
+                    if self.show_text_settings {
+                        self.text_status = Some(message);
+                    }
+                }
+            }
+            Err(error) => {
+                let message = format!("Could not remove {label}: {error}");
+                self.font_status = Some(message.clone());
+                self.text_status = Some(message);
+            }
+        }
+    }
+
+    /// Drain download worker events and apply their UI/typography effects. Called
+    /// once at the start of every frame; never blocks on workers.
+    fn poll_font_downloads(&mut self, ctx: &egui::Context) {
+        let events = self.font_downloads.poll();
+        for event in events {
+            match event {
+                DownloadEvent::Progress { key, received, total } => {
+                    if self.tracked_font_download.as_deref() != Some(key.as_str()) {
+                        continue;
+                    }
+                    let Some(entry) = fonts::optional(&key) else {
+                        continue;
+                    };
+                    let percent = if total == 0 { 0 } else { (received.min(total) as f64 * 100.0 / total as f64).round() as u8 };
+                    let message = format!("Downloading {}… {percent}%", entry.label);
+                    if self.font_status.as_deref() != Some(message.as_str()) {
+                        self.font_status = Some(message.clone());
+                        if self.show_text_settings {
+                            self.text_status = Some(message);
+                        }
+                    }
+                }
+                DownloadEvent::Finished { key, result } => {
+                    let Some(entry) = fonts::optional(&key) else {
+                        continue;
+                    };
+                    let label = entry.label;
+                    if self.tracked_font_download.as_deref() == Some(key.as_str()) {
+                        self.tracked_font_download = None;
+                    }
+                    match result {
+                        Ok(()) => {
+                            if self.pending_font_select.as_deref() == Some(key.as_str()) {
+                                self.pending_font_select = None;
+                                self.apply_downloaded_optional_font(&key, ctx);
+                                self.font_status = Some(format!("{label} downloaded and applied."));
+                            } else {
+                                let message = format!("{label} downloaded. Choose it from the font list to use it.");
+                                self.font_status = Some(message.clone());
+                                if self.show_text_settings {
+                                    self.text_status = Some(format!("{label} downloaded"));
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            if self.pending_font_select.as_deref() == Some(key.as_str()) {
+                                self.pending_font_select = None;
+                            }
+                            let message = if error.starts_with("Could not download") {
+                                error
+                            } else {
+                                format!("Could not download {label}: {error}")
+                            };
+                            self.font_status = Some(message.clone());
+                            self.text_status = Some(message);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -4951,6 +5165,7 @@ impl Ketab {
             &colors,
             &self.font_label,
             &self.data_dir,
+            &self.font_downloads,
             self.font_status.as_deref(),
         );
         self.handle_prefs_actions(&outcome, ctx);
@@ -4973,8 +5188,13 @@ impl Ketab {
             &mut self.settings,
             &colors,
             &self.font_label,
+            &self.data_dir,
+            &self.font_downloads,
             self.text_status.as_deref(),
         );
+        if let Some(key) = self.text_settings_ui.take_download_request() {
+            self.request_optional_font_download(&key, true, ctx);
+        }
         if outcome.changed {
             self.settings.font.clamp();
             self.mark_settings_changed(Instant::now());
@@ -5193,6 +5413,10 @@ impl Ketab {
     /// headless egui tests can drive the real toolbar, viewer and input path.
     fn ui_frame(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
+        // Optional-font workers report through a channel; drain them first so
+        // progress, completion, selection and failure states are current for
+        // this frame's UI. Polling never blocks on a worker.
+        self.poll_font_downloads(ctx);
         // Full logical window width, independent of the document sidebar;
         // scroll-mode Fit::Width uses it so sidebar toggles never alter zoom.
         self.stable_reader_width = ctx.screen_rect().width();
@@ -5360,6 +5584,11 @@ impl Ketab {
         }
         if self.pool.pending() > 0 {
             ctx.request_repaint();
+        }
+        if self.font_downloads.is_active() {
+            // Workers have no egui context: poll periodically while downloads
+            // are in flight so progress and completion appear promptly.
+            ctx.request_repaint_after(Duration::from_millis(70));
         }
     }
 }
@@ -7820,6 +8049,255 @@ mod tests {
         app.scrubber_progress = 0.5;
         let thumb_center = app.scrubber.thumb_rect(view, 0.5).center();
         assert_eq!(app.overlay_hit(view, thumb_center), OverlayHit::Scrubber);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+
+    // -- Optional downloadable reading fonts (offline fixture transports) -----
+
+    struct OptionalFixtureTransport {
+        key: &'static str,
+        assets: Vec<Vec<u8>>,
+        tamper_role: Option<usize>,
+        delay: Duration,
+    }
+
+    impl OptionalFixtureTransport {
+        fn new(key: &'static str, tamper_role: Option<usize>, delay: Duration) -> Self {
+            let assets = crate::fonts::FACE_ROLES
+                .iter()
+                .map(|role| {
+                    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("assets/fonts/{key}/{role}.deflate"));
+                    std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+                })
+                .collect();
+            Self { key, assets, tamper_role, delay }
+        }
+    }
+
+    impl crate::font_download::FontTransport for OptionalFixtureTransport {
+        fn get(&mut self, url: &str, expected_bytes: usize, on_chunk: &mut dyn FnMut(&[u8])) -> Result<(), String> {
+            if !self.delay.is_zero() {
+                std::thread::sleep(self.delay);
+            }
+            let role = crate::fonts::FACE_ROLES
+                .iter()
+                .position(|role| url.ends_with(&format!("/{}/{role}.deflate", self.key)))
+                .ok_or_else(|| format!("unexpected fixture URL {url}"))?;
+            let mut bytes = self.assets[role].clone();
+            if self.tamper_role == Some(role) {
+                let last = bytes.len() - 1;
+                bytes[last] ^= 0xFF;
+            }
+            if bytes.len() != expected_bytes {
+                return Err("fixture transport size mismatch".into());
+            }
+            for chunk in bytes.chunks(8192) {
+                on_chunk(chunk);
+            }
+            Ok(())
+        }
+    }
+
+    fn face_signature(face: &ab_glyph::FontArc, text: &str) -> [u8; 32] {
+        use ab_glyph::{Font, OutlineCurve};
+        use sha2::{Digest, Sha256};
+        fn point(hasher: &mut Sha256, p: ab_glyph::Point) {
+            hasher.update(p.x.to_bits().to_le_bytes());
+            hasher.update(p.y.to_bits().to_le_bytes());
+        }
+        let mut hasher = Sha256::new();
+        for ch in text.chars() {
+            let glyph = face.glyph_id(ch);
+            hasher.update(glyph.0.to_le_bytes());
+            hasher.update(face.h_advance_unscaled(glyph).to_bits().to_le_bytes());
+            let Some(outline) = face.outline(glyph) else { continue };
+            for curve in outline.curves {
+                match curve {
+                    OutlineCurve::Line(a, b) => {
+                        hasher.update([0u8]);
+                        point(&mut hasher, a);
+                        point(&mut hasher, b);
+                    }
+                    OutlineCurve::Quad(a, b, c) => {
+                        hasher.update([1u8]);
+                        point(&mut hasher, a);
+                        point(&mut hasher, b);
+                        point(&mut hasher, c);
+                    }
+                    OutlineCurve::Cubic(a, b, c, d) => {
+                        hasher.update([2u8]);
+                        point(&mut hasher, a);
+                        point(&mut hasher, b);
+                        point(&mut hasher, c);
+                        point(&mut hasher, d);
+                    }
+                }
+            }
+        }
+        hasher.finalize().into()
+    }
+
+    /// Pump real UI frames until a background fixture download reaches `done`.
+    fn pump_optional_download(ctx: &egui::Context, app: &mut Ketab, mut done: impl FnMut(&Ketab) -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut time = 100.0;
+        while Instant::now() < deadline {
+            headless_frame(ctx, app, vec![], time);
+            time += 1.0 / 60.0;
+            if done(app) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        done(app)
+    }
+
+    #[test]
+    fn optional_font_download_success_selects_family_and_reflows_epub() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(book_path()), "optional-success");
+        assert!(app.doc.is_some());
+        assert_eq!(app.settings.font.family, "serif");
+        let old_label = app.font_label.clone();
+        let old_sig = face_signature(&app.epub_style.body, "Hamburgefonstiv");
+        app.show_text_settings = true;
+
+        app.start_optional_font_download_with("lora", true, OptionalFixtureTransport::new("lora", None, Duration::from_millis(15)), &ctx);
+        // The worker is detached: right after starting, the book still uses the
+        // old font and no settings have changed yet.
+        assert_eq!(app.settings.font.family, "serif");
+        assert_eq!(app.font_label, old_label);
+        assert!(app.font_downloads.is_active());
+        assert_eq!(app.pending_font_select.as_deref(), Some("lora"));
+        assert!(app.font_status.as_deref().is_some_and(|s| s.contains("Downloading Lora")));
+
+        let done = pump_optional_download(&ctx, &mut app, |app| !app.font_downloads.is_active() && app.settings.font.family == "lora");
+        assert!(done, "fixture download must complete and select Lora");
+        assert!(fonts::is_installed(&app.data_dir, "lora"));
+        assert_eq!(app.settings.font.family, "lora");
+        assert_eq!(app.font_label, "Lora");
+        assert!(app.pending_font_select.is_none());
+        assert!(app.tracked_font_download.is_none());
+        let status = app.font_status.clone().unwrap_or_default();
+        assert!(status.contains("Lora downloaded and applied"), "unexpected status: {status}");
+        let text_status = app.text_status.clone().unwrap_or_default();
+        assert!(text_status.contains("Downloaded Lora") && text_status.contains("Applied"), "unexpected popup status: {text_status}");
+        // The real EPUB layout now carries Lora's four faces, and the book was
+        // rebuilt through the normal typography reflow path.
+        let expected = fonts::resolve(&crate::settings::FontSettings { family: "lora".into(), ..Default::default() }, &app.data_dir);
+        assert_eq!(expected.family_label, "Lora");
+        assert_eq!(face_signature(&app.epub_style.body, "Hamburgefonstiv"), face_signature(&expected.body, "Hamburgefonstiv"));
+        assert_ne!(face_signature(&app.epub_style.bold, "Hamburgefonstiv"), face_signature(&app.epub_style.body, "Hamburgefonstiv"));
+        assert_ne!(face_signature(&app.epub_style.italic, "Hamburgefonstiv"), face_signature(&app.epub_style.body, "Hamburgefonstiv"));
+        assert_ne!(face_signature(&app.epub_style.body, "Hamburgefonstiv"), old_sig, "body face must change from the fallback serif");
+        let new_doc = app.doc.as_ref().expect("EPUB remains open after reflow");
+        assert!(new_doc.page_count() > 0);
+        assert!(app.text_status.as_deref().is_some_and(|s| s.contains(&new_doc.page_count().to_string())), "status should report applied pages");
+        assert_eq!(app.page, 0, "initial passage remains at the start of the synthetic book");
+        // Persist to the test data directory and reload: the optional key remains valid.
+        app.settings.save_to(&app.data_dir.join("settings.json")).unwrap();
+        let reloaded = AppSettings::load_from(&app.data_dir.join("settings.json"));
+        assert_eq!(reloaded.font.family, "lora");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn catalogue_download_without_selection_installs_only_and_already_installed_selection_works() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(book_path()), "optional-catalogue");
+        let old_sig = face_signature(&app.epub_style.body, "Hamburgefonstiv");
+        app.start_optional_font_download_with("atkinson", false, OptionalFixtureTransport::new("atkinson", None, Duration::from_millis(5)), &ctx);
+        let done = pump_optional_download(&ctx, &mut app, |app| !app.font_downloads.is_active());
+        assert!(done);
+        assert!(fonts::is_installed(&app.data_dir, "atkinson"));
+        assert_eq!(app.settings.font.family, "serif", "Download button only installs; it must not switch the book");
+        assert_eq!(app.font_label, "Serif");
+        assert_eq!(face_signature(&app.epub_style.body, "Hamburgefonstiv"), old_sig);
+        assert!(app.font_status.as_deref().is_some_and(|s| s.contains("Atkinson Hyperlegible downloaded. Choose it")));
+        assert!(app.pending_font_select.is_none());
+
+        // Clicking the now-installed family in a selector arrives as a normal
+        // typography change. Also cover the race where the download finished
+        // just before a stale uninstalled row requested selection.
+        app.handle_optional_download_start("atkinson", true, StartOutcome::AlreadyInstalled, &ctx);
+        assert_eq!(app.settings.font.family, "atkinson");
+        assert_eq!(app.font_label, "Atkinson Hyperlegible");
+        assert!(app.pending_font_select.is_none());
+        let expected = fonts::resolve(&crate::settings::FontSettings { family: "atkinson".into(), ..Default::default() }, &app.data_dir);
+        assert_eq!(face_signature(&app.epub_style.body, "Hamburgefonstiv"), face_signature(&expected.body, "Hamburgefonstiv"));
+        assert!(app.font_status.as_deref().is_some_and(|s| s.contains("already installed and has been applied")));
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn failed_optional_download_leaves_current_font_settings_and_book_intact() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(book_path()), "optional-failure");
+        let before_settings = app.settings.clone();
+        let before_font = app.font_label.clone();
+        let before_doc = app.doc.clone().unwrap();
+        let before_sig = face_signature(&app.epub_style.body, "Hamburgefonstiv");
+        app.show_text_settings = true;
+        app.start_optional_font_download_with("lora", true, OptionalFixtureTransport::new("lora", Some(1), Duration::ZERO), &ctx);
+        let done = pump_optional_download(&ctx, &mut app, |app| !app.font_downloads.is_active() && app.font_status.as_deref().is_some_and(|s| s.contains("Could not download")));
+        assert!(done, "tampered download must fail and report it");
+        assert!(!fonts::is_installed(&app.data_dir, "lora"));
+        assert!(!app.data_dir.join("fonts").join("optional").join("lora").exists());
+        assert_eq!(app.settings.font.family, "serif", "failed download must not select the family");
+        assert_eq!(app.settings.font, before_settings.font);
+        assert_eq!(app.font_label, before_font);
+        assert!(Arc::ptr_eq(&before_doc, app.doc.as_ref().unwrap()), "failed download must not reload or reflow the book");
+        assert_eq!(face_signature(&app.epub_style.body, "Hamburgefonstiv"), before_sig);
+        assert!(app.pending_font_select.is_none());
+        assert!(app.tracked_font_download.is_none());
+        let status = app.font_status.clone().unwrap_or_default();
+        assert!(status.contains("Could not download Lora") && status.contains("integrity check"), "unexpected failure status: {status}");
+        assert!(app.text_status.as_deref().is_some_and(|s| s.contains("Could not download Lora")), "compact popup should show the failure");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn removing_selected_downloaded_font_falls_back_to_serif_and_reflows() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(book_path()), "optional-remove");
+        // Install and select Atkinson through the public race-safe path.
+        let assets: Vec<Vec<u8>> = crate::fonts::FACE_ROLES
+            .iter()
+            .map(|role| std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("assets/fonts/atkinson/{role}.deflate"))).unwrap())
+            .collect();
+        fonts::store_optional_family(&app.data_dir, "atkinson", &assets).unwrap();
+        app.handle_optional_download_start("atkinson", true, StartOutcome::AlreadyInstalled, &ctx);
+        assert_eq!(app.settings.font.family, "atkinson");
+        assert_eq!(app.font_label, "Atkinson Hyperlegible");
+        app.show_text_settings = true;
+
+        let outcome = crate::prefs_ui::PrefsOutcome {
+            action: Some(PrefsAction::RemoveOptionalFont("atkinson".into())),
+            ..Default::default()
+        };
+        app.handle_prefs_actions(&outcome, &ctx);
+        assert!(!fonts::is_installed(&app.data_dir, "atkinson"));
+        assert!(!app.data_dir.join("fonts").join("optional").join("atkinson").exists());
+        assert_eq!(app.settings.font.family, "serif", "removing the active optional font falls back to serif");
+        assert_eq!(app.font_label, "Serif");
+        assert!(app.doc.is_some(), "EPUB remains open after fallback reflow");
+        let generic = fonts::resolve(&crate::settings::FontSettings::default(), &app.data_dir);
+        assert_eq!(face_signature(&app.epub_style.body, "Hamburgefonstiv"), face_signature(&generic.body, "Hamburgefonstiv"));
+        assert!(app.font_status.as_deref().is_some_and(|s| s.contains("Removed downloaded Atkinson Hyperlegible. Switched back to Serif.")));
+        assert!(app.text_status.as_deref().is_some_and(|s| s.contains("Removed Atkinson Hyperlegible")));
+        assert!(app.settings_dirty, "the fallback selection must be persisted by the app");
+
+        // Removing a downloaded but unselected font leaves the current font alone.
+        fonts::store_optional_family(&app.data_dir, "atkinson", &assets).unwrap();
+        app.settings.font.family = "sans".into();
+        let before_sig = face_signature(&app.epub_style.body, "Hamburgefonstiv");
+        app.handle_prefs_actions(&outcome, &ctx);
+        assert!(!fonts::is_installed(&app.data_dir, "atkinson"));
+        assert_eq!(app.settings.font.family, "sans");
+        assert_eq!(app.font_label, "Serif", "font_label only refreshes on reflow; unselected removal must not reflow");
+        assert_eq!(face_signature(&app.epub_style.body, "Hamburgefonstiv"), before_sig);
+        assert!(app.font_status.as_deref().is_some_and(|s| s.contains("Removed downloaded font: Atkinson Hyperlegible.")));
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 

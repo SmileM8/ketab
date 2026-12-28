@@ -46,6 +46,7 @@ pub const FACE_ROLES: [&str; 4] = ["regular", "bold", "italic", "bold-italic"];
 /// `assets/fonts/`. Ordinary releases never move this pin; updating the font
 /// catalogue means publishing a new commit and updating this constant together
 /// with the expected sizes and SHA-256 digests in [`OPTIONAL_FONTS`].
+#[allow(dead_code)] // Public pin kept for documentation/tests; FONT_SOURCE_BASE embeds the same commit.
 pub const FONT_SOURCE_COMMIT: &str = "dfd7dd4d2551efd9bc9ecb652f75bce7b787c144";
 
 /// HTTPS base for optional font downloads: raw GitHub content at the immutable
@@ -334,6 +335,7 @@ fn checked_optional_root(data_dir: &Path) -> Option<PathBuf> {
 }
 
 /// Managed directory for one optional family: `<data dir>/fonts/optional/<key>`.
+#[allow(dead_code)] // Used by tests and available for diagnostics; production paths are derived internally.
 pub fn optional_family_dir(data_dir: &Path, key: &str) -> Option<PathBuf> {
     let entry = optional(key)?;
     Some(optional_root(data_dir).join(entry.key))
@@ -341,6 +343,7 @@ pub fn optional_family_dir(data_dir: &Path, key: &str) -> Option<PathBuf> {
 
 /// Managed path for one optional face:
 /// `<data dir>/fonts/optional/<key>/<role>.deflate`.
+#[allow(dead_code)] // Used by tests; production code resolves the same managed path internally.
 pub fn optional_face_path(data_dir: &Path, key: &str, role: usize) -> Option<PathBuf> {
     let entry = optional(key)?;
     let role = FACE_ROLES.get(role)?;

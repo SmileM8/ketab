@@ -7,12 +7,14 @@
 //! The window fade is UI-only state kept in [`TextSettingsUi`] and is
 //! deliberately not persisted in settings.
 
-use crate::fonts::{builtin_label, is_builtin_key, OPTIONAL_FONTS, GENERIC_FONTS};
+use crate::font_download::{DownloadProgress, FontDownloads};
+use crate::fonts::{builtin_label, format_size, is_builtin_key, is_installed, FACE_ROLES, OPTIONAL_FONTS, GENERIC_FONTS};
 use crate::settings::{
     clamp_finite, AppSettings, CustomFont, DEFAULT_FLOW_SIDE_PADDING, MAX_FLOW_SIDE_PADDING, MIN_FLOW_SIDE_PADDING,
 };
 use crate::theme::{luma, mix_rgb, ThemeColors};
 use eframe::egui;
+use std::path::Path;
 
 const DEFAULT_FAMILY: &str = "serif";
 const DEFAULT_SIZE: f32 = 30.0;
@@ -83,6 +85,10 @@ pub struct TextSettingsUi {
     /// Height reserved at the top of the viewport by caller-painted chrome
     /// (title bar/toolbar). Zero in fullscreen and by default.
     top_inset: f32,
+    /// Set by a drop-down click on an uninstalled/downloading optional family;
+    /// the app takes it after `show` and starts the download (selecting the
+    /// family once it succeeds). Cleared every frame.
+    download_request: Option<String>,
 }
 
 impl Default for TextSettingsUi {
@@ -97,6 +103,7 @@ impl TextSettingsUi {
             opened_at_time: None,
             press_started_outside: false,
             top_inset: 0.0,
+            download_request: None,
         }
     }
 
@@ -122,6 +129,13 @@ impl TextSettingsUi {
     #[allow(dead_code)]
     fn set_fade_percent(&mut self, percent: u8) { self.fade_percent = percent.clamp(MIN_FADE_PERCENT, MAX_FADE_PERCENT); }
 
+    /// Take the optional-family download requested by a click in the font
+    /// drop-down during the last `show`, if any. The caller starts the download
+    /// and selects the family on success.
+    pub fn take_download_request(&mut self) -> Option<String> {
+        self.download_request.take()
+    }
+
     /// Shows the "Text settings" popup when `*open` is true and returns what
     /// the caller has to persist/reflow. `font_label` is the resolved friendly
     /// name of the font currently in use; `status` is an optional short notice.
@@ -132,9 +146,12 @@ impl TextSettingsUi {
         settings: &mut AppSettings,
         colors: &ThemeColors,
         font_label: &str,
+        data_dir: &Path,
+        downloads: &FontDownloads,
         status: Option<&str>,
     ) -> TextSettingsOutcome {
         let mut out = TextSettingsOutcome::default();
+        self.download_request = None;
         if !*open {
             self.shown_last_pass = None;
             self.opened_at_time = None;
@@ -184,6 +201,7 @@ impl TextSettingsUi {
         // Set while the font-family drop-down is visible this frame. Clicks
         // inside that separate egui popup belong to the text popup.
         let mut font_popup: Option<(egui::Id, egui::LayerId)> = None;
+        let mut requested_download: Option<String> = None;
 
         // egui 0.31 paints the native title bar and frame with the Area's style
         // after the content closure, so Ui::set_opacity cannot reach them.
@@ -215,7 +233,7 @@ impl TextSettingsUi {
                     status_line(ui, colors, status);
                 }
                 let mut chosen_family: Option<String> = None;
-                font_popup = font_family_row(ui, colors, &draft.family, &settings.font.custom, &mut chosen_family);
+                font_popup = font_family_row(ui, colors, &draft.family, &settings.font.custom, data_dir, downloads, &mut chosen_family, &mut requested_download);
                 if let Some(key) = chosen_family { draft.family = key; edited = true; }
                 font_caption(ui, colors, font_label, &settings.font.family, &settings.font.custom);
 
@@ -245,6 +263,7 @@ impl TextSettingsUi {
             });
 
         ctx.set_style(original_style);
+        self.download_request = requested_download;
         if *open && !opening_frame {
             if let Some(window_layer) = window_response.as_ref().map(|response| response.response.layer_id) {
                 let popup_layer = font_popup.map(|(_, layer)| layer);
@@ -404,7 +423,7 @@ fn reset_typography(settings: &mut AppSettings) -> TextSettingsOutcome {
 }
 
 /// Whether `stored` refers to the same font as a combo key (a generic key, a
-/// bundled family key or "custom:<id>"). Bare custom ids written by older
+/// optional family key or "custom:<id>"). Bare custom ids written by older
 /// versions match only when they are not also the key of a built-in family.
 fn family_matches(stored: &str, key: &str) -> bool {
     match key.strip_prefix("custom:") {
@@ -511,12 +530,16 @@ fn status_line(ui: &mut egui::Ui, colors: &ThemeColors, status: &str) {
 /// Font family label + combo. Returns the popup id and paint layer of the
 /// open drop-down while it is visible this frame, so click-outside handling
 /// can tell "selecting a font" from "clicking elsewhere".
+#[allow(clippy::too_many_arguments)]
 fn font_family_row(
     ui: &mut egui::Ui,
     colors: &ThemeColors,
     current: &str,
     custom: &[CustomFont],
+    data_dir: &Path,
+    downloads: &FontDownloads,
     chosen: &mut Option<String>,
+    requested_download: &mut Option<String>,
 ) -> Option<(egui::Id, egui::LayerId)> {
     let mut open_popup = None;
     ui.horizontal(|ui| {
@@ -526,7 +549,7 @@ fn font_family_row(
         let selected = egui::RichText::new(shown).color(rgb(colors.text)).size(13.0);
         let combo = egui::ComboBox::from_id_salt("ketab_text_settings_font_family")
             .selected_text(selected).width((ui.available_width() - 2.0).max(140.0))
-            // Tall enough to show the generic choices and all seven bundled
+            // Tall enough to show the generic choices and all seven optional
             // families at once; imported fonts follow below and scroll if needed.
             .height(288.0)
             .show_ui(ui, |ui| {
@@ -534,12 +557,19 @@ fn font_family_row(
                     if ui.selectable_label(family_matches(current, key), title).clicked() { *chosen = Some(key.to_owned()); }
                 }
                 ui.separator();
-                menu_heading(ui, "Bundled reading fonts");
+                menu_heading(ui, "Optional reading fonts");
                 for entry in &OPTIONAL_FONTS {
-                    let response = ui
-                        .selectable_label(family_matches(current, entry.key), entry.label)
-                        .on_hover_text(format!("{} — {}. Bundled with Ketab; works offline.", entry.category, entry.blurb));
-                    if response.clicked() { *chosen = Some(entry.key.to_owned()); }
+                    let progress = downloads.progress(entry.key);
+                    let installed = is_installed(data_dir, entry.key);
+                    let (text, tip) = optional_menu_entry(entry, progress, installed);
+                    let response = ui.selectable_label(family_matches(current, entry.key), text).on_hover_text(tip);
+                    if response.clicked() {
+                        if installed && progress.is_none() {
+                            *chosen = Some(entry.key.to_owned());
+                        } else {
+                            *requested_download = Some(entry.key.to_owned());
+                        }
+                    }
                 }
                 if !custom.is_empty() {
                     ui.separator();
@@ -559,6 +589,35 @@ fn font_family_row(
         }
     });
     open_popup
+}
+
+/// Text and hover description for an optional family in the compact drop-down.
+fn optional_menu_entry(entry: &crate::fonts::OptionalFont, progress: Option<DownloadProgress>, installed: bool) -> (String, String) {
+    if let Some(progress) = progress {
+        (
+            format!("{} — downloading… {}%", entry.label, progress.percent()),
+            format!(
+                "{} — {}. Downloading {} of {} ({}%). Click to use it when ready.",
+                entry.label,
+                entry.category,
+                format_size(progress.received as usize),
+                format_size(entry.download_bytes),
+                progress.percent()
+            ),
+        )
+    } else if installed {
+        (entry.label.to_string(), format!("{} — {}. Downloaded; works offline.", entry.label, entry.blurb))
+    } else {
+        (
+            format!("{} — download", entry.label),
+            format!(
+                "Download {} ({}) — {}. Internet is needed once; it then works offline.",
+                entry.label,
+                format_size(entry.download_bytes),
+                entry.blurb
+            ),
+        )
+    }
 }
 
 /// Non-interactive group heading inside a font drop-down.
@@ -705,6 +764,8 @@ mod tests {
         open: bool,
         time: f64,
         status: Option<String>,
+        data_dir: std::path::PathBuf,
+        downloads: FontDownloads,
     }
 
     struct Rendered {
@@ -715,22 +776,44 @@ mod tests {
 
     impl PopupHarness {
         fn new(preset: ThemePreset, width: f32, height: f32) -> Self {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            static NEXT_DIR: AtomicU32 = AtomicU32::new(0);
             let ctx = egui::Context::default();
             ctx.set_pixels_per_point(1.0);
             let settings = AppSettings { theme: preset, ..Default::default() };
             let colors = settings.colors();
-            Self { ctx, bounds: screen(width, height), settings, colors, view: TextSettingsUi::new(), open: false, time: 10.0, status: None }
+            let n = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+            let data_dir = std::env::temp_dir().join(format!("ketab-text-settings-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&data_dir);
+            std::fs::create_dir_all(&data_dir).unwrap();
+            Self {
+                ctx,
+                bounds: screen(width, height),
+                settings,
+                colors,
+                view: TextSettingsUi::new(),
+                open: false,
+                time: 10.0,
+                status: None,
+                data_dir,
+                downloads: FontDownloads::new(),
+            }
         }
 
         fn step(&mut self, events: Vec<egui::Event>) -> Rendered {
             self.time += 1.0 / 60.0;
-            let Self { ctx, bounds, settings, colors, view, open, time, status } = self;
+            let Self { ctx, bounds, settings, colors, view, open, time, status, data_dir, downloads } = self;
             let mut outcome = TextSettingsOutcome::default();
             let output = ctx.run(
                 egui::RawInput { screen_rect: Some(*bounds), time: Some(*time), predicted_dt: 1.0 / 60.0, events, ..Default::default() },
-                |ctx| outcome = view.show(ctx, open, settings, colors, "Serif", status.as_deref()),
+                |ctx| outcome = view.show(ctx, open, settings, colors, "Serif", data_dir, downloads, status.as_deref()),
             );
             Rendered { open: *open, outcome, output }
+        }
+
+        /// Install repository fixture bytes as a downloaded optional family.
+        fn install_fixture(&self, key: &str) {
+            install_fixture(&self.data_dir, key);
         }
 
         /// A few idle frames so sizes and hover state have settled.
@@ -756,6 +839,29 @@ mod tests {
             let _ = self.press(pos);
             self.release(pos)
         }
+    }
+
+    impl Drop for PopupHarness {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.data_dir);
+        }
+    }
+
+    fn install_fixture(data_dir: &Path, key: &str) {
+        let assets: Vec<Vec<u8>> = OPTIONAL_FONTS
+            .iter()
+            .find(|entry| entry.key == key)
+            .map(|_| {
+                FACE_ROLES
+                    .iter()
+                    .map(|role| {
+                        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("assets/fonts/{key}/{role}.deflate"));
+                        std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
+                    })
+                    .collect()
+            })
+            .expect("known fixture family");
+        crate::fonts::store_optional_family(data_dir, key, &assets).expect("fixture installs");
     }
 
     fn primary(pos: egui::Pos2, pressed: bool) -> egui::Event {
@@ -1038,7 +1144,7 @@ mod tests {
         assert_eq!(apply_changes(&mut settings, &canonical), TextSettingsOutcome::default());
         assert_eq!(settings.font.family, "vazir");
 
-        // Every generic and bundled reading family is selectable out of the box
+        // Every generic and optional reading family is selectable out of the box
         // and displays its catalogue label.
         for (key, label) in crate::fonts::BUILTIN_FONTS {
             assert!(family_selectable(key, &[]), "{key} must be selectable without custom fonts");
@@ -1049,7 +1155,7 @@ mod tests {
             assert_eq!(apply_changes(&mut settings, &draft), TextSettingsOutcome { changed: true, typography_changed: true });
             assert_eq!(settings.font.family, key);
         }
-        // A bundled key is never confused with a custom font that shares its id;
+        // An optional key is never confused with a custom font that shares its id;
         // only the "custom:" spelling selects the imported face.
         let colliding = vec![font("lora", "My Imported Lora")];
         assert!(family_selectable("lora", &colliding));
@@ -1445,40 +1551,81 @@ mod tests {
     }
 
     #[test]
-    fn font_dropdown_offers_and_selects_bundled_reading_fonts() {
+    fn font_dropdown_offers_optional_fonts_with_download_and_progress_states() {
         let mut h = PopupHarness::new(ThemePreset::Day, 900.0, 700.0);
         h.open = true;
         let _ = h.step(vec![]);
         let settled = h.settle();
+        let before = h.settings.clone();
         // Open the Font family drop-down from the selected generic family.
         let opened = h.click(center_of(&settled.output, "Serif"));
-        assert!(opened.open);
+        assert!(opened.open && opened.outcome == TextSettingsOutcome::default());
         let menu = h.step(vec![]);
         assert!(menu.open);
         let painted = painted_text(&menu.output);
-        // Generic families remain first, followed by the bundled group heading
-        // and the new families by display name.
+        // Generic families stay first, followed by the optional group heading
+        // and every not-yet-downloaded family clearly marked as a download.
         for wanted in [
-            "Serif", "Sans Serif", "Monospace", "Bundled reading fonts", "Lora", "Literata", "EB Garamond",
-            "Merriweather", "Inter", "Open Sans", "Atkinson Hyperlegible",
+            "Serif", "Sans Serif", "Monospace", "Optional reading fonts", "Lora — download", "Literata — download",
+            "EB Garamond — download", "Merriweather — download", "Inter — download", "Open Sans — download", "Atkinson Hyperlegible — download",
         ] {
             assert!(text_rects(&menu.output, wanted).len() >= 1, "{wanted:?} should be painted in the open menu:\n{painted}");
         }
-        // Selecting a bundled family updates settings and keeps the popup open.
-        let lora = center_of(&menu.output, "Lora");
-        let picked = h.click(lora);
-        assert!(picked.open, "choosing a bundled font must not dismiss the text popup");
-        assert_eq!(picked.outcome, TextSettingsOutcome { changed: true, typography_changed: true });
-        assert_eq!(h.settings.font.family, "lora");
+        assert!(!painted.contains("Bundled reading fonts"), "the menu must not claim fonts are bundled in the executable");
+        // Clicking an uninstalled family requests a download and does not
+        // change the current font or settings before the install succeeds.
+        let lora_download = center_of(&menu.output, "Lora — download");
+        let picked = h.click(lora_download);
+        assert!(picked.open, "requesting a download must not dismiss the text popup");
+        assert_eq!(picked.outcome, TextSettingsOutcome::default(), "a download request is not a typography edit");
+        assert_eq!(h.settings, before, "settings stay intact until the download succeeds");
+        assert_eq!(h.view.take_download_request().as_deref(), Some("lora"));
+        assert_eq!(h.view.take_download_request(), None, "the request is delivered once");
         let after = h.settle();
         assert!(after.open);
-        assert!(!h.ctx.memory(|memory| memory.any_popup_open()), "the drop-down closes after picking Lora");
-        assert!(text_rects(&after.output, "Lora").len() >= 1, "the selected bundled family is shown in the compact combo");
-        assert!(text_rects(&after.output, "Bundled reading fonts").is_empty(), "drop-down items are not painted once closed");
+        assert!(!h.ctx.memory(|memory| memory.any_popup_open()), "the drop-down closes after a request");
+        assert!(text_rects(&after.output, "Lora — download").is_empty(), "drop-down items are not painted once closed");
+
+        // While a family is downloading, its row reports progress and clicking
+        // it still requests that it be selected as soon as it is ready.
+        h.downloads.debug_set_progress("literata", 25, 100);
+        let combo = center_of(&after.output, "Serif");
+        let _ = h.click(combo);
+        let menu = h.step(vec![]);
+        let painted = painted_text(&menu.output);
+        assert!(text_rects(&menu.output, "Literata — downloading… 25%").len() >= 1, "progress row should be painted:\n{painted}");
+        let literata_progress = center_of(&menu.output, "Literata — downloading… 25%");
+        let picked = h.click(literata_progress);
+        assert!(picked.open && picked.outcome == TextSettingsOutcome::default());
+        assert_eq!(h.view.take_download_request().as_deref(), Some("literata"));
+        assert_eq!(h.settings, before);
+        let after = h.settle();
+
+        // An installed family is listed by its plain name and selects normally.
+        h.install_fixture("lora");
+        let combo = center_of(&after.output, "Serif");
+        let _ = h.click(combo);
+        let menu = h.step(vec![]);
+        let painted = painted_text(&menu.output);
+        assert!(text_rects(&menu.output, "Lora").len() >= 1, "installed Lora should lose its download suffix:\n{painted}");
+        assert!(text_rects(&menu.output, "Lora — download").is_empty());
+        let lora = center_of(&menu.output, "Lora");
+        let picked = h.click(lora);
+        assert!(picked.open, "choosing a downloaded optional font keeps the text popup open");
+        assert_eq!(picked.outcome, TextSettingsOutcome { changed: true, typography_changed: true });
+        assert_eq!(h.settings.font.family, "lora");
+        assert_eq!(h.view.take_download_request(), None, "selecting an installed family needs no download");
+        let after = h.settle();
+        assert!(after.open);
+        assert!(!h.ctx.memory(|memory| memory.any_popup_open()));
+        assert!(text_rects(&after.output, "Lora").len() >= 1, "the selected downloaded family is shown in the compact combo");
+        assert!(text_rects(&after.output, "Optional reading fonts").is_empty(), "drop-down items are not painted once closed");
     }
 
     #[test]
     fn renders_all_presets_and_custom_fonts_inside_minimum_and_large_windows() {
+        let downloads = FontDownloads::new();
+        let data_dir = std::env::temp_dir().join("ketab-text-settings-render-no-fonts");
         for (width, height) in [(560.0, 420.0), (900.0, 700.0)] {
             for preset in ThemePreset::ALL {
                 let ctx = egui::Context::default();
@@ -1524,7 +1671,7 @@ mod tests {
                 for pass in 0..5 {
                     let mut outcome = TextSettingsOutcome::default();
                     let _ = frame(&ctx, bounds, |ctx| {
-                        outcome = view.show(ctx, &mut open, &mut settings, &colors, font_label, status);
+                        outcome = view.show(ctx, &mut open, &mut settings, &colors, font_label, &data_dir, &downloads, status);
                     });
                     assert!(open, "{} {width}x{height} closed itself on pass {pass}", preset.label());
                     assert_eq!(outcome, TextSettingsOutcome::default(), "{} {width}x{height} edited settings while drawing", preset.label());
@@ -1563,10 +1710,12 @@ mod tests {
         assert!((view.opacity() - 0.94).abs() < 1e-6);
         let style_before = ctx.style();
         let mut open = true;
+        let downloads = FontDownloads::new();
+        let data_dir = std::env::temp_dir().join("ketab-text-settings-fade-no-fonts");
         let render = |view: &mut TextSettingsUi, open: &mut bool, settings: &mut AppSettings| {
             let mut outcome = TextSettingsOutcome::default();
             let output = frame(&ctx, bounds, |ctx| {
-                outcome = view.show(ctx, open, settings, &colors, "Serif", None);
+                outcome = view.show(ctx, open, settings, &colors, "Serif", &data_dir, &downloads, None);
             });
             (outcome, output)
         };
@@ -1813,11 +1962,13 @@ mod tests {
             let colors = ThemeColors::preset(ThemePreset::Night);
             let mut settings = AppSettings { theme: ThemePreset::Night, ..Default::default() };
             let mut view = TextSettingsUi::new();
+            let downloads = FontDownloads::new();
+            let data_dir = std::env::temp_dir().join("ketab-text-settings-inset-no-fonts");
             view.set_top_inset(inset);
             let mut open = true;
             for _ in 0..5 {
                 let _ = frame(&ctx, screen(width, height), |ctx| {
-                    let _ = view.show(ctx, &mut open, &mut settings, &colors, "Serif", status);
+                    let _ = view.show(ctx, &mut open, &mut settings, &colors, "Serif", &data_dir, &downloads, status);
                 });
             }
             assert!(open);

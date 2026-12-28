@@ -46,7 +46,7 @@ impl Default for CustomFont {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FontSettings {
-    /// `"serif"`, `"sans"`, `"mono"`, a bundled reading-family key (for example
+    /// `"serif"`, `"sans"`, `"mono"`, an optional reading-family key (for example
     /// `"lora"` or `"atkinson"`), or a `CustomFont::id`.
     ///
     /// A bare key is always the built-in family of that name; only the
@@ -90,9 +90,9 @@ impl FontSettings {
         self.custom.retain(|f| !f.id.is_empty() && !f.file.is_empty());
         let mut seen = std::collections::HashSet::new();
         self.custom.retain(|f| seen.insert(f.id.clone()));
-        // Built-in keys (generic and bundled) always validate on their own. A
-        // bundled key never selects a custom entry, even one with the same id;
-        // only the "custom:" prefix addresses an imported font.
+        // Built-in keys (generic and optional) always validate on their own, even
+        // before the optional files are downloaded. An optional key never selects a
+        // custom entry, even one with the same id; only "custom:" addresses an import.
         if self.family.starts_with("custom:") || !crate::fonts::is_builtin_key(&self.family) {
             let id = self.family.strip_prefix("custom:").unwrap_or(&self.family);
             if !self.custom.iter().any(|f| f.id == id) {
@@ -481,10 +481,10 @@ mod tests {
     }
 
     #[test]
-    fn bundled_family_keys_survive_clamp_save_load_and_never_alias_custom_ids() {
+    fn optional_family_keys_survive_clamp_save_load_and_never_alias_custom_ids() {
         use crate::fonts::{OPTIONAL_FONTS, BUILTIN_FONTS, GENERIC_FONTS};
         assert_eq!(BUILTIN_FONTS.len(), GENERIC_FONTS.len() + OPTIONAL_FONTS.len());
-        let path = std::env::temp_dir().join(format!("ketab-bundled-font-settings-test-{}/settings.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!("ketab-optional-font-settings-test-{}/settings.json", std::process::id()));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
 
         for (key, label) in BUILTIN_FONTS {
@@ -492,7 +492,7 @@ mod tests {
             let clean = FontSettings { family: key.into(), ..Default::default() };
             let mut clamped = clean.clone();
             clamped.clamp();
-            assert_eq!(clamped.family, key, "{key} ({label}) must survive clamp");
+            assert_eq!(clamped.family, key, "{key} ({label}) must survive clamp even without downloaded files");
             // Settings round-trip through JSON and disk unchanged.
             let app = AppSettings {
                 font: FontSettings { family: key.into(), size: 39.0, line_spacing: 1.7, letter_spacing: 0.25, paragraph_spacing: 9.0, ..Default::default() },
@@ -528,7 +528,7 @@ mod tests {
         let mut explicit = FontSettings { family: "custom:lora".into(), custom: imported.clone(), ..Default::default() };
         explicit.clamp();
         assert_eq!(explicit.family, "custom:lora", "the explicit custom: prefix still addresses an imported 'lora'");
-        // A bare "lora" written by an older version now names the bundled
+        // A bare "lora" written by an older version now names the optional
         // family, even when a colliding custom entry is installed.
         let mut legacy_bare = FontSettings { family: "lora".into(), custom: imported, ..Default::default() };
         legacy_bare.clamp();
