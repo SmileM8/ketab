@@ -969,8 +969,8 @@ mod tests {
 
     #[test]
     fn bundled_typography_round_trips_and_restores_for_notes_and_bookmarks() {
-        use crate::fonts::BUNDLED_FONTS;
-        for entry in &BUNDLED_FONTS {
+        use crate::fonts::OPTIONAL_FONTS;
+        for entry in &OPTIONAL_FONTS {
             let original = FontSettings {
                 family: entry.key.into(),
                 size: 41.0,

@@ -482,8 +482,8 @@ mod tests {
 
     #[test]
     fn bundled_family_keys_survive_clamp_save_load_and_never_alias_custom_ids() {
-        use crate::fonts::{BUNDLED_FONTS, BUILTIN_FONTS, GENERIC_FONTS};
-        assert_eq!(BUILTIN_FONTS.len(), GENERIC_FONTS.len() + BUNDLED_FONTS.len());
+        use crate::fonts::{OPTIONAL_FONTS, BUILTIN_FONTS, GENERIC_FONTS};
+        assert_eq!(BUILTIN_FONTS.len(), GENERIC_FONTS.len() + OPTIONAL_FONTS.len());
         let path = std::env::temp_dir().join(format!("ketab-bundled-font-settings-test-{}/settings.json", std::process::id()));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
 

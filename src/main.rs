@@ -14,6 +14,7 @@ mod decode;
 mod dialogs;
 mod doc_panel;
 mod epub;
+mod font_download;
 mod fonts;
 mod library;
 mod library_ui;

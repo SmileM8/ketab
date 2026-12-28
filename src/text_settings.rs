@@ -7,7 +7,7 @@
 //! The window fade is UI-only state kept in [`TextSettingsUi`] and is
 //! deliberately not persisted in settings.
 
-use crate::fonts::{builtin_label, is_builtin_key, BUNDLED_FONTS, GENERIC_FONTS};
+use crate::fonts::{builtin_label, is_builtin_key, OPTIONAL_FONTS, GENERIC_FONTS};
 use crate::settings::{
     clamp_finite, AppSettings, CustomFont, DEFAULT_FLOW_SIDE_PADDING, MAX_FLOW_SIDE_PADDING, MIN_FLOW_SIDE_PADDING,
 };
@@ -535,7 +535,7 @@ fn font_family_row(
                 }
                 ui.separator();
                 menu_heading(ui, "Bundled reading fonts");
-                for entry in &BUNDLED_FONTS {
+                for entry in &OPTIONAL_FONTS {
                     let response = ui
                         .selectable_label(family_matches(current, entry.key), entry.label)
                         .on_hover_text(format!("{} — {}. Bundled with Ketab; works offline.", entry.category, entry.blurb));

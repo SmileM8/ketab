@@ -4,7 +4,7 @@
 //! [`PrefsOutcome`]. It never saves, opens dialogs, imports fonts or touches
 //! files; the caller owns those side effects.
 
-use crate::fonts::{builtin_label, bundled, is_builtin_key, BUNDLED_FONTS, GENERIC_FONTS};
+use crate::fonts::{builtin_label, optional, is_builtin_key, OPTIONAL_FONTS, GENERIC_FONTS};
 use crate::settings::{AppSettings, CustomFont, PerformanceMode};
 use crate::theme::{mix_rgb, ThemeColors, ThemePreset};
 use eframe::egui;
@@ -291,7 +291,7 @@ impl PrefsUi {
                         }
                         ui.separator();
                         menu_heading(ui, "Bundled reading fonts");
-                        for entry in &BUNDLED_FONTS {
+                        for entry in &OPTIONAL_FONTS {
                             let response = ui
                                 .selectable_label(family_matches(&settings.font.family, entry.key), entry.label)
                                 .on_hover_text(format!("{} — {}. Bundled with Ketab; works offline.", entry.category, entry.blurb));
@@ -325,7 +325,7 @@ impl PrefsUi {
                     out.changed = true;
                 }
             }
-            if let Some(entry) = bundled(&settings.font.family) {
+            if let Some(entry) = optional(&settings.font.family) {
                 caption(
                     ui,
                     colors,
@@ -1059,7 +1059,7 @@ mod tests {
             }
         }
         // Bundled families appear with their catalogue labels in catalogue order.
-        let bundled_pairs: Vec<(&str, &str)> = BUNDLED_FONTS.iter().map(|entry| (entry.key, entry.label)).collect();
+        let bundled_pairs: Vec<(&str, &str)> = OPTIONAL_FONTS.iter().map(|entry| (entry.key, entry.label)).collect();
         assert_eq!(crate::fonts::BUILTIN_FONTS[GENERIC_FONTS.len()..], bundled_pairs[..]);
         assert_eq!(family_display_name("lora", &custom), "Lora");
         assert_eq!(family_display_name("custom:lora", &custom), "My Imported Lora");
