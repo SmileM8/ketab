@@ -414,11 +414,6 @@ impl Palette {
 /// Clicking the custom close button sets `*open` to false. Escape handling and
 /// the dimmer over the rest of the window remain owned by `app.rs`, which calls
 /// this as `crate::help_ui::show_help_window(ctx, &mut self.show_help, &colors)`.
-///
-/// `app.rs` is intentionally left untouched on this branch so the selection /
-/// pan work can edit it without a cherry-pick conflict; until the integrator
-/// wires this call the function is only exercised by unit tests.
-#[allow(dead_code)]
 pub fn show_help_window(ctx: &egui::Context, open: &mut bool, colors: &ThemeColors) {
     if !*open {
         return;

@@ -597,6 +597,9 @@ pub struct Ketab {
     frames: u32,
     fps: f32,
     view_rect: egui::Rect,
+    /// Bottom of the title/toolbar/search panels in logical points, measured
+    /// on the final layout pass so floating palettes sit just below them.
+    top_ui_bottom: f32,
     /// Full reader-window width in logical points, independent of the
     /// document sidebar. Scroll Fit::Width uses this so opening Contents or
     /// Notes never changes the fit zoom (Reset gives the same percentage
@@ -675,6 +678,10 @@ pub struct Ketab {
     /// known, instead of centring a page taller than the window and hiding its
     /// opening lines. Consumed by the first viewer frame.
     pdf_open_at_top: bool,
+    /// Viewport size used by the previous alignment pass. A pending window
+    /// shrink lands one frame later, so alignment stays armed until the view
+    /// has been stable for one full pass.
+    pdf_open_top_view: Option<egui::Vec2>,
     doc_panel: DocPanelUi,
     toc: Vec<TocEntry>,
     // Scrubber & page navigation overlay.
@@ -753,6 +760,7 @@ impl Ketab {
             frames: 0,
             fps: 0.0,
             view_rect: egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1150.0, 820.0)),
+            top_ui_bottom: 0.0,
             stable_reader_width: 0.0,
             fit_window: true,
             title_shown: "Ketab".to_string(),
@@ -804,6 +812,7 @@ impl Ketab {
             pdf_zoom_dirty: false,
             pdf_zoom_changed_at: None,
             pdf_open_at_top: false,
+            pdf_open_top_view: None,
             doc_panel: DocPanelUi::new(),
             toc: Vec::new(),
             scrubber: Scrubber::new(),
@@ -886,9 +895,22 @@ impl Ketab {
     /// debounce, on app exit/Drop, and directly by tests.
     fn flush_pdf_zoom(&mut self) {
         if self.pdf_zoom_dirty {
-            let _ = self.view_state.save();
-            self.pdf_zoom_dirty = false;
-            self.pdf_zoom_changed_at = None;
+            match self.view_state.save() {
+                Ok(()) => {
+                    self.pdf_zoom_dirty = false;
+                    self.pdf_zoom_changed_at = None;
+                }
+                Err(e) => {
+                    // Keep the in-memory value and retry after the debounce;
+                    // a temporary file lock or read-only moment must not lose
+                    // the reader's remembered percentage.
+                    self.pdf_zoom_changed_at = Some(Instant::now());
+                    let message = format!("Could not save reading zoom: {e}");
+                    if self.message != message {
+                        self.notify(message);
+                    }
+                }
+            }
         }
     }
 
@@ -1307,6 +1329,7 @@ impl Ketab {
             self.center = egui::vec2(pw * 0.5, ph * 0.5);
         }
         self.pdf_open_at_top = single_pdf;
+        self.pdf_open_top_view = None;
 
         self.error = None;
         self.message.clear();
@@ -1385,9 +1408,11 @@ impl Ketab {
                 self.zoom = self.view_state.zoom(&self.doc_key).unwrap_or(1.0);
                 self.fit = Fit::Free;
                 self.pdf_open_at_top = true;
+                self.pdf_open_top_view = None;
             } else {
                 self.fit = Fit::Page;
                 self.pdf_open_at_top = false;
+                self.pdf_open_top_view = None;
             }
             self.view_size = egui::Vec2::ZERO;
         }
@@ -2088,6 +2113,19 @@ impl Ketab {
         let min = egui::pos2(c.x - self.center.x * self.zoom, c.y - self.center.y * self.zoom);
         let min = self.snap(min, ppp);
         egui::Rect::from_min_size(min, egui::vec2(pw * self.zoom, ph * self.zoom))
+    }
+
+    /// Top-left home position for a fixed-zoom PDF page: a page that fits the
+    /// viewer stays centred; a larger page starts with a small, zoom-compensated
+    /// margin so its title and opening lines are visible.
+    fn pdf_home_center(view: egui::Rect, pw: f32, ph: f32, zoom: f32) -> egui::Vec2 {
+        let z = zoom.max(1e-5);
+        let vis_w = view.width() / z;
+        let vis_h = view.height() / z;
+        let margin = 10.0 / z;
+        let x = if pw <= vis_w { pw * 0.5 } else { (vis_w * 0.5 - margin).max(0.0) };
+        let y = if ph <= vis_h { ph * 0.5 } else { (vis_h * 0.5 - margin).max(0.0) };
+        egui::vec2(x, y)
     }
 
     fn apply_fit(&mut self, view: egui::Rect) {
@@ -3057,6 +3095,7 @@ impl Ketab {
         if n == self.settings.flow_columns {
             return;
         }
+        self.clear_selection();
         let view = self.view_rect;
         let token = self
             .flow_state
@@ -3109,6 +3148,7 @@ impl Ketab {
         if applied.x.abs() + applied.y.abs() <= 1e-4 {
             return egui::Vec2::ZERO;
         }
+        self.clear_selection();
         if let Some(st) = self.flow_state.as_mut() {
             st.camera_x = new_x;
             st.camera_y = new_y;
@@ -3120,6 +3160,7 @@ impl Ketab {
     /// Single-column Flow scrolls/keys move the continuous camera down/up by
     /// a screen-point delta. Paged Flow keeps its whole-spread turn semantics.
     fn flow_scroll_by(&mut self, delta: f32) {
+        self.clear_selection();
         let paged = self.flow_state.as_ref().is_some_and(|st| st.layout.columns > 1) || self.settings.flow_columns > 1;
         if paged {
             if delta.abs() > 0.001 {
@@ -3220,6 +3261,7 @@ impl Ketab {
     }
 
     fn flow_jump_to_page(&mut self, target: usize) {
+        self.clear_selection();
         let Some(doc) = self.doc.clone() else { return };
         let count = doc.page_count();
         if count == 0 {
@@ -3292,6 +3334,7 @@ impl Ketab {
     /// (or all travel when the spread already fits) accumulates toward a
     /// whole-spread turn. Horizontal trackpad/Shift-wheel travel pans x only.
     fn flow_paged_wheel(&mut self, wheel: f32, wheel_x: f32, shift: bool, view: egui::Rect, speed: f32) {
+        self.clear_selection();
         let mut panned = false;
         if shift && wheel.abs() > 0.01 {
             let applied = self.flow_pan_by(wheel * speed, 0.0, view);
@@ -3350,16 +3393,16 @@ impl Ketab {
             });
         }
         let mut zoom_gesture = false;
-        if (pinch - 1.0).abs() > 0.001 {
+        if self.selection_drag.is_none() && (pinch - 1.0).abs() > 0.001 {
             self.flow_zoom_at(self.zoom * pinch, pointer, view, ctx);
             zoom_gesture = true;
-        } else if command && wheel.abs() > 0.01 {
+        } else if self.selection_drag.is_none() && command && wheel.abs() > 0.01 {
             // Ctrl/Command + wheel zooms about the pointer, never pages.
             let factor = (wheel * 0.0022).exp();
             self.flow_zoom_at(self.zoom * factor, pointer, view, ctx);
             zoom_gesture = true;
         }
-        if !zoom_gesture && (wheel.abs() > 0.01 || wheel_x.abs() > 0.01) {
+        if self.selection_drag.is_none() && !zoom_gesture && (wheel.abs() > 0.01 || wheel_x.abs() > 0.01) {
             let speed = self.settings.scroll_speed.clamp(0.25, 5.0);
             let paged = self
                 .flow_state
@@ -3443,6 +3486,7 @@ impl Ketab {
         if !was_multi && !was_flow && self.scroll == scroll {
             return;
         }
+        self.clear_selection();
         // Leaving single-page viewing ends the context whose zoom is remembered.
         self.flush_pdf_zoom();
         if was_flow {
@@ -3488,6 +3532,7 @@ impl Ketab {
         if new_n == old_n {
             return;
         }
+        self.clear_selection();
         // Switching from the single page to the grid leaves single-page
         // viewing; persist any pending zoom first.
         self.flush_pdf_zoom();
@@ -3617,7 +3662,7 @@ impl Ketab {
 
     /// Jump from the contents panel, notes or bookmarks.
     fn go_to_document_page(&mut self, target: usize, ctx: &egui::Context) {
-        let Some(doc) = self.doc.as_ref() else { return };
+        let Some(doc) = self.doc.clone() else { return };
         let count = doc.page_count();
         if count == 0 {
             return;
@@ -3635,13 +3680,22 @@ impl Ketab {
             self.scroll_to_page(target);
             self.clamp_scroll(self.view_rect);
         } else {
-            self.page = target;
-            self.fit = Fit::Page;
+            let is_pdf = doc.kind == crate::book::Kind::Pdf;
             let (pw, ph) = self.page_size_of(target);
-            self.center = egui::vec2(pw * 0.5, ph * 0.5);
-            self.apply_fit(self.view_rect);
-            self.slot.note_interaction(ctx);
-            self.clamp_pan(self.view_rect);
+            self.page = target;
+            if is_pdf && self.fit == Fit::Free {
+                // A zoomed/first-opened PDF keeps the reader's chosen scale
+                // when jumping from Contents, Notes or Bookmarks.
+                self.center = Self::pdf_home_center(self.view_rect, pw, ph, self.zoom);
+                self.slot.note_interaction(ctx);
+                self.clamp_pan(self.view_rect);
+            } else {
+                self.fit = Fit::Page;
+                self.center = egui::vec2(pw * 0.5, ph * 0.5);
+                self.apply_fit(self.view_rect);
+                self.slot.note_interaction(ctx);
+                self.clamp_pan(self.view_rect);
+            }
         }
         self.record_progress();
     }
@@ -3680,6 +3734,7 @@ impl Ketab {
         if !doc.supports_flow() || doc.page_count() == 0 {
             return false;
         }
+        self.clear_selection();
         let count = doc.page_count();
         let view = self.view_rect;
         if self.is_flow() {
@@ -4023,6 +4078,7 @@ impl Ketab {
         self.context_highlight = None;
         if self.drag_defaults_to_pan(ctx) {
             self.drag_pan = true;
+            self.clear_selection();
             return;
         }
         if let Some(drag) = self.begin_text_selection(view, pos, ppp) {
@@ -4208,6 +4264,31 @@ impl Ketab {
                     self.copy_selection(ctx);
                     ui.close_menu();
                 }
+            }
+            if let Some(id) = self.context_highlight {
+                ui.label(egui::RichText::new("Recolour this highlight").small().color(ThemeColors::egui_color(colors.muted)));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    for rgb in self.highlighter.colors() {
+                        let (rect, r) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+                        ui.painter().rect_filled(rect, 6.0, ThemeColors::egui_color(rgb));
+                        let stroke = if r.hovered() {
+                            egui::Stroke::new(2.0_f32, ThemeColors::egui_color(colors.accent))
+                        } else {
+                            egui::Stroke::new(1.0_f32, ThemeColors::with_alpha(colors.muted, 120))
+                        };
+                        ui.painter().rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
+                        if r.on_hover_text(format!("Recolour {}", highlighter::hex_color(rgb))).clicked() {
+                            self.recolor_highlight(id, rgb);
+                            ui.close_menu();
+                        }
+                    }
+                });
+                if ui.button("Remove highlight").clicked() {
+                    self.remove_highlight(id);
+                    ui.close_menu();
+                }
+            } else if has_selection {
                 ui.label(egui::RichText::new("Highlight selection").small().color(ThemeColors::egui_color(colors.muted)));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
@@ -4231,32 +4312,6 @@ impl Ketab {
                     self.show_highlighter = true;
                     ui.close_menu();
                 }
-                ui.separator();
-            }
-            if let Some(id) = self.context_highlight {
-                ui.label(egui::RichText::new("Highlight options").small().color(ThemeColors::egui_color(colors.muted)));
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    for rgb in self.highlighter.colors() {
-                        let (rect, r) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
-                        ui.painter().rect_filled(rect, 6.0, ThemeColors::egui_color(rgb));
-                        let stroke = if r.hovered() {
-                            egui::Stroke::new(2.0_f32, ThemeColors::egui_color(colors.accent))
-                        } else {
-                            egui::Stroke::new(1.0_f32, ThemeColors::with_alpha(colors.muted, 120))
-                        };
-                        ui.painter().rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
-                        if r.on_hover_text(format!("Recolour {}", highlighter::hex_color(rgb))).clicked() {
-                            self.recolor_highlight(id, rgb);
-                            ui.close_menu();
-                        }
-                    }
-                });
-                if ui.button("Remove highlight").clicked() {
-                    self.remove_highlight(id);
-                    ui.close_menu();
-                }
-                ui.separator();
             }
             if !has_selection && self.context_highlight.is_none() {
                 ui.add_enabled(false, egui::Button::new("Drag over text to select"));
@@ -4282,7 +4337,7 @@ impl Ketab {
                 pinch = i.zoom_delta();
             });
         }
-        if wheel.abs() > 0.01 || (pinch - 1.0).abs() > 0.001 {
+        if self.selection_drag.is_none() && (wheel.abs() > 0.01 || (pinch - 1.0).abs() > 0.001) {
             let old = self.zoom;
             let mut target = self.zoom;
             if wheel.abs() > 0.01 {
@@ -4331,7 +4386,7 @@ impl Ketab {
         self.clamp_pan(view);
         let selecting = self.selection_drag.is_some();
         let pan_drag = self.drag_pan && response.dragged() && !suppress;
-        let fallback = if pan_drag || (self.drag_defaults_to_pan(ctx) && response.dragged()) {
+        let fallback = if pan_drag {
             egui::CursorIcon::Grabbing
         } else if selecting {
             egui::CursorIcon::Text
@@ -4364,13 +4419,14 @@ impl Ketab {
                 pinch = i.zoom_delta();
             });
         }
-        if (pinch - 1.0).abs() > 0.001 {
+        if self.selection_drag.is_none() && (pinch - 1.0).abs() > 0.001 {
             if self.scroll_zoom(pinch, pointer, view) {
                 self.slot.note_interaction(ctx);
             }
-        } else if wheel.abs() > 0.01 {
+        } else if self.selection_drag.is_none() && wheel.abs() > 0.01 {
             let speed = self.settings.scroll_speed.clamp(0.25, 5.0);
             self.scroll_y -= wheel * speed;
+            self.clear_selection();
         }
         let ppp = ctx.pixels_per_point().max(0.1);
         if response.drag_started() && !suppress {
@@ -4512,7 +4568,7 @@ impl Ketab {
                 pinch = i.zoom_delta();
             });
         }
-        if let Some(idx) = hover_pane {
+        if let Some(idx) = hover_pane.filter(|_| self.selection_drag.is_none()) {
             let mut factor = 1.0f32;
             if wheel.abs() > 0.01 {
                 factor *= (wheel * 0.0022).exp();
@@ -4681,20 +4737,26 @@ impl Ketab {
         // pass's viewport when aligning a newly opened PDF.
         if self.pdf_open_at_top && !ctx.will_discard() {
             if self.fit == Fit::Free && self.doc.as_ref().is_some_and(|d| d.kind == crate::book::Kind::Pdf) {
-                let (pw, ph) = self.page_size();
-                let z = self.zoom.max(1e-5);
-                let vis_w = view.width() / z;
-                let vis_h = view.height() / z;
-                // A page smaller than the viewport stays centred; a larger page
-                // starts at its top-left with a small, zoom-compensated margin
-                // so the title and first lines are visible at 100% (and at any
-                // restored percentage) without changing that percentage.
-                let margin = 10.0 / z;
-                self.center.x = if pw <= vis_w { pw * 0.5 } else { (vis_w * 0.5 - margin).max(0.0) };
-                self.center.y = if ph <= vis_h { ph * 0.5 } else { (vis_h * 0.5 - margin).max(0.0) };
-                self.clamp_pan(view);
+                if self.pdf_open_top_view == Some(view.size()) {
+                    // Second stable pass: the window has finished opening and
+                    // any automatic first-frame resize has landed. Stop moving.
+                    self.pdf_open_at_top = false;
+                    self.pdf_open_top_view = None;
+                } else {
+                    self.pdf_open_top_view = Some(view.size());
+                    let (pw, ph) = self.page_size();
+                    let z = self.zoom.max(1e-5);
+                    // A page smaller than the viewport stays centred; a larger
+                    // page starts at its top-left with a small, zoom-compensated
+                    // margin so the title and first lines are visible at 100%
+                    // (and at any restored percentage) without changing it.
+                    self.center = Self::pdf_home_center(view, pw, ph, z);
+                    self.clamp_pan(view);
+                }
+            } else {
+                self.pdf_open_at_top = false;
+                self.pdf_open_top_view = None;
             }
-            self.pdf_open_at_top = false;
         }
 
         let had_view = self.view_size.x > 0.0 && self.view_size.y > 0.0;
@@ -5284,6 +5346,7 @@ impl Ketab {
         if count == 0 {
             return;
         }
+        self.clear_selection();
         let v = value.clamp(0.0, 1.0);
         if self.is_flow() {
             let view_rect = self.view_rect;
@@ -5483,6 +5546,7 @@ impl Ketab {
                             if ui_kit::icon_button(ui, Icon::CollapseUp, "Collapse toolbar for a bigger reading view", false, in_reader, &colors).clicked() {
                                 self.top_collapsed = true;
                                 self.show_text_settings = false;
+                                self.show_highlighter = false;
                                 ctx.request_repaint();
                             }
                             if ui_kit::icon_button(ui, Icon::Help, "Keyboard shortcuts and help", self.show_help, true, &colors).clicked() {
@@ -5552,7 +5616,7 @@ impl Ketab {
                                 self.pan_mode = !self.pan_mode;
                                 self.context_highlight = None;
                                 self.notify(if self.pan_mode {
-                                    "Pan mode: drag to move the page. Press P or Ctrl+drag to select."
+                                    "Pan mode: drag to move the page. Press P to return to Select mode."
                                 } else {
                                     "Select mode: drag over text to select it. Hold Ctrl to pan."
                                 });
@@ -5819,6 +5883,7 @@ impl Ketab {
         if self.search_hits.is_empty() {
             return;
         }
+        self.clear_selection();
         let idx = self.search_index.min(self.search_hits.len() - 1);
         let hit = self.search_hits[idx].clone();
         self.search_index = idx;
@@ -5845,12 +5910,27 @@ impl Ketab {
             self.clamp_scroll(view);
             self.refresh_current_page(view);
         } else {
-            self.page = page;
-            self.fit = Fit::Page;
             let (pw, ph) = self.page_size_of(page);
-            self.center = egui::vec2(pw * 0.5, ph * 0.5);
-            self.apply_fit(self.view_rect);
-            self.slot.note_interaction(ctx);
+            self.page = page;
+            if doc.kind == crate::book::Kind::Pdf && self.fit == Fit::Free {
+                // Find-in-document keeps the fixed zoom and brings the match
+                // itself into view instead of collapsing to fit-page.
+                let view = self.view_rect;
+                let z = self.zoom.max(1e-5);
+                let vis_w = view.width() / z;
+                let vis_h = view.height() / z;
+                let (hit_x, hit_y) = hit.rects.first().map(|r| ((r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5)).unwrap_or((pw * 0.5, ph * 0.5));
+                let x = if pw <= vis_w { pw * 0.5 } else { hit_x.clamp(vis_w * 0.5, pw - vis_w * 0.5) };
+                let y = if ph <= vis_h { ph * 0.5 } else { hit_y.clamp(vis_h * 0.5, ph - vis_h * 0.5) };
+                self.center = egui::vec2(x, y);
+                self.slot.note_interaction(ctx);
+                self.clamp_pan(view);
+            } else {
+                self.fit = Fit::Page;
+                self.center = egui::vec2(pw * 0.5, ph * 0.5);
+                self.apply_fit(self.view_rect);
+                self.slot.note_interaction(ctx);
+            }
         }
         self.record_progress();
         ctx.request_repaint();
@@ -6181,10 +6261,23 @@ impl Ketab {
         if !self.show_highlighter {
             return;
         }
+        if self.mode != AppMode::Reader || !self.doc.as_ref().is_some_and(|d| d.supports_text_selection()) {
+            self.show_highlighter = false;
+            return;
+        }
         let colors = self.active_colors();
         let selected = self.selection.as_ref().map(|s| s.text().to_owned());
         let top_inset = if Self::is_fullscreen(ctx) { 0.0 } else { crate::title_bar::TITLE_BAR_HEIGHT };
-        let anchor_y = if self.top_collapsed { top_inset + 12.0 } else { top_inset + 94.0 };
+        // Sit below the real (possibly wrapped) toolbar; when collapsed, sit
+        // below the floating restore button instead of covering it. On very
+        // short windows pull the card up just enough to remain fully visible.
+        let desired = if self.top_collapsed {
+            top_inset + 52.0
+        } else {
+            self.top_ui_bottom.max(top_inset + crate::title_bar::TITLE_BAR_HEIGHT) + 8.0
+        };
+        let max_y = (ctx.screen_rect().bottom() - 250.0).max(top_inset + 44.0);
+        let anchor_y = desired.min(max_y);
         let outcome = self.highlighter.show(ctx, &colors, selected.as_deref(), anchor_y);
         if let Some(rgb) = outcome.chosen {
             self.highlighter.select(rgb);
@@ -6313,7 +6406,7 @@ impl Ketab {
             self.pan_mode = !self.pan_mode;
             self.context_highlight = None;
             self.notify(if self.pan_mode {
-                "Pan mode: drag to move the page. Press P or Ctrl+drag to select."
+                "Pan mode: drag to move the page. Press P to return to Select mode."
             } else {
                 "Select mode: drag over text to select it. Hold Ctrl to pan."
             });
@@ -6348,9 +6441,11 @@ impl Ketab {
         } else if self.is_scroll() {
             let step = view.height() * 0.9;
             if k(egui::Key::ArrowDown) || k(egui::Key::Space) || k(egui::Key::PageDown) {
+                self.clear_selection();
                 self.scroll_y += step;
             }
             if k(egui::Key::ArrowUp) || k(egui::Key::PageUp) {
+                self.clear_selection();
                 self.scroll_y -= step;
             }
             if k(egui::Key::ArrowRight) {
@@ -6486,6 +6581,12 @@ impl Ketab {
         }
         if !self.top_collapsed && self.mode == AppMode::Reader && self.show_search && self.doc.is_some() {
             self.search_bar(ctx);
+        }
+        if !ctx.will_discard() {
+            // Available rect now begins exactly below the top panels. Used to
+            // anchor the highlighter below wrapped/tiny toolbars instead of a
+            // hard-coded title-bar offset that overlapped controls.
+            self.top_ui_bottom = ctx.available_rect().top();
         }
         self.status_bar(ctx);
 
@@ -10949,6 +11050,185 @@ mod tests {
             }
             other => panic!("expected EPUB selection, got {other:?}"),
         }
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn pdf_first_open_stays_top_aligned_when_initial_window_resize_lands_next_frame() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let data = temp_data_dir("pdf-top-shrink");
+        let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+        app.fit_window = false;
+        let wide = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
+        let shrunk = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1366.0, 700.0));
+        let _ = headless_frame_in(&ctx, &mut app, wide, vec![], 1.0);
+        let first_view = app.view_rect;
+        let first_page = app.page_screen_rect(first_view, 1.0);
+        assert!((first_page.min.y - (first_view.min.y + 10.0)).abs() < 0.05, "first pass top aligned: {first_page:?} in {first_view:?}");
+        assert!(app.pdf_open_at_top, "still armed for a pending resize");
+        // The automatic window shrink requested on frame one lands on frame two.
+        let _ = headless_frame_in(&ctx, &mut app, shrunk, vec![], 1.05);
+        let second_view = app.view_rect;
+        assert!(second_view.height() < first_view.height() - 50.0, "window really shrank: {first_view:?} -> {second_view:?}");
+        let second_page = app.page_screen_rect(second_view, 1.0);
+        assert!((second_page.min.y - (second_view.min.y + 10.0)).abs() < 0.05, "shrink re-aligns page top to new viewport: {second_page:?} in {second_view:?}");
+        assert!((app.zoom - 1.0).abs() < 1e-6 && app.fit == Fit::Free, "alignment never changes fixed 100%");
+        let _ = headless_frame_in(&ctx, &mut app, shrunk, vec![], 1.1);
+        assert!(!app.pdf_open_at_top, "alignment disarms after a stable pass");
+        // A later user resize must keep the page where it is.
+        let before = app.center;
+        let _ = headless_frame_in(&ctx, &mut app, egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1500.0, 880.0)), vec![], 1.15);
+        assert_eq!(app.center, before, "later resizes never move a fixed-zoom page");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn selection_clears_when_search_scrubber_or_mode_changes_move_away() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(sample_path()), "selection-stale-nav");
+        app.fit_window = false;
+        let mut t = 1.0;
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 803.0));
+        for _ in 0..4 {
+            let _ = headless_frame_in(&ctx, &mut app, view, vec![], t);
+            t += 0.05;
+        }
+        let select_first_words = |ctx: &egui::Context, app: &mut Ketab, t: f64| -> f64 {
+            let from = pdf_word_screen_center(app, 0);
+            let to = pdf_word_screen_center(app, 2);
+            let (next, _) = headless_drag_outputs(ctx, app, from, to, egui::Modifiers::default(), t);
+            assert_eq!(app.selection.as_ref().map(|s| s.text()), Some("Ketab test fixture"));
+            next
+        };
+        assert!(app.selection.is_none());
+        t = select_first_words(&ctx, &mut app, t);
+        // Search jump to the other page must not leave a hidden p.1 selection active.
+        app.show_search = true;
+        app.search_query = "Ketab".into();
+        assert!(app.run_search(&ctx));
+        assert!(app.search_hits.len() >= 2);
+        app.search_index = 1;
+        app.jump_to_current_hit(&ctx);
+        assert!(app.selection.is_none(), "search jump clears the old selection");
+        assert_eq!(app.page, 1);
+        let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        let copy = egui::Event::Key { key: egui::Key::C, physical_key: None, pressed: true, repeat: false, modifiers: ctrl };
+        let output = headless_frame_mods(&ctx, &mut app, vec![copy], t + 0.05, ctrl);
+        assert!(!output_has_fill(&frame, highlighter::selection_color(&app.active_colors())));
+        assert!(copied_texts(&[output]).is_empty(), "Ctrl+C after the jump cannot copy the old page's hidden phrase");
+        t += 0.1;
+
+        // Scrubber jump away from a selected page also clears it.
+        app.close_search(&ctx);
+        app.go_to_document_page(0, &ctx);
+        let _ = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
+        t += 0.05;
+        t = select_first_words(&ctx, &mut app, t);
+        app.apply_scrubber_progress(1.0, app.view_rect, &ctx);
+        assert!(app.selection.is_none(), "scrubber page jump clears selection");
+        assert_eq!(app.page, 1);
+
+        // Scroll selection then switching to Single must not remain active on another page.
+        app.go_to_document_page(0, &ctx);
+        app.set_view_mode(true, &ctx);
+        app.scroll_to_page(0);
+        app.clamp_scroll(app.view_rect);
+        for _ in 0..3 {
+            let _ = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
+            t += 0.05;
+        }
+        let from = pdf_word_screen_center(&app, 0);
+        let to = pdf_word_screen_center(&app, 2);
+        let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        t = next;
+        assert!(app.selection.is_some());
+        app.set_view_mode(false, &ctx);
+        assert!(app.selection.is_none(), "Scroll -> Single clears the old selection");
+        let _ = t;
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn pdf_contents_and_search_jumps_keep_the_readers_fixed_zoom() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(sample_path()), "pdf-nav-keeps-zoom");
+        app.fit_window = false;
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 803.0));
+        let mut t = 1.0;
+        for _ in 0..4 {
+            let _ = headless_frame_in(&ctx, &mut app, view, vec![], t);
+            t += 0.05;
+        }
+        app.apply_zoom_field(1.75, app.view_rect, &ctx);
+        let zoom = app.zoom;
+        assert_eq!(app.fit, Fit::Free);
+        // Contents / Notes / Bookmarks jump to page two.
+        app.go_to_document_page(1, &ctx);
+        assert_eq!(app.page, 1);
+        assert!((app.zoom - zoom).abs() < 1e-6, "Contents jump keeps 175%, not fit-page: {}", app.zoom);
+        assert_eq!(app.fit, Fit::Free);
+        let top_checked = app.page_screen_rect(app.view_rect, 1.0);
+        assert!(top_checked.min.x <= app.view_rect.max.x && top_checked.max.x >= app.view_rect.min.x, "page visible after jump");
+
+        // Find-in-document jumps back to page one, keeps the same zoom and makes the match visible.
+        app.show_search = true;
+        app.search_query = "one".into();
+        assert!(app.run_search(&ctx));
+        let hit = app.search_hits[0].clone();
+        assert_eq!(hit.page, 0);
+        app.search_index = 0;
+        app.jump_to_current_hit(&ctx);
+        assert_eq!(app.page, 0);
+        assert!((app.zoom - zoom).abs() < 1e-6, "search jump keeps the fixed zoom: {}", app.zoom);
+        assert_eq!(app.fit, Fit::Free);
+        let _ = headless_frame_in(&ctx, &mut app, view, vec![], t);
+        let page_rect = app.page_screen_rect(app.view_rect, 1.0);
+        let (pw, ph) = app.page_size();
+        let z = app.zoom;
+        let r = hit.rects[0];
+        let hit_center = egui::pos2(page_rect.min.x + (r[0] + r[2]) * 0.5 / pw * page_rect.width(), page_rect.min.y + (r[1] + r[3]) * 0.5 / ph * page_rect.height());
+        assert!(
+            app.view_rect.contains(hit_center),
+            "match lies inside the viewport after search jump: hit_center {hit_center:?}, view {:?}, page_rect {page_rect:?}, center {:?}, hit rect {r:?}, page {pw}x{ph}, z {z}",
+            app.view_rect, app.center
+        );
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn highlighter_palette_sits_below_the_real_toolbar_and_below_the_restore_pill() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(rtl_book_path()), "palette-anchor");
+        app.fit_window = false;
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1150.0, 880.0));
+        let mut t = 1.0;
+        for _ in 0..4 {
+            let _ = headless_frame_in(&ctx, &mut app, screen, vec![], t);
+            t += 0.05;
+        }
+        app.show_highlighter = true;
+        let _ = headless_frame_in(&ctx, &mut app, screen, vec![], t);
+        t += 0.05;
+        let _ = headless_frame_in(&ctx, &mut app, screen, vec![], t);
+        let palette = ctx.memory(|m| m.area_rect(egui::Id::new("ketab-highlighter-palette"))).expect("palette laid out");
+        assert!(app.top_ui_bottom > 100.0, "real toolbar bottom measured: {}", app.top_ui_bottom);
+        assert!(palette.top() >= app.top_ui_bottom + 4.0, "palette sits below wrapped toolbar instead of covering it: palette {palette:?}, toolbar bottom {}", app.top_ui_bottom);
+        assert!(palette.bottom() <= screen.bottom() && palette.right() <= screen.right(), "palette fits the window: {palette:?}");
+
+        // With the toolbar collapsed, H can still open the palette; it must sit below the only restore button.
+        app.top_collapsed = true;
+        let _ = headless_frame_in(&ctx, &mut app, screen, vec![], t);
+        t += 0.05;
+        let _ = headless_frame_in(&ctx, &mut app, screen, vec![], t);
+        let palette_collapsed = ctx.memory(|m| m.area_rect(egui::Id::new("ketab-highlighter-palette"))).expect("collapsed palette laid out");
+        let restore = ctx.memory(|m| m.area_rect(egui::Id::new("ketab-restore-toolbar"))).expect("restore pill laid out");
+        assert!(palette_collapsed.top() >= restore.bottom() + 4.0, "palette clears restore control: palette {palette_collapsed:?}, restore {restore:?}");
+        assert!(palette_collapsed.bottom() <= screen.bottom(), "collapsed palette fits window: {palette_collapsed:?}");
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
