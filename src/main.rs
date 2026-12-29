@@ -27,6 +27,7 @@ mod raster;
 mod search;
 mod settings;
 mod theme;
+mod text;
 mod text_settings;
 mod tiles;
 mod title_bar;
