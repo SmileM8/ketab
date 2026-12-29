@@ -82,20 +82,75 @@ impl PdfHighlightRect {
     }
 }
 
-/// Read highlight entries one by one. A future anchor kind (or one damaged
-/// entry) is skipped instead of failing deserialization of the whole
-/// annotations file and hiding the user's notes and bookmarks.
-fn deserialize_highlights_tolerant<'de, D>(deserializer: D) -> Result<Vec<Highlight>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let raw = serde_json::Value::deserialize(deserializer)?;
-    Ok(raw
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| serde_json::from_value::<Highlight>(entry.clone()).ok())
-        .collect())
+/// Highlight entries for one document: known marks plus any raw entries this
+/// version does not understand (for example a future "handwriting" anchor).
+///
+/// Reading is entry-by-entry so one unknown or damaged highlight can never
+/// hide notes, bookmarks or other highlights. Unknown JSON entries are kept
+/// verbatim and written back on save, so opening a newer library in an older
+/// build and adding a note does not destroy data the newer build wrote.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StoredHighlights {
+    known: Vec<Highlight>,
+    unknown: Vec<serde_json::Value>,
+}
+
+impl StoredHighlights {
+    pub fn is_empty(&self) -> bool {
+        self.known.is_empty() && self.unknown.is_empty()
+    }
+}
+
+impl From<Vec<Highlight>> for StoredHighlights {
+    fn from(known: Vec<Highlight>) -> Self {
+        Self { known, unknown: Vec::new() }
+    }
+}
+
+impl std::ops::Deref for StoredHighlights {
+    type Target = Vec<Highlight>;
+    fn deref(&self) -> &Self::Target {
+        &self.known
+    }
+}
+
+impl std::ops::DerefMut for StoredHighlights {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.known
+    }
+}
+
+impl Serialize for StoredHighlights {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let mut seq = serializer.serialize_seq(Some(self.known.len() + self.unknown.len()))?;
+        for h in &self.known {
+            seq.serialize_element(h)?;
+        }
+        for raw in &self.unknown {
+            seq.serialize_element(raw)?;
+        }
+        seq.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for StoredHighlights {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        let mut stored = Self::default();
+        if let Some(entries) = raw.as_array() {
+            for entry in entries {
+                if entry.is_null() {
+                    continue;
+                }
+                match serde_json::from_value::<Highlight>(entry.clone()) {
+                    Ok(highlight) => stored.known.push(highlight),
+                    Err(_) => stored.unknown.push(entry.clone()),
+                }
+            }
+        }
+        Ok(stored)
+    }
 }
 
 /// What a persistent highlight is attached to.
@@ -157,8 +212,8 @@ pub struct DocAnnotations {
     pub bookmark_contexts: BTreeMap<usize, MarkContext>,
     /// Colour highlights in creation order. Additive: files written before
     /// highlighting existed simply have no `highlights` key.
-    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "deserialize_highlights_tolerant")]
-    pub highlights: Vec<Highlight>,
+    #[serde(skip_serializing_if = "StoredHighlights::is_empty")]
+    pub highlights: StoredHighlights,
 }
 
 impl DocAnnotations {
@@ -1743,7 +1798,8 @@ mod tests {
                         color: [4, 5, 6],
                         anchor: HighlightAnchor::Epub(EpubHighlightRange { start_word: 2, start_offset: 1, end_word: 2, end_offset: 1 }),
                     },
-                ],
+                ]
+                .into(),
                 ..DocAnnotations::default()
             },
         );
@@ -1782,19 +1838,27 @@ mod tests {
             }
         }"#;
         fs::write(&path, json).unwrap();
-        let store = AnnotationStore::load_from(&path);
+        let mut store = AnnotationStore::load_from(&path);
         assert_eq!(store.note("book", 0), "Keep my notes");
         assert_eq!(store.bookmarks("book"), vec![2]);
         assert_eq!(store.note("wrong-shape", 1), "Still loaded");
         assert!(store.highlights("wrong-shape").is_empty());
-        let hs = store.highlights("book");
+        let hs = store.highlights("book").to_vec();
         assert_eq!(hs.len(), 2);
         assert_eq!(hs[0].id, 4);
         assert_eq!(hs[1].id, 6);
-        // Saving the repaired store keeps the good entries and future-proof notes.
+        // Saving keeps good known entries and round-trips future/unknown
+        // entries verbatim, even when the user adds another note meanwhile.
+        assert!(store.set_note("book", 1, "A new note from an older build"));
         store.save_to(&path).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let raw_highlights = saved["documents"]["book"]["highlights"].as_array().expect("highlights remain an array");
+        assert_eq!(raw_highlights.len(), 5, "2 known + 3 unknown entries round-tripped");
+        assert!(raw_highlights.iter().any(|h| h["anchor"]["kind"] == "handwriting" && h["id"] == 5), "future handwriting highlight preserved verbatim");
+        assert!(raw_highlights.iter().any(|h| h["color"] == "pink"), "malformed entry from another writer is not silently deleted");
         let again = AnnotationStore::load_from(&path);
-        assert_eq!(again.highlights("book"), hs);
+        assert_eq!(again.highlights("book"), hs.as_slice());
         assert_eq!(again.note("book", 0), "Keep my notes");
+        assert_eq!(again.note("book", 1), "A new note from an older build");
     }
 }
