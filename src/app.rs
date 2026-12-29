@@ -629,6 +629,11 @@ pub struct Ketab {
     view_state: ViewState,
     pdf_zoom_dirty: bool,
     pdf_zoom_changed_at: Option<Instant>,
+    /// A freshly opened/restored single-page PDF at a fixed zoom should start
+    /// at the top of its page (with breathing room) once the real viewport is
+    /// known, instead of centring a page taller than the window and hiding its
+    /// opening lines. Consumed by the first viewer frame.
+    pdf_open_at_top: bool,
     doc_panel: DocPanelUi,
     toc: Vec<TocEntry>,
     // Scrubber & page navigation overlay.
@@ -757,6 +762,7 @@ impl Ketab {
             view_state: ViewState::load_in(&data_dir),
             pdf_zoom_dirty: false,
             pdf_zoom_changed_at: None,
+            pdf_open_at_top: false,
             doc_panel: DocPanelUi::new(),
             toc: Vec::new(),
             scrubber: Scrubber::new(),
@@ -1258,6 +1264,7 @@ impl Ketab {
             let (pw, ph) = self.page_size_of(self.page);
             self.center = egui::vec2(pw * 0.5, ph * 0.5);
         }
+        self.pdf_open_at_top = single_pdf;
 
         self.error = None;
         self.message.clear();
@@ -1335,8 +1342,10 @@ impl Ketab {
                 // The reload itself never writes or overwrites the stored zoom.
                 self.zoom = self.view_state.zoom(&self.doc_key).unwrap_or(1.0);
                 self.fit = Fit::Free;
+                self.pdf_open_at_top = true;
             } else {
                 self.fit = Fit::Page;
+                self.pdf_open_at_top = false;
             }
             self.view_size = egui::Vec2::ZERO;
         }
@@ -4521,6 +4530,25 @@ impl Ketab {
         }
         if view.width() < 8.0 || view.height() < 8.0 {
             return;
+        }
+        // Toolbar capsules may request a measuring pass; only trust the final
+        // pass's viewport when aligning a newly opened PDF.
+        if self.pdf_open_at_top && !ctx.will_discard() {
+            if self.fit == Fit::Free && self.doc.as_ref().is_some_and(|d| d.kind == crate::book::Kind::Pdf) {
+                let (pw, ph) = self.page_size();
+                let z = self.zoom.max(1e-5);
+                let vis_w = view.width() / z;
+                let vis_h = view.height() / z;
+                // A page smaller than the viewport stays centred; a larger page
+                // starts at its top-left with a small, zoom-compensated margin
+                // so the title and first lines are visible at 100% (and at any
+                // restored percentage) without changing that percentage.
+                let margin = 10.0 / z;
+                self.center.x = if pw <= vis_w { pw * 0.5 } else { (vis_w * 0.5 - margin).max(0.0) };
+                self.center.y = if ph <= vis_h { ph * 0.5 } else { (vis_h * 0.5 - margin).max(0.0) };
+                self.clamp_pan(view);
+            }
+            self.pdf_open_at_top = false;
         }
 
         let had_view = self.view_size.x > 0.0 && self.view_size.y > 0.0;
@@ -9586,7 +9614,7 @@ mod tests {
     }
 
     #[test]
-    fn pdf_first_open_is_actual_100_percent_centered_and_resize_never_refits() {
+    fn pdf_first_open_is_actual_100_percent_top_aligned_and_resize_never_refits() {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(1.0);
         let mut app = app_with(Some(sample_path()), "pdf-zoom-first");
@@ -9597,7 +9625,7 @@ mod tests {
         // `open_path_inner` itself must choose fixed 100%, before any frame.
         assert_eq!(app.fit, Fit::Free, "a new PDF opens as a fixed zoom, never fit-to-window");
         assert!((app.zoom - 1.0).abs() < 1e-6, "a new PDF opens at actual 100%, got {}", app.zoom);
-        assert_eq!(app.center, egui::vec2(pw * 0.5, ph * 0.5), "the page is centred");
+        assert_eq!(app.center, egui::vec2(pw * 0.5, ph * 0.5), "before layout the page starts centred");
 
         // Real egui frames at a typical window: the first `apply_fit` must not run.
         let screen = pdf_screen();
@@ -9607,7 +9635,21 @@ mod tests {
         assert!(fit_page < 0.9, "fixture must be larger than the viewport at 100% for this test: fit {fit_page}");
         assert_eq!(app.fit, Fit::Free);
         assert!((app.zoom - 1.0).abs() < 1e-6, "the first viewer frame must not auto-fit a PDF: zoom {}", app.zoom);
-        assert_eq!(app.center, egui::vec2(pw * 0.5, ph * 0.5), "page stays centred after layout");
+        // A portrait PDF is taller than the viewer at 100%: show its top with
+        // a small breathing margin rather than centring the middle of the page.
+        let vis_w = app.view_rect.width();
+        let vis_h = app.view_rect.height();
+        let expected = egui::vec2(
+            if pw <= vis_w { pw * 0.5 } else { (vis_w * 0.5 - 10.0).max(0.0) },
+            if ph <= vis_h { ph * 0.5 } else { (vis_h * 0.5 - 10.0).max(0.0) },
+        );
+        assert!((app.center.x - expected.x).abs() < 1e-3 && (app.center.y - expected.y).abs() < 1e-3, "first frame aligns a tall page to the top: {:?} vs {:?}", app.center, expected);
+        let screen_rect_for = |app: &Ketab| app.page_screen_rect(app.view_rect, 1.0);
+        let page_rect = screen_rect_for(&app);
+        assert!((page_rect.min.y - (app.view_rect.min.y + 10.0)).abs() < 0.01, "page top sits 10pt below the viewer top: {:?} in {:?}", page_rect, app.view_rect);
+        assert!(page_rect.min.x >= app.view_rect.min.x, "wide/tall page does not start off the left edge");
+        let first_line_y = page_rect.min.y + (61.0 / ph) * page_rect.height();
+        assert!(first_line_y > app.view_rect.min.y + 20.0, "the first line is visible on open: {first_line_y} vs {:?}", app.view_rect);
 
         // Resizing the window (larger, then much smaller) never refits the fixed 100%.
         let mut t = t;
@@ -9616,7 +9658,7 @@ mod tests {
             t = pump_frames(&ctx, &mut app, screen, t, 3);
             assert_eq!(app.fit, Fit::Free);
             assert!((app.zoom - 1.0).abs() < 1e-6, "resize to {size:?} must not refit away from 100%: zoom {}", app.zoom);
-            assert_eq!(app.center, egui::vec2(pw * 0.5, ph * 0.5), "page stays centred after resize to {size:?}");
+            assert_eq!(app.center, expected, "fixed 100% page keeps its position after resize to {size:?}");
         }
         assert!(app.view_state.zoom(&app.doc_key).is_none(), "merely opening and resizing never remembers a zoom");
         assert!(!app.pdf_zoom_dirty);
