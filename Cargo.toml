@@ -17,8 +17,9 @@ winresource = "0.1.34"
 
 [dependencies]
 # Only the OpenGL (glow) backend is compiled in: it runs on old GPUs and needs
-# no Vulkan/DX12, which also keeps the binary small.
-eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+# no Vulkan/DX12, which also keeps the binary small. x11/wayland provide the
+# winit backends needed to build and run on Linux.
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "ico", "tiff", "tga", "hdr", "dds", "pnm"] }
 flate2 = "1"
 ab_glyph = "0.2"
