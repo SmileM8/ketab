@@ -1446,6 +1446,20 @@ impl Ketab {
         }
         if self.is_flow() {
             if let Some(st) = self.flow_state.as_ref() {
+                // With a camera that can position the reading focus line
+                // (single-column at any zoom, or magnified parallel columns),
+                // read the passage actually under that focus line. The stored
+                // cursor may predate a pointer-focal zoom, which by design
+                // does not replace the logical cursor; anchoring a font
+                // change to that stale cursor would jump away from what the
+                // reader is looking at. A fitted parallel spread shows the
+                // whole row at once, so it keeps its turn/jump cursor token.
+                let fitted_spread = st.layout.columns > 1 && self.zoom <= st.fit_zoom + 1e-4;
+                if !fitted_spread {
+                    if let Some(live) = self.flow_cursor_from_view(st, self.view_rect) {
+                        return Some(live.token);
+                    }
+                }
                 if let Some(cursor) = st.cursor.as_ref() {
                     return Some(cursor.token.clone());
                 }
@@ -2995,7 +3009,8 @@ impl Ketab {
         }
         let columns = self.settings.flow_columns.clamp(1, 8);
         let effective_padding = self.settings.flow_side_padding.clamp(0, 100);
-        let Some((columns_before, padding_before, width_before, height_before, token)) = self.flow_state.as_ref().map(|st| {
+        let anchor = self.current_epub_anchor();
+        let Some((columns_before, padding_before, width_before, height_before, stored_token)) = self.flow_state.as_ref().map(|st| {
             (
                 st.columns,
                 st.side_padding,
@@ -3014,7 +3029,7 @@ impl Ketab {
             || (view.width() - width_before).abs() > 0.5
             || (view.height() - height_before).abs() > 0.5;
         if shape_changed && view.width() >= 60.0 && view.height() >= 60.0 {
-            self.flow_reflow(view, token, Some(self.page));
+            self.flow_reflow(view, anchor.or(stored_token), Some(self.page));
         }
     }
 
@@ -3097,10 +3112,7 @@ impl Ketab {
         }
         self.clear_selection();
         let view = self.view_rect;
-        let token = self
-            .flow_state
-            .as_ref()
-            .and_then(|st| st.cursor.as_ref().map(|c| c.token.clone()));
+        let token = self.current_epub_anchor();
         self.settings.flow_columns = n;
         self.mark_settings_changed(Instant::now());
         self.flow_wheel_accum = 0.0;
@@ -6245,10 +6257,7 @@ impl Ketab {
                 // Padding-only edit: reflow every Flow column count immediately
                 // around the current passage; no EPUB reload is needed.
                 let view = self.view_rect;
-                let token = self
-                    .flow_state
-                    .as_ref()
-                    .and_then(|st| st.cursor.as_ref().map(|c| c.token.clone()));
+                let token = self.current_epub_anchor();
                 self.flow_reflow(view, token, Some(self.page));
             }
         }
@@ -7832,6 +7841,274 @@ mod tests {
         assert_eq!(flow_ptr(&app), typo_ptr);
         assert_eq!(app.flow_state.as_ref().unwrap().cursor, typo_cursor);
         assert_eq!(app.page, typo_page);
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn flow_typography_follows_the_live_reading_focus_after_pointer_zoom() {
+        for columns in [1usize, 3] {
+            let ctx = egui::Context::default();
+            let mut app = flow_app(&format!("flow-typo-live-focus-{columns}"));
+            let view = app.view_rect;
+            app.set_flow_columns(columns, &ctx);
+            app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+            let fit = app.flow_state.as_ref().unwrap().fit_zoom;
+            // A pointer-focal zoom (the Ctrl+wheel/pinch path) keeps the world
+            // point under the pointer fixed but intentionally leaves the
+            // logical cursor alone. The passage at the reading focus line is
+            // now a different one than the stored cursor.
+            let pointer = egui::pos2(view.center().x, view.min.y + 24.0);
+            app.flow_zoom_at(fit * 2.5, Some(pointer), view, &ctx);
+            let st = app.flow_state.as_ref().unwrap();
+            let stored = st.cursor.clone().expect("stored cursor from the jump");
+            let live = app.flow_cursor_from_view(st, view).expect("live passage at the reading focus line");
+            assert_ne!(stored.token, live.token, "{columns} columns: pointer-focal zoom moves a different passage under the reading focus line");
+            let before_rect = flow_pos_rect(&app, view, live.pos).expect("live passage is on the active row");
+            assert!(before_rect.intersect(view).width() > 1.0 && before_rect.intersect(view).height() > 1.0);
+            let zoom_before = app.zoom;
+            let epoch_before = app.epoch;
+            let focus_y = view.min.y + view.height() * FLOW_ANCHOR_FRAC;
+
+            // The anchor used by a typography change is the live focus passage.
+            assert_eq!(app.current_epub_anchor().as_deref(), Some(live.token.as_str()));
+            app.settings.font.family = "mono".into();
+            app.apply_typography(&ctx);
+
+            assert!(app.is_flow());
+            assert!(app.epoch > epoch_before, "typography publishes fresh tiles");
+            assert!((app.zoom - zoom_before).abs() < 1e-4, "{columns} columns: custom physical zoom survives the font change");
+            assert!(app.flow_zoom_custom);
+            let st = app.flow_state.as_ref().unwrap();
+            let cursor = st.cursor.as_ref().expect("font change relocated the live passage");
+            assert_eq!(cursor.token, live.token, "{columns} columns: anchored token is the passage that was at the reading focus, not the stale pre-zoom cursor");
+            assert_eq!(Some(cursor.pos), st.layout.locate_anchor(&live.token), "{columns} columns: cursor position matches the reflowed token");
+            assert_eq!(app.page, cursor.pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
+            let after_rect = flow_pos_rect(&app, view, cursor.pos).expect("anchored passage is on the active row after reflow");
+            let visible = after_rect.intersect(view);
+            assert!(visible.width() > 1.0 && visible.height() > 1.0, "{columns} columns: anchored passage remains visible: {after_rect:?} in {view:?}");
+            assert!(
+                (after_rect.min.y - focus_y).abs() < 1.0,
+                "{columns} columns: the anchored passage returns to the reading focus line ({focus_y}), got {}",
+                after_rect.min.y
+            );
+            let _ = std::fs::remove_dir_all(&app.data_dir);
+        }
+    }
+
+    #[test]
+    fn changing_font_in_flow_ui_keeps_the_passage_at_the_reading_focus() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(book_path()), "flow-typo-live-ui");
+        let mut t = 1.0;
+        for _ in 0..5 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        // Enter Flow through the real toolbar button.
+        let output = headless_frame_out(&ctx, &mut app, vec![], t);
+        t += 0.05;
+        let flow_pos = *text_centers(&output, "Flow").first().expect("Flow label");
+        t = headless_click(&ctx, &mut app, flow_pos, t);
+        for _ in 0..4 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        assert!(app.is_flow());
+        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+        headless_frame(&ctx, &mut app, vec![], t);
+        t += 0.05;
+        let view = app.view_rect;
+        let fit = app.flow_state.as_ref().unwrap().fit_zoom;
+        // Real Ctrl+wheel zoom at a pointer near the top of the page: this is
+        // the pointer-focal zoom path that leaves the logical cursor behind.
+        let pointer = egui::pos2(view.center().x, view.min.y + 24.0);
+        headless_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(pointer)], t);
+        t += 0.05;
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        headless_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 420.0),
+                modifiers: ctrl,
+            }],
+            t,
+        );
+        t += 0.05;
+        // The zoom gesture settles over the following frames; let it finish so
+        // the recorded zoom is the steady value before the font change.
+        let mut settled_zoom = app.zoom;
+        for _ in 0..20 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+            if (app.zoom - settled_zoom).abs() < 1e-6 {
+                break;
+            }
+            settled_zoom = app.zoom;
+        }
+        let view = app.view_rect;
+        let zoom_before = app.zoom;
+        assert!(zoom_before > fit * 1.8, "real Ctrl+wheel magnified the camera: {zoom_before} vs fit {fit}");
+        assert!(app.flow_zoom_custom);
+        let (stored_token, live_token, live_pos) = {
+            let st = app.flow_state.as_ref().unwrap();
+            let stored = st.cursor.clone().expect("cursor from the jump").token;
+            let live = app.flow_cursor_from_view(st, view).expect("passage at the reading focus line");
+            (stored, live.token, live.pos)
+        };
+        assert_ne!(stored_token, live_token, "pointer-focal zoom moved the focus line to another passage");
+        let before_rect = flow_pos_rect(&app, view, live_pos).expect("live passage visible before the font change");
+        assert!(before_rect.intersect(view).width() > 1.0 && before_rect.intersect(view).height() > 1.0);
+        let epoch_before = app.epoch;
+        let focus_y = view.min.y + view.height() * FLOW_ANCHOR_FRAC;
+
+        // Open the real Text settings popup, open its font-family combo and
+        // choose the installed Monospace family with real pointer clicks.
+        let output = headless_frame_out(&ctx, &mut app, vec![], t);
+        t += 0.05;
+        let text_btn = *text_centers(&output, "Text settings").first().expect("Text settings toolbar label");
+        t = headless_click(&ctx, &mut app, text_btn, t);
+        for _ in 0..5 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        assert!(app.show_text_settings, "Text settings popup is open");
+        let output = headless_frame_out(&ctx, &mut app, vec![], t);
+        t += 0.05;
+        let combo = *text_centers(&output, "Serif").first().expect("font combo");
+        t = headless_click(&ctx, &mut app, combo, t);
+        for _ in 0..2 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        let output = headless_frame_out(&ctx, &mut app, vec![], t);
+        t += 0.05;
+        let mono = *text_centers(&output, "Monospace").first().expect("Monospace item");
+        t = headless_click(&ctx, &mut app, mono, t);
+        assert_eq!(app.settings.font.family, "mono", "clicking the real font item selects Monospace");
+        assert!(app.typography_dirty_since.is_some(), "font selection schedules the typography reflow");
+        assert!(app.flow_state.is_some(), "Flow stays active while the font change is pending");
+        // Let the 220 ms debounce fire on the next real UI frame without
+        // sleeping the test: age only the pending timestamp.
+        app.typography_dirty_since = Some(Instant::now() - Duration::from_millis(500));
+        for _ in 0..4 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+            if app.typography_dirty_since.is_none() {
+                break;
+            }
+        }
+        assert!(app.typography_dirty_since.is_none(), "idle UI frame applied the typography");
+        assert_eq!(app.font_label, "Monospace", "the new family was resolved and applied");
+        assert!(app.epoch > epoch_before, "font change reflowed the EPUB");
+        assert!(app.is_flow(), "Flow mode survived the font change");
+        assert!((app.zoom - zoom_before).abs() < 1e-4, "custom Flow zoom is preserved across the font change: {zoom_before} -> {}", app.zoom);
+        assert!(app.flow_zoom_custom);
+        let st = app.flow_state.as_ref().unwrap();
+        let cursor = st.cursor.as_ref().expect("cursor after font change");
+        assert_eq!(cursor.token, live_token, "font change anchors the passage that was at the reading focus line, not the stale pre-zoom cursor");
+        assert_eq!(Some(cursor.pos), st.layout.locate_anchor(&live_token), "cursor position matches the reflowed canonical token");
+        assert_eq!(app.page, cursor.pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
+        let after_rect = flow_pos_rect(&app, view, cursor.pos).expect("anchored passage is on the active row");
+        let visible = after_rect.intersect(view);
+        assert!(visible.width() > 1.0 && visible.height() > 1.0, "anchored passage stays visible after the UI font change: {after_rect:?} in {view:?}");
+        assert!(
+            (after_rect.min.y - focus_y).abs() < 1.0,
+            "anchored passage sits at the reading focus line ({focus_y}), got {}",
+            after_rect.min.y
+        );
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn optional_font_selection_in_flow_keeps_the_reading_focus_after_zoom() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(book_path()), "flow-optional-focus");
+        let mut t = 1.0;
+        for _ in 0..5 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        let output = headless_frame_out(&ctx, &mut app, vec![], t);
+        t += 0.05;
+        let flow_pos = *text_centers(&output, "Flow").first().expect("Flow label");
+        t = headless_click(&ctx, &mut app, flow_pos, t);
+        for _ in 0..4 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        assert!(app.is_flow());
+        app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+        headless_frame(&ctx, &mut app, vec![], t);
+        t += 0.05;
+        let view = app.view_rect;
+        let fit = app.flow_state.as_ref().unwrap().fit_zoom;
+        let pointer = egui::pos2(view.center().x, view.min.y + 24.0);
+        headless_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(pointer)], t);
+        t += 0.05;
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        headless_frame(
+            &ctx,
+            &mut app,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 420.0),
+                modifiers: ctrl,
+            }],
+            t,
+        );
+        t += 0.05;
+        // Let egui's zoom gesture finish smoothing before recording zoom.
+        let mut settled_zoom = app.zoom;
+        for _ in 0..20 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+            if (app.zoom - settled_zoom).abs() < 1e-6 {
+                break;
+            }
+            settled_zoom = app.zoom;
+        }
+        let view = app.view_rect;
+        let zoom_before = app.zoom;
+        assert!(zoom_before > fit * 1.8 && app.flow_zoom_custom);
+        let (stored_token, live_token, live_pos) = {
+            let st = app.flow_state.as_ref().unwrap();
+            let stored = st.cursor.clone().expect("cursor from the jump").token;
+            let live = app.flow_cursor_from_view(st, view).expect("live reading focus passage");
+            (stored, live.token, live.pos)
+        };
+        assert_ne!(stored_token, live_token);
+        let before_rect = flow_pos_rect(&app, view, live_pos).unwrap();
+        assert!(before_rect.intersect(view).height() > 1.0);
+        let epoch_before = app.epoch;
+        let focus_y = view.min.y + view.height() * FLOW_ANCHOR_FRAC;
+
+        // Optional downloadable family selected through the real worker path,
+        // with a local fixture transport (never the network).
+        app.start_optional_font_download_with("lora", true, OptionalFixtureTransport::new("lora", None, Duration::from_millis(5)), &ctx);
+        assert_eq!(app.pending_font_select.as_deref(), Some("lora"));
+        let done = pump_optional_download(&ctx, &mut app, |app| !app.font_downloads.is_active() && app.settings.font.family == "lora");
+        assert!(done, "fixture download completed and selected Lora");
+        assert_eq!(app.font_label, "Lora");
+        assert!(app.epoch > epoch_before, "selecting the downloaded font reflowed the EPUB");
+        assert!(app.is_flow(), "Flow stays active after the optional font is applied");
+        assert!((app.zoom - zoom_before).abs() < 1e-4, "custom zoom survives the downloaded font selection: {zoom_before} -> {}", app.zoom);
+        assert!(app.flow_zoom_custom);
+        let st = app.flow_state.as_ref().expect("Flow layout after optional font apply");
+        let cursor = st.cursor.as_ref().expect("cursor after optional font apply");
+        assert_eq!(cursor.token, live_token, "downloaded font selection anchors the passage at the reading focus line, not the stale cursor");
+        assert_eq!(Some(cursor.pos), st.layout.locate_anchor(&live_token));
+        let after_rect = flow_pos_rect(&app, view, cursor.pos).expect("anchored passage on the active row");
+        let visible = after_rect.intersect(view);
+        assert!(visible.width() > 1.0 && visible.height() > 1.0, "passage remains visible after optional font selection");
+        assert!(
+            (after_rect.min.y - focus_y).abs() < 1.0,
+            "downloaded font selection returns the passage to the reading focus line ({focus_y}), got {}",
+            after_rect.min.y
+        );
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
