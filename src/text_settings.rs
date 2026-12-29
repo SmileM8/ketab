@@ -1,7 +1,7 @@
 //! Dedicated compact "Text settings" popup for quick EPUB typography tuning.
 //!
-//! The popup edits `AppSettings::font` and the outer Flow padding (for every
-//! column count and both axes) in place and reports what happened through
+//! The popup edits `AppSettings::font` and the Flow line-width freedom in
+//! place and reports what happened through
 //! [`TextSettingsOutcome`]. It never saves, reflows or touches files: the
 //! caller owns those side effects.
 //! The window fade is UI-only state kept in [`TextSettingsUi`] and is
@@ -10,7 +10,7 @@
 use crate::font_download::{DownloadProgress, FontDownloads};
 use crate::fonts::{builtin_label, format_size, is_builtin_key, is_installed, OPTIONAL_FONTS, GENERIC_FONTS};
 use crate::settings::{
-    clamp_finite, AppSettings, CustomFont, DEFAULT_FLOW_SIDE_PADDING, MAX_FLOW_SIDE_PADDING, MIN_FLOW_SIDE_PADDING,
+    clamp_finite, AppSettings, CustomFont, DEFAULT_FLOW_WIDTH, MAX_FLOW_WIDTH, MIN_FLOW_WIDTH,
 };
 use crate::theme::{luma, mix_rgb, ThemeColors};
 use eframe::egui;
@@ -48,7 +48,7 @@ const COMPACT_ITEM_SPACING_Y: f32 = 3.5;
 /// Outer width: content + frame padding + border on both sides.
 const POPUP_WIDTH: f32 = CONTENT_WIDTH + 2.0 * (12.0 + 1.0);
 /// Measured egui 0.31 outer heights, rounded up, with and without a status
-/// line. The Flow padding row and its help caption are included: without a
+/// line. The Flow width row and its help caption are included: without a
 /// status line the popup is ~370.7 pt tall and with one ~398.7 pt, so on the
 /// 420 pt minimum-height window it slides up to keep a bottom margin.
 const POPUP_HEIGHT: f32 = 372.0;
@@ -56,7 +56,7 @@ const POPUP_HEIGHT_WITH_STATUS: f32 = 400.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TextSettingsOutcome {
-    /// Any font setting or the Flow padding changed; the caller should
+    /// Any font setting or the Flow width changed; the caller should
     /// save settings.
     pub changed: bool,
     /// Family, size, line/letter/paragraph spacing changed; reflow the EPUB.
@@ -245,11 +245,11 @@ impl TextSettingsUi {
                 caption(ui, colors, "EPUB text reflows as you adjust. PDFs keep their layout.");
 
                 divider(ui, colors);
-                // Flow padding is a text-layout geometry setting, not typography:
-                // every Flow column count and axis scales its outer margins
-                // without changing glyphs or the fixed internal gutters.
-                edited |= percent_row(ui, colors, "Flow padding", &mut draft.flow_side_padding, MIN_FLOW_SIDE_PADDING, MAX_FLOW_SIDE_PADDING);
-                caption(ui, colors, "All Flow columns: lower padding = wider columns and thinner margins; 0% = edge-to-edge full screen. Default 100%.");
+                // Flow width is a layout-geometry setting, not typography: it
+                // widens lines by thinning margins/gutters and merging parallel
+                // columns up to one full-page column at 100%.
+                edited |= percent_row(ui, colors, "Flow width", &mut draft.flow_width, MIN_FLOW_WIDTH, MAX_FLOW_WIDTH);
+                caption(ui, colors, "Higher % = longer Flow lines, thinner margins and fewer columns; 100% = one edge-to-edge full-page column. Default 0%.");
                 // Fade is bound to UI-only state and deliberately excluded from `edited`.
                 let _fade_changed = percent_row(ui, colors, "Fade window", &mut self.fade_percent, MIN_FADE_PERCENT, MAX_FADE_PERCENT);
 
@@ -338,8 +338,8 @@ struct TypographyDraft {
     line_spacing: f32,
     letter_spacing: f32,
     paragraph_spacing: f32,
-    /// Outer Flow padding for every column count and axis, 0..=100 percent.
-    flow_side_padding: u8,
+    /// Flow line-width freedom, 0..=100 percent (0 = classic Flow columns).
+    flow_width: u8,
 }
 
 impl TypographyDraft {
@@ -354,7 +354,7 @@ impl TypographyDraft {
             line_spacing: clamp_finite(font.line_spacing, 1.0, 2.6, DEFAULT_LINE_SPACING),
             letter_spacing: clamp_finite(font.letter_spacing, -1.0, 4.0, DEFAULT_LETTER_SPACING),
             paragraph_spacing: clamp_finite(font.paragraph_spacing, 0.0, 32.0, DEFAULT_PARAGRAPH_SPACING),
-            flow_side_padding: settings.flow_side_padding.clamp(MIN_FLOW_SIDE_PADDING, MAX_FLOW_SIDE_PADDING),
+            flow_width: settings.flow_width.clamp(MIN_FLOW_WIDTH, MAX_FLOW_WIDTH),
         }
     }
 }
@@ -363,8 +363,8 @@ fn nearly_equal(a: f32, b: f32) -> bool { (a - b).abs() < EPSILON }
 
 /// Applies an edited draft, clamping every number and accepting only installed
 /// families. Returns changed flags only for real differences. `changed` also
-/// covers Flow padding; `typography_changed` never does, because padding
-/// changes the column geometry, not the type.
+/// covers Flow width; `typography_changed` never does, because width changes
+/// the column geometry, not the type.
 fn apply_changes(settings: &mut AppSettings, draft: &TypographyDraft) -> TextSettingsOutcome {
     let mut typography_changed = false;
     let font = &mut settings.font;
@@ -378,12 +378,12 @@ fn apply_changes(settings: &mut AppSettings, draft: &TypographyDraft) -> TextSet
         font.family = draft.family.clone();
         typography_changed = true;
     }
-    let flow_side_padding = draft.flow_side_padding.clamp(MIN_FLOW_SIDE_PADDING, MAX_FLOW_SIDE_PADDING);
-    let padding_changed = settings.flow_side_padding != flow_side_padding;
-    if padding_changed {
-        settings.flow_side_padding = flow_side_padding;
+    let flow_width = draft.flow_width.clamp(MIN_FLOW_WIDTH, MAX_FLOW_WIDTH);
+    let width_changed = settings.flow_width != flow_width;
+    if width_changed {
+        settings.flow_width = flow_width;
     }
-    TextSettingsOutcome { changed: typography_changed || padding_changed, typography_changed }
+    TextSettingsOutcome { changed: typography_changed || width_changed, typography_changed }
 }
 
 /// Writes a clamped, finite value only when it really differs from the saved one.
@@ -395,10 +395,10 @@ fn apply_number(current: &mut f32, edited: f32, lo: f32, hi: f32, fallback: f32,
     }
 }
 
-/// Restores the typography defaults and the default Flow padding (100%).
+/// Restores the typography defaults and the default Flow width (0%).
 /// The custom font list, every other setting and the popup fade are left
 /// untouched. `typography_changed` is true only when font settings changed; a
-/// reset that only restores default padding reports `changed` alone.
+/// reset that only restores default Flow width reports `changed` alone.
 fn reset_typography(settings: &mut AppSettings) -> TextSettingsOutcome {
     let font = &settings.font;
     let typography_differs = font.family != DEFAULT_FAMILY
@@ -406,8 +406,8 @@ fn reset_typography(settings: &mut AppSettings) -> TextSettingsOutcome {
         || !nearly_equal(font.line_spacing, DEFAULT_LINE_SPACING)
         || !nearly_equal(font.letter_spacing, DEFAULT_LETTER_SPACING)
         || !nearly_equal(font.paragraph_spacing, DEFAULT_PARAGRAPH_SPACING);
-    let padding_differs = settings.flow_side_padding != DEFAULT_FLOW_SIDE_PADDING;
-    if !typography_differs && !padding_differs { return TextSettingsOutcome::default(); }
+    let width_differs = settings.flow_width != DEFAULT_FLOW_WIDTH;
+    if !typography_differs && !width_differs { return TextSettingsOutcome::default(); }
     if typography_differs {
         let font = &mut settings.font;
         font.family = DEFAULT_FAMILY.to_owned();
@@ -416,8 +416,8 @@ fn reset_typography(settings: &mut AppSettings) -> TextSettingsOutcome {
         font.letter_spacing = DEFAULT_LETTER_SPACING;
         font.paragraph_spacing = DEFAULT_PARAGRAPH_SPACING;
     }
-    if padding_differs {
-        settings.flow_side_padding = DEFAULT_FLOW_SIDE_PADDING;
+    if width_differs {
+        settings.flow_width = DEFAULT_FLOW_WIDTH;
     }
     TextSettingsOutcome { changed: true, typography_changed: typography_differs }
 }
@@ -678,7 +678,7 @@ fn value_row(ui: &mut egui::Ui, colors: &ThemeColors, label: &str, value: &mut f
 }
 
 /// Label left, whole-percent slider (value hidden) and numeric `DragValue`
-/// right. Used for the UI-only window fade and the persisted Flow padding.
+/// right. Used for the UI-only window fade and the persisted Flow width.
 fn percent_row(ui: &mut egui::Ui, colors: &ThemeColors, label: &str, percent: &mut u8, min: u8, max: u8) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -1196,7 +1196,7 @@ mod tests {
         settings.scroll_speed = 2.2;
         settings.pages_per_view = 2;
         settings.flow_columns = 3;
-        settings.flow_side_padding = 35;
+        settings.flow_width = 35;
         settings.library_enabled = true;
         settings.font.custom = vec![font("vazir", "Vazirmatn"), font("long", "Long Book Face")];
         settings.font.family = "custom:vazir".into();
@@ -1210,10 +1210,10 @@ mod tests {
         expected.font.line_spacing = 1.42;
         expected.font.letter_spacing = 0.0;
         expected.font.paragraph_spacing = 4.0;
-        expected.flow_side_padding = DEFAULT_FLOW_SIDE_PADDING;
+        expected.flow_width = DEFAULT_FLOW_WIDTH;
         let outcome = reset_typography(&mut settings);
         assert_eq!(outcome, TextSettingsOutcome { changed: true, typography_changed: true });
-        assert_eq!(settings, expected, "reset must touch only typography values and Flow padding");
+        assert_eq!(settings, expected, "reset must touch only typography values and Flow width");
         assert_eq!(settings.font.custom.len(), 2, "custom fonts survive reset");
         assert_eq!(settings.flow_columns, 3, "other Flow settings survive reset");
         assert_eq!(reset_typography(&mut settings), TextSettingsOutcome::default());
@@ -1227,71 +1227,71 @@ mod tests {
         assert_eq!(outcome, TextSettingsOutcome { changed: true, typography_changed: true });
         assert_eq!(settings.font, FontSettings { custom: vec![font("vazir", "Vazirmatn")], ..FontSettings::default() });
 
-        // Padding alone: reset restores 100% but does not claim typography
+        // Width alone: reset restores 0% but does not claim typography
         // changed, so the caller reflows Flow geometry instead of all pages.
-        let mut padding_only = AppSettings { theme: ThemePreset::LightSepia, flow_side_padding: 20, ..Default::default() };
-        let font_before = padding_only.font.clone();
-        let outcome = reset_typography(&mut padding_only);
+        let mut width_only = AppSettings { theme: ThemePreset::LightSepia, flow_width: 20, ..Default::default() };
+        let font_before = width_only.font.clone();
+        let outcome = reset_typography(&mut width_only);
         assert_eq!(outcome, TextSettingsOutcome { changed: true, typography_changed: false });
-        assert_eq!(padding_only.flow_side_padding, 100);
-        assert_eq!(padding_only.font, font_before, "default typography is untouched by a padding-only reset");
-        assert_eq!(reset_typography(&mut padding_only), TextSettingsOutcome::default());
-        assert_eq!(padding_only.flow_side_padding, 100);
+        assert_eq!(width_only.flow_width, 0);
+        assert_eq!(width_only.font, font_before, "default typography is untouched by a width-only reset");
+        assert_eq!(reset_typography(&mut width_only), TextSettingsOutcome::default());
+        assert_eq!(width_only.flow_width, 0);
     }
 
     #[test]
-    fn flow_side_padding_edits_are_clamped_persisted_in_settings_and_never_typography() {
+    fn flow_width_edits_are_clamped_persisted_in_settings_and_never_typography() {
         // Defaults and round trips through every in-range value.
-        assert_eq!(AppSettings::default().flow_side_padding, 100);
+        assert_eq!(AppSettings::default().flow_width, 0);
         for percent in [0u8, 1, 50, 99, 100] {
-            let mut settings = AppSettings { flow_side_padding: percent, ..Default::default() };
+            let mut settings = AppSettings { flow_width: percent, ..Default::default() };
             let draft = TypographyDraft::from_settings(&settings);
-            assert_eq!(draft.flow_side_padding, percent, "stored padding must be shown as-is");
+            assert_eq!(draft.flow_width, percent, "stored width must be shown as-is");
             assert_eq!(apply_changes(&mut settings, &draft), TextSettingsOutcome::default(), "untouched {percent}%");
-            assert_eq!(settings.flow_side_padding, percent);
+            assert_eq!(settings.flow_width, percent);
         }
 
-        // A padding-only edit is persisted work but not typography work.
+        // A width-only edit is persisted work but not typography work.
         let mut settings = AppSettings::default();
         let original = settings.clone();
         let mut draft = TypographyDraft::from_settings(&settings);
-        draft.flow_side_padding = 25;
+        draft.flow_width = 25;
         let outcome = apply_changes(&mut settings, &draft);
         assert_eq!(outcome, TextSettingsOutcome { changed: true, typography_changed: false });
-        assert_eq!(settings.flow_side_padding, 25);
-        assert_eq!(settings.font, original.font, "padding must not alter font settings");
+        assert_eq!(settings.flow_width, 25);
+        assert_eq!(settings.font, original.font, "width must not alter font settings");
         assert_eq!(settings.theme, original.theme);
-        assert_eq!(apply_changes(&mut settings, &draft), TextSettingsOutcome::default(), "same padding again is inert");
+        assert_eq!(apply_changes(&mut settings, &draft), TextSettingsOutcome::default(), "same width again is inert");
         let reopened = TypographyDraft::from_settings(&settings);
-        assert_eq!(reopened.flow_side_padding, 25, "the popup reopens with the stored padding");
+        assert_eq!(reopened.flow_width, 25, "the popup reopens with the stored width");
         assert_eq!(apply_changes(&mut settings, &reopened), TextSettingsOutcome::default(), "reopening without edits changes nothing");
 
-        // Editing padding together with typography reports both kinds of work.
+        // Editing width together with typography reports both kinds of work.
         let mut mixed = AppSettings::default();
         let mut draft = TypographyDraft::from_settings(&mixed);
-        draft.flow_side_padding = 0;
+        draft.flow_width = 100;
         draft.size = 40.0;
         assert_eq!(apply_changes(&mut mixed, &draft), TextSettingsOutcome { changed: true, typography_changed: true });
-        assert_eq!((mixed.flow_side_padding, mixed.font.size), (0, 40.0));
+        assert_eq!((mixed.flow_width, mixed.font.size), (100, 40.0));
 
-        // A typography-only edit keeps the stored padding.
-        let mut typo = AppSettings { flow_side_padding: 60, ..Default::default() };
+        // A typography-only edit keeps the stored width.
+        let mut typo = AppSettings { flow_width: 60, ..Default::default() };
         let mut draft = TypographyDraft::from_settings(&typo);
         draft.line_spacing = 1.9;
         assert_eq!(apply_changes(&mut typo, &draft), TextSettingsOutcome { changed: true, typography_changed: true });
-        assert_eq!((typo.flow_side_padding, typo.font.line_spacing), (60, 1.9));
+        assert_eq!((typo.flow_width, typo.font.line_spacing), (60, 1.9));
 
         // Malformed in-memory values display safely and are normalised on edit.
-        let broken = AppSettings { flow_side_padding: 250, ..Default::default() };
-        assert_eq!(TypographyDraft::from_settings(&broken).flow_side_padding, 100);
-        let mut fresh = AppSettings { flow_side_padding: 55, ..Default::default() };
+        let broken = AppSettings { flow_width: 250, ..Default::default() };
+        assert_eq!(TypographyDraft::from_settings(&broken).flow_width, 100);
+        let mut fresh = AppSettings { flow_width: 55, ..Default::default() };
         let mut out_of_range = TypographyDraft::from_settings(&fresh);
-        out_of_range.flow_side_padding = u8::MAX;
+        out_of_range.flow_width = u8::MAX;
         assert_eq!(apply_changes(&mut fresh, &out_of_range), TextSettingsOutcome { changed: true, typography_changed: false });
-        assert_eq!(fresh.flow_side_padding, 100);
-        // Padding survives a real settings save/load round trip.
-        let path = std::env::temp_dir().join(format!("ketab-text-settings-padding-{}/settings.json", std::process::id()));
-        let saved = AppSettings { flow_side_padding: 33, ..settings };
+        assert_eq!(fresh.flow_width, 100);
+        // Width survives a real settings save/load round trip.
+        let path = std::env::temp_dir().join(format!("ketab-text-settings-width-{}/settings.json", std::process::id()));
+        let saved = AppSettings { flow_width: 33, ..settings };
         saved.save_to(&path).unwrap();
         assert_eq!(AppSettings::load_from(&path), saved);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
@@ -1384,10 +1384,11 @@ mod tests {
         assert!(settled.open);
         let rect = h.rect();
         let text = painted_text(&settled.output);
-        assert!(text.contains("Flow padding"), "padding row label missing from painted popup");
-        assert!(text.contains("All Flow columns"), "padding help must explain it applies to every column count: {text}");
-        assert!(text.contains("0% = edge-to-edge full screen"), "padding help must explain zero-padding edge-to-edge behaviour: {text}");
-        assert!(text.contains("Default 100%"), "help must state the default: {text}");
+        let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("Flow width"), "width row label missing from painted popup");
+        assert!(flat.contains("Higher % = longer Flow lines"), "width help must explain wider Flow lines: {flat}");
+        assert!(flat.contains("one edge-to-edge full-page column"), "width help must explain full-page lines at maximum: {flat}");
+        assert!(flat.contains("Default 0%"), "help must state the default: {flat}");
         assert!(text.contains("Fade window"), "fade row missing");
         let font_before = h.settings.font.clone();
 
@@ -1399,13 +1400,13 @@ mod tests {
         assert_eq!(inside.outcome, TextSettingsOutcome::default());
         assert_eq!(h.settings.font, font_before);
 
-        // Click the middle of the Flow padding slider. Its row has the
+        // Click the middle of the Flow width slider. Its row has the
         // same fixed geometry as the other percent rows: label 120, gap 6,
         // slider 148 (344 - 120 - 6 - 64 - 6), gap 6, numeric field 64.
-        let padding_label = center_of(&inside.output, "Flow padding");
+        let width_label = center_of(&inside.output, "Flow width");
         let content_left = rect.left() + 13.0;
         let slider_width = CONTENT_WIDTH - LABEL_COL_W - COL_GAP - NUM_COL_W - COL_GAP;
-        let slider_pos = egui::pos2(content_left + LABEL_COL_W + COL_GAP + slider_width * 0.5, padding_label.y);
+        let slider_pos = egui::pos2(content_left + LABEL_COL_W + COL_GAP + slider_width * 0.5, width_label.y);
         assert!(rect.contains(slider_pos));
         let _ = h.move_to(slider_pos);
         let down = h.press(slider_pos);
@@ -1413,34 +1414,43 @@ mod tests {
         let up = h.release(slider_pos);
         assert!(up.open, "releasing a slider inside the popup must not dismiss it");
         let slider_outcome = if down.outcome.changed { down.outcome } else { up.outcome };
-        assert_eq!(slider_outcome, TextSettingsOutcome { changed: true, typography_changed: false }, "Flow padding slider must persist geometry work without claiming typography changed");
-        let mid_padding = h.settings.flow_side_padding;
-        assert!((25..=75).contains(&mid_padding), "clicking the slider midpoint should set a middle percentage, got {mid_padding}");
-        assert_eq!(h.settings.font, font_before, "padding slider must not touch font settings");
+        assert_eq!(slider_outcome, TextSettingsOutcome { changed: true, typography_changed: false }, "Flow width slider must persist geometry work without claiming typography changed");
+        let mid_width = h.settings.flow_width;
+        assert!((25..=75).contains(&mid_width), "clicking the slider midpoint should set a middle percentage, got {mid_width}");
+        assert_eq!(h.settings.font, font_before, "width slider must not touch font settings");
 
-        // Drag the same slider far outside the window and release there. The
-        // press began on the slider, so leaving the window must not dismiss it.
+        // Reset text restores the default width, stays open, reports only
+        // geometry work, and leaves the UI-only fade alone.
+        h.view.set_fade_percent(35);
+        let reset = h.click(center_of(&up.output, "Reset text"));
+        assert!(reset.open, "Reset text must not dismiss the popup");
+        assert_eq!(reset.outcome, TextSettingsOutcome { changed: true, typography_changed: false });
+        assert_eq!(h.settings.flow_width, 0);
+        assert_eq!(h.settings.font, font_before, "Reset text must not invent typography changes when only width differed");
+        assert_eq!(h.view.fade_percent(), 35, "Reset text must leave the UI-only fade untouched");
+
+        // Drag the same slider from its midpoint far outside the window to
+        // the right and release there. The press began on the slider, so
+        // leaving the window must not dismiss it, and the far right is 100%.
         let _ = h.move_to(slider_pos);
         let grabbed = h.press(slider_pos);
         assert!(grabbed.open);
-        let outside = egui::pos2((rect.left() - 60.0).max(10.0), (rect.bottom() + 80.0).min(690.0));
+        let outside = egui::pos2((rect.right() + 80.0).min(888.0), (rect.bottom() + 80.0).min(690.0));
         assert!(!rect.contains(outside));
         let dragged = h.step(vec![egui::Event::PointerMoved(outside)]);
         assert!(dragged.open, "dragging a slider beyond the popup is not a click outside");
-        assert_eq!(dragged.outcome, TextSettingsOutcome { changed: true, typography_changed: false }, "dragging to the far left should change only Flow padding: {dragged:?}", dragged = dragged.outcome);
-        assert_eq!(h.settings.flow_side_padding, 0, "dragging the padding slider to the far left should reach the 0% minimum");
+        assert_eq!(dragged.outcome, TextSettingsOutcome { changed: true, typography_changed: false }, "dragging to the far right should change only Flow width: {dragged:?}", dragged = dragged.outcome);
+        assert_eq!(h.settings.flow_width, 100, "dragging the width slider past the right edge should reach the 100% maximum");
         let dropped = h.release(outside);
         assert!(dropped.open, "releasing a slider drag outside the popup must not dismiss it");
         assert_eq!(h.settings.font, font_before);
 
-        // Reset text restores the default padding, stays open, reports only
-        // geometry work, and leaves the UI-only fade alone.
-        h.view.set_fade_percent(35);
+        // Reset text from maximum width restores the default again.
         let reset = h.click(center_of(&dropped.output, "Reset text"));
         assert!(reset.open, "Reset text must not dismiss the popup");
         assert_eq!(reset.outcome, TextSettingsOutcome { changed: true, typography_changed: false });
-        assert_eq!(h.settings.flow_side_padding, 100);
-        assert_eq!(h.settings.font, font_before, "Reset text must not invent typography changes when only padding differed");
+        assert_eq!(h.settings.flow_width, 0);
+        assert_eq!(h.settings.font, font_before, "Reset text must not invent typography changes when only width differed");
         assert_eq!(h.view.fade_percent(), 35, "Reset text must leave the UI-only fade untouched");
 
         // Done closes and leaves the chosen fade intact for the next open.
@@ -1451,7 +1461,7 @@ mod tests {
         let closed = h.step(vec![]);
         assert!(!closed.open && closed.output.shapes.is_empty(), "closed popup must paint nothing and stay closed");
 
-        // Reopen: the persisted fade and default padding come back. Hovering
+        // Reopen: the persisted fade and default width come back. Hovering
         // and a half-finished press do nothing; the outside click closes on
         // its release.
         h.open = true;
@@ -1459,14 +1469,14 @@ mod tests {
         assert!(reopened.open);
         let settled = h.settle();
         assert!(settled.open && h.view.fade_percent() == 35 && (h.view.opacity() - 0.35).abs() < 1e-6);
-        assert_eq!(h.settings.flow_side_padding, 100);
+        assert_eq!(h.settings.flow_width, 0);
         let outside = egui::pos2(rect.left() - 80.0, rect.top() + 120.0);
         let hovered = h.move_to(outside);
         assert!(hovered.open, "hovering outside must not dismiss the popup");
         let pressed = h.press(outside);
         assert!(pressed.open, "a press outside only arms the dismissal; the click completes on release");
         assert_eq!(pressed.outcome, TextSettingsOutcome::default());
-        assert_eq!(h.settings.flow_side_padding, 100);
+        assert_eq!(h.settings.flow_width, 0);
         assert_eq!(h.settings.font, font_before);
         let released = h.release(outside);
         assert!(!released.open, "releasing the primary click outside the popup must close it");
