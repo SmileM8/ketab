@@ -7,13 +7,16 @@
 //! transform of already cached tiles; sharper tiles for the new scale are
 //! requested after a short settle delay, so zooming never blanks or flashes.
 
-use crate::annotations::{doc_key as annotations_key, AnnotationStore, MarkContext, SavedTypography};
+use crate::annotations::{
+    doc_key as annotations_key, AnnotationStore, HighlightAnchor, MarkContext, PdfHighlightRect, SavedTypography,
+};
 use crate::book::{is_book_ext, Document};
 use crate::controls::{self, Scrubber};
 use crate::doc_panel::{DocJump, DocPanelUi, JumpKind, PanelTab};
 use crate::epub::{EpubStyle, FlowLayout, FlowPos, FLOW_PAGE_BIT};
 use crate::font_download::{DownloadEvent, FontDownloads, StartOutcome};
 use crate::fonts::{self, ResolvedFonts};
+use crate::highlighter::{self, HighlighterUi};
 use crate::library::Library;
 use crate::library_ui::{LibraryAction, LibraryUi};
 use crate::prefs_ui::{PrefsAction, PrefsUi};
@@ -26,7 +29,7 @@ use crate::tiles::{self, Pool, TileKey};
 use crate::toc::TocEntry;
 use crate::ui_kit::{self, Icon};
 use eframe::egui;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -381,7 +384,7 @@ fn flow_camera_for_pos(
     (row, x, y)
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct PagePane {
     page: usize,
     /// Whole page rectangle on screen (logical points); may extend past `clip`.
@@ -397,6 +400,123 @@ struct LayerTile {
     key: TileKey,
     screen: egui::Rect,
     missing: Option<raster::Rect>,
+}
+
+/// Text selected with the mouse on one PDF page. Word indices refer to the
+/// page's cached ordered words; rectangles are normalized to the page so they
+/// paint at every zoom and can become persistent highlight anchors directly.
+#[derive(Clone, Debug, PartialEq)]
+struct PdfSelection {
+    page: usize,
+    start_word: usize,
+    end_word: usize,
+    text: String,
+    rects: Vec<[f32; 4]>,
+}
+
+/// The active text selection, in logical reading order.
+#[derive(Clone, Debug, PartialEq)]
+enum Selection {
+    Pdf(PdfSelection),
+}
+
+impl Selection {
+    fn text(&self) -> &str {
+        match self {
+            Selection::Pdf(sel) => &sel.text,
+        }
+    }
+}
+
+/// What the pointer is selecting while the primary button is held.
+#[derive(Clone, Debug)]
+enum SelectionDrag {
+    Pdf { page: usize, anchor_word: usize, pane: PagePane },
+}
+
+/// Nearest PDF word to a screen point, measured against its painted glyph
+/// boxes. The squared distance is in screen points squared.
+fn pdf_word_near(words: &[crate::pdf::PdfWord], pane: &PagePane, pw: f32, ph: f32, pos: egui::Pos2) -> Option<(usize, f32)> {
+    if pw <= 0.0 || ph <= 0.0 || pane.screen.width() <= 0.0 || pane.screen.height() <= 0.0 {
+        return None;
+    }
+    let sx = pane.screen.width() / pw;
+    let sy = pane.screen.height() / ph;
+    let mut best: Option<(usize, f32)> = None;
+    for (i, word) in words.iter().enumerate() {
+        let mut d2 = f32::INFINITY;
+        for r in &word.rects {
+            let x0 = pane.screen.min.x + r[0] * sx;
+            let x1 = pane.screen.min.x + r[2] * sx;
+            let y0 = pane.screen.min.y + r[1] * sy;
+            let y1 = pane.screen.min.y + r[3] * sy;
+            let dx = if pos.x < x0 { x0 - pos.x } else if pos.x > x1 { pos.x - x1 } else { 0.0 };
+            let dy = if pos.y < y0 { y0 - pos.y } else if pos.y > y1 { pos.y - y1 } else { 0.0 };
+            d2 = d2.min(dx * dx + dy * dy);
+        }
+        if d2.is_finite() && best.map_or(true, |(_, bd)| d2 < bd) {
+            best = Some((i, d2));
+        }
+    }
+    best
+}
+
+/// Coherent clipboard text for a contiguous run of PDF words. Words on the
+/// same or wrapped lines are separated by one space; a word hyphenated across
+/// a line break (`exam-` / `ple`) is rejoined when the continuation is
+/// lowercase. No page headers, glyph IDs or stray layout padding leak in.
+fn pdf_selection_text(words: &[crate::pdf::PdfWord], start: usize, end: usize) -> String {
+    if words.is_empty() || start > end || end >= words.len() {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut prev_line: Option<usize> = None;
+    for word in &words[start..=end] {
+        if let Some(line) = prev_line {
+            let next = word.text.chars().next();
+            if line != word.line && out.ends_with('-') && next.is_some_and(|c| c.is_ascii_lowercase()) {
+                out.pop();
+            } else {
+                out.push(' ');
+            }
+        }
+        out.push_str(word.text.trim());
+        prev_line = Some(word.line);
+    }
+    out
+}
+
+/// One normalized rectangle per touched line. Combining all selected words on
+/// a line gives a clean continuous wash that also covers the word gaps,
+/// instead of a row of disconnected boxes.
+fn pdf_selection_rects(words: &[crate::pdf::PdfWord], start: usize, end: usize, pw: f32, ph: f32) -> Vec<[f32; 4]> {
+    if words.is_empty() || start > end || end >= words.len() || pw <= 0.0 || ph <= 0.0 {
+        return Vec::new();
+    }
+    let mut lines: BTreeMap<usize, [f32; 4]> = BTreeMap::new();
+    for word in &words[start..=end] {
+        for r in &word.rects {
+            lines
+                .entry(word.line)
+                .and_modify(|b| {
+                    b[0] = b[0].min(r[0]);
+                    b[1] = b[1].min(r[1]);
+                    b[2] = b[2].max(r[2]);
+                    b[3] = b[3].max(r[3]);
+                })
+                .or_insert(*r);
+        }
+    }
+    lines
+        .into_values()
+        .filter_map(|b| {
+            let x0 = (b[0] / pw).clamp(0.0, 1.0);
+            let y0 = (b[1] / ph).clamp(0.0, 1.0);
+            let x1 = (b[2] / pw).clamp(0.0, 1.0);
+            let y1 = (b[3] / ph).clamp(0.0, 1.0);
+            (x1 > x0 && y1 > y0 && x1.is_finite() && y1.is_finite()).then_some([x0, y0, x1, y1])
+        })
+        .collect()
 }
 
 pub struct Ketab {
@@ -455,6 +575,21 @@ pub struct Ketab {
     flow_zoom_custom: bool,
     // Compact chrome / floating panels.
     top_collapsed: bool,
+    /// Primary-drag tool: false (default) selects text, true moves the page.
+    /// Holding Ctrl/Command always pans temporarily without changing this.
+    pan_mode: bool,
+    /// Active mouse selection and the gesture that created it.
+    selection: Option<Selection>,
+    selection_drag: Option<SelectionDrag>,
+    /// True while the current primary drag gesture is panning, so releasing
+    /// Ctrl halfway through a drag cannot switch gestures mid-stream.
+    drag_pan: bool,
+    /// Cached ordered words for the PDF page currently being read.
+    pdf_words_cache: Option<(usize, Arc<Vec<crate::pdf::PdfWord>>)>,
+    /// Persistent highlight under a right-click, if any.
+    context_highlight: Option<u64>,
+    show_highlighter: bool,
+    highlighter: HighlighterUi,
     show_text_settings: bool,
     text_settings_ui: TextSettingsUi,
     text_status: Option<String>,
@@ -577,6 +712,14 @@ impl Ketab {
             flow_wheel_accum: 0.0,
             flow_zoom_custom: false,
             top_collapsed: false,
+            pan_mode: false,
+            selection: None,
+            selection_drag: None,
+            drag_pan: false,
+            pdf_words_cache: None,
+            context_highlight: None,
+            show_highlighter: false,
+            highlighter: HighlighterUi::new(),
             show_text_settings: false,
             text_settings_ui: TextSettingsUi::new(),
             text_status: None,
@@ -970,6 +1113,10 @@ impl Ketab {
         // Commit any annotation draft for the document we are leaving.
         self.flush_notes();
         let _ = self.annotations.save();
+        self.clear_selection();
+        self.selection_drag = None;
+        self.drag_pan = false;
+        self.pdf_words_cache = None;
 
         let count = doc.page_count();
         let can_flow = doc.supports_flow();
@@ -1191,6 +1338,9 @@ impl Ketab {
     /// marks, images-only books, etc.).
     fn apply_typography_at(&mut self, anchor: Option<String>, fallback_page: Option<usize>, ctx: &egui::Context) {
         self.typography_dirty_since = None;
+        self.clear_selection();
+        self.selection_drag = None;
+        self.drag_pan = false;
         self.settings.font.clamp();
         self.fonts = fonts::resolve(&self.settings.font, &self.data_dir);
         self.font_label = self.fonts.family_label.clone();
@@ -3195,6 +3345,7 @@ impl Ketab {
             return;
         }
         let target = target.clamp(0, count - 1) as usize;
+        self.clear_selection();
         if self.is_flow() {
             self.flow_jump_to_page(target);
             return;
@@ -3224,6 +3375,7 @@ impl Ketab {
         if count <= 0 {
             return;
         }
+        self.clear_selection();
         if self.is_flow() {
             let step = (self.view_rect.height() * 0.86).max(120.0);
             self.flow_scroll_by(dir as f32 * step);
@@ -3287,6 +3439,7 @@ impl Ketab {
         if count == 0 {
             return;
         }
+        self.clear_selection();
         let target = target.min(count - 1);
         if self.is_flow() {
             self.flow_jump_to_page(target);
@@ -3494,10 +3647,360 @@ impl Ketab {
 
     fn handle_overlay_click(&mut self, view: egui::Rect, pos: egui::Pos2) {
         match self.overlay_hit(view, pos) {
-            OverlayHit::Prev => self.turn(-1),
-            OverlayHit::Next => self.turn(1),
+            OverlayHit::Prev => {
+                self.clear_selection();
+                self.turn(-1);
+            }
+            OverlayHit::Next => {
+                self.clear_selection();
+                self.turn(1);
+            }
             OverlayHit::None | OverlayHit::Scrubber => {}
         }
+    }
+
+    // -- text selection, panning gesture and highlighter actions -----------
+
+    /// Clear the mouse selection and any right-click highlight target.
+    fn clear_selection(&mut self) {
+        self.selection = None;
+        self.context_highlight = None;
+    }
+
+    /// True when a fresh primary drag should move the page instead of
+    /// selecting text. Ctrl/Command pans temporarily; image-only documents pan
+    /// by default because they have no text to select.
+    fn drag_defaults_to_pan(&self, ctx: &egui::Context) -> bool {
+        self.pan_mode
+            || ctx.input(|i| i.modifiers.ctrl || i.modifiers.command)
+            || !self.doc.as_ref().is_some_and(|d| d.supports_text_selection())
+    }
+
+    /// True when the pointer is close enough to a selectable word to show the
+    /// text I-beam cursor. Only called in Select mode (never over Pan/Ctrl).
+    fn pointer_over_text(&mut self, view: egui::Rect, pos: egui::Pos2, ppp: f32) -> bool {
+        let Some(doc) = self.doc.clone() else { return false };
+        if !doc.supports_text_selection() {
+            return false;
+        }
+        let Some(pane) = self.pane_for_screen_point(view, pos, ppp) else { return false };
+        if pane.page & FLOW_PAGE_BIT as usize != 0 {
+            return false;
+        }
+        match doc.kind {
+            crate::book::Kind::Pdf => {
+                let (pw, ph) = doc.page_size(pane.page);
+                let words = self.pdf_words_for_page(pane.page);
+                pdf_word_near(&words, &pane, pw, ph, pos).is_some_and(|(_, d2)| d2 <= 7.0 * 7.0)
+            }
+            _ => false,
+        }
+    }
+
+    fn pdf_words_for_page(&mut self, page: usize) -> Arc<Vec<crate::pdf::PdfWord>> {
+        if let Some((cached_page, words)) = &self.pdf_words_cache {
+            if *cached_page == page {
+                return words.clone();
+            }
+        }
+        let words = Arc::new(self.doc.as_ref().map(|d| d.pdf_words(page)).unwrap_or_default());
+        self.pdf_words_cache = Some((page, words.clone()));
+        words
+    }
+
+    /// Screen geometry of the page/pane under a reader-surface point.
+    fn pane_for_screen_point(&self, view: egui::Rect, pos: egui::Pos2, ppp: f32) -> Option<PagePane> {
+        let doc = self.doc.as_ref()?;
+        if !view.contains(pos) {
+            return None;
+        }
+        if self.is_flow() {
+            return self.flow_visible_panes(view, ppp).into_iter().find(|p| p.screen.contains(pos));
+        }
+        if self.is_multi() {
+            let grid = self.last_grid.as_ref()?;
+            let idx = grid.cells.iter().position(|c| c.contains(pos))?;
+            let page = grid.batch_start + idx;
+            if page >= doc.page_count() {
+                return None;
+            }
+            let (pw, ph) = doc.page_size(page);
+            let zoom = self.pane_effective_zoom(idx);
+            let cell = grid.cells[idx];
+            let center = if self.pane_center[idx] == egui::Vec2::ZERO { egui::vec2(pw * 0.5, ph * 0.5) } else { self.pane_center[idx] };
+            let min = egui::pos2(cell.center().x - center.x * zoom, cell.center().y - center.y * zoom);
+            return Some(PagePane {
+                page,
+                screen: egui::Rect::from_min_size(min, egui::vec2(pw * zoom, ph * zoom)),
+                clip: cell,
+                zoom,
+                selected: page == self.page,
+            });
+        }
+        if self.is_scroll() {
+            let (page, screen) = self.visible_pages(view, ppp).into_iter().find(|(_, r)| r.contains(pos))?;
+            return Some(PagePane { page, screen, clip: view, zoom: self.zoom, selected: false });
+        }
+        let screen = self.page_screen_rect(view, ppp);
+        screen.contains(pos).then_some(PagePane { page: self.page, screen, clip: view, zoom: self.zoom, selected: false })
+    }
+
+    fn make_pdf_selection(
+        words: &[crate::pdf::PdfWord],
+        pane: &PagePane,
+        pw: f32,
+        ph: f32,
+        anchor_word: usize,
+        focus_word: usize,
+    ) -> Option<Selection> {
+        if words.is_empty() || anchor_word >= words.len() || focus_word >= words.len() {
+            return None;
+        }
+        let start_word = anchor_word.min(focus_word);
+        let end_word = anchor_word.max(focus_word);
+        let text = pdf_selection_text(words, start_word, end_word);
+        let rects = pdf_selection_rects(words, start_word, end_word, pw, ph);
+        (!text.is_empty() && !rects.is_empty()).then_some(Selection::Pdf(PdfSelection {
+            page: pane.page,
+            start_word,
+            end_word,
+            text,
+            rects,
+        }))
+    }
+
+    fn begin_text_selection(&mut self, view: egui::Rect, pos: egui::Pos2, ppp: f32) -> Option<SelectionDrag> {
+        if self.doc.as_ref().is_none_or(|d| d.kind != crate::book::Kind::Pdf) {
+            return None;
+        }
+        let pane = self.pane_for_screen_point(view, pos, ppp)?;
+        let words = self.pdf_words_for_page(pane.page);
+        if words.is_empty() {
+            return None;
+        }
+        let (pw, ph) = self.doc.as_ref()?.page_size(pane.page);
+        let (anchor_word, d2) = pdf_word_near(&words, &pane, pw, ph, pos)?;
+        // Begin only when the press is on or very near actual text. Clicking
+        // the page margin leaves no selection instead of snapping to a far word.
+        if d2 > 9.0 * 9.0 {
+            return None;
+        }
+        self.selection = Self::make_pdf_selection(&words, &pane, pw, ph, anchor_word, anchor_word);
+        Some(SelectionDrag::Pdf { page: pane.page, anchor_word, pane })
+    }
+
+    /// Begin one primary drag: either panning or selecting, fixed for the
+    /// lifetime of the gesture.
+    fn begin_drag_gesture(&mut self, ctx: &egui::Context, view: egui::Rect, pos: egui::Pos2, ppp: f32) {
+        self.selection_drag = None;
+        self.drag_pan = false;
+        self.multi_drag_pane = None;
+        self.context_highlight = None;
+        if self.drag_defaults_to_pan(ctx) {
+            self.drag_pan = true;
+            return;
+        }
+        if let Some(drag) = self.begin_text_selection(view, pos, ppp) {
+            self.selection_drag = Some(drag);
+            self.update_selection_drag(ctx, pos);
+        }
+    }
+
+    fn update_selection_drag(&mut self, ctx: &egui::Context, pos: egui::Pos2) {
+        let Some(drag) = self.selection_drag.clone() else { return };
+        match drag {
+            SelectionDrag::Pdf { page, anchor_word, pane } => {
+                let Some(doc) = self.doc.as_ref() else { return };
+                if doc.kind != crate::book::Kind::Pdf || page >= doc.page_count() {
+                    return;
+                }
+                let (pw, ph) = doc.page_size(page);
+                let words = self.pdf_words_for_page(page);
+                let Some((focus_word, _)) = pdf_word_near(&words, &pane, pw, ph, pos) else { return };
+                if let Some(sel) = Self::make_pdf_selection(&words, &pane, pw, ph, anchor_word, focus_word) {
+                    if self.selection.as_ref() != Some(&sel) {
+                        self.selection = Some(sel);
+                        ctx.request_repaint();
+                    }
+                }
+            }
+        }
+    }
+
+    fn end_drag_gesture(&mut self) {
+        self.selection_drag = None;
+        self.drag_pan = false;
+        self.multi_drag_pane = None;
+    }
+
+    /// Copy the active selection on explicit user request (Ctrl+C or the
+    /// context menu). Nothing else in the reader touches the clipboard.
+    fn copy_selection(&mut self, ctx: &egui::Context) -> bool {
+        let Some(text) = self.selection.as_ref().map(|s| s.text().to_owned()) else { return false };
+        if text.is_empty() {
+            return false;
+        }
+        ctx.copy_text(text.clone());
+        let chars = text.chars().count();
+        self.notify(format!("Copied {chars} character{}", if chars == 1 { "" } else { "s" }));
+        true
+    }
+
+    fn anchor_from_selection(&self) -> Option<HighlightAnchor> {
+        match self.selection.as_ref()? {
+            Selection::Pdf(sel) => Some(HighlightAnchor::Pdf {
+                rects: sel
+                    .rects
+                    .iter()
+                    .map(|r| PdfHighlightRect { page: sel.page as u32, x0: r[0], y0: r[1], x1: r[2], y1: r[3] })
+                    .collect(),
+            }),
+        }
+    }
+
+    /// Highlight the current selection (or recolour an identical existing
+    /// anchor) and persist immediately. Returns the anchor id, if valid.
+    fn apply_highlight_color(&mut self, color: [u8; 3]) -> Option<u64> {
+        let anchor = self.anchor_from_selection()?;
+        let (id, changed) = self.annotations.add_highlight(&self.doc_key, anchor, color);
+        if id == 0 {
+            return None;
+        }
+        if changed {
+            if let Err(e) = self.annotations.save() {
+                self.notify(format!("Could not save highlight: {e}"));
+            } else {
+                self.notify(format!("Highlighted in {}", highlighter::hex_color(color)));
+            }
+        }
+        self.highlighter.select(color);
+        Some(id)
+    }
+
+    fn recolor_highlight(&mut self, id: u64, color: [u8; 3]) {
+        if self.annotations.recolor_highlight(&self.doc_key, id, color) {
+            if let Err(e) = self.annotations.save() {
+                self.notify(format!("Could not save highlight colour: {e}"));
+            } else {
+                self.notify(format!("Highlight colour updated to {}", highlighter::hex_color(color)));
+                self.highlighter.select(color);
+            }
+        }
+    }
+
+    fn remove_highlight(&mut self, id: u64) {
+        if self.annotations.remove_highlight(&self.doc_key, id) {
+            if let Err(e) = self.annotations.save() {
+                self.notify(format!("Could not save highlight removal: {e}"));
+            } else {
+                self.notify("Highlight removed");
+            }
+            if self.context_highlight == Some(id) {
+                self.context_highlight = None;
+            }
+        }
+    }
+
+    /// Persistent highlight under a point on a painted pane, topmost first.
+    fn user_highlight_at(&self, doc: &Document, pane: &PagePane, pos: egui::Pos2) -> Option<u64> {
+        if pane.screen.width() <= 0.0 || pane.screen.height() <= 0.0 {
+            return None;
+        }
+        let nx = (pos.x - pane.screen.min.x) / pane.screen.width();
+        let ny = (pos.y - pane.screen.min.y) / pane.screen.height();
+        if !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
+            return None;
+        }
+        if doc.kind != crate::book::Kind::Pdf {
+            return None;
+        }
+        for h in self.annotations.highlights(&self.doc_key).iter().rev() {
+            if let HighlightAnchor::Pdf { rects } = &h.anchor {
+                if rects.iter().any(|r| {
+                    r.page as usize == pane.page && nx >= r.x0 && nx <= r.x1 && ny >= r.y0 && ny <= r.y1
+                }) {
+                    return Some(h.id);
+                }
+            }
+        }
+        None
+    }
+
+    /// Right-click menu for copying/highlighting a selection and for
+    /// recolouring/removing an existing highlight under the pointer.
+    fn selection_context_menu(&mut self, response: &egui::Response, ctx: &egui::Context, view: egui::Rect, ppp: f32) {
+        if !response.secondary_clicked() {
+            // Keep the target other frames; only refresh on a right-click.
+        } else if let Some(pos) = response.interact_pointer_pos() {
+            self.context_highlight = self
+                .doc
+                .clone()
+                .zip(self.pane_for_screen_point(view, pos, ppp))
+                .and_then(|(doc, pane)| self.user_highlight_at(&doc, &pane, pos));
+        }
+        let colors = self.active_colors();
+        response.context_menu(|ui| {
+            let has_selection = self.selection.as_ref().is_some_and(|s| !s.text().is_empty());
+            if has_selection {
+                if ui.add(egui::Button::new("Copy").shortcut_text("Ctrl+C")).clicked() {
+                    self.copy_selection(ctx);
+                    ui.close_menu();
+                }
+                ui.label(egui::RichText::new("Highlight selection").small().color(ThemeColors::egui_color(colors.muted)));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    for rgb in self.highlighter.colors() {
+                        let (rect, r) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+                        let fill = ThemeColors::egui_color(rgb);
+                        ui.painter().rect_filled(rect, 6.0, fill);
+                        let stroke = if r.hovered() {
+                            egui::Stroke::new(2.0_f32, ThemeColors::egui_color(colors.accent))
+                        } else {
+                            egui::Stroke::new(1.0_f32, ThemeColors::with_alpha(colors.muted, 120))
+                        };
+                        ui.painter().rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
+                        if r.on_hover_text(highlighter::hex_color(rgb)).clicked() {
+                            self.apply_highlight_color(rgb);
+                            ui.close_menu();
+                        }
+                    }
+                });
+                if ui.button("More colours…").clicked() {
+                    self.show_highlighter = true;
+                    ui.close_menu();
+                }
+                ui.separator();
+            }
+            if let Some(id) = self.context_highlight {
+                ui.label(egui::RichText::new("Highlight options").small().color(ThemeColors::egui_color(colors.muted)));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    for rgb in self.highlighter.colors() {
+                        let (rect, r) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+                        ui.painter().rect_filled(rect, 6.0, ThemeColors::egui_color(rgb));
+                        let stroke = if r.hovered() {
+                            egui::Stroke::new(2.0_f32, ThemeColors::egui_color(colors.accent))
+                        } else {
+                            egui::Stroke::new(1.0_f32, ThemeColors::with_alpha(colors.muted, 120))
+                        };
+                        ui.painter().rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
+                        if r.on_hover_text(format!("Recolour {}", highlighter::hex_color(rgb))).clicked() {
+                            self.recolor_highlight(id, rgb);
+                            ui.close_menu();
+                        }
+                    }
+                });
+                if ui.button("Remove highlight").clicked() {
+                    self.remove_highlight(id);
+                    ui.close_menu();
+                }
+                ui.separator();
+            }
+            if !has_selection && self.context_highlight.is_none() {
+                ui.add_enabled(false, egui::Button::new("Drag over text to select"));
+                ui.label(egui::RichText::new("Then copy or highlight it here.").small().color(ThemeColors::egui_color(colors.muted)));
+            }
+        });
     }
 
     // -- input ---------------------------------------------------------------
@@ -3531,25 +4034,51 @@ impl Ketab {
                 self.slot.note_interaction(ctx);
             }
         }
-        if response.dragged() && !suppress {
-            let delta = response.drag_delta();
-            if delta.length_sq() > 0.0 {
-                self.center -= egui::vec2(delta.x, delta.y) / self.zoom.max(1e-5);
-                self.fit = Fit::Free;
+        let ppp = ctx.pixels_per_point().max(0.1);
+        if response.drag_started() && !suppress {
+            if let Some(pos) = press_origin.or(pointer) {
+                self.begin_drag_gesture(ctx, view, pos, ppp);
             }
+        }
+        if response.dragged() && !suppress {
+            if self.selection_drag.is_some() {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    self.update_selection_drag(ctx, pos);
+                }
+            } else if self.drag_pan {
+                let delta = response.drag_delta();
+                if delta.length_sq() > 0.0 {
+                    self.center -= egui::vec2(delta.x, delta.y) / self.zoom.max(1e-5);
+                    self.fit = Fit::Free;
+                }
+            }
+        }
+        if response.drag_stopped() {
+            self.end_drag_gesture();
         }
         if response.double_clicked() && !suppress {
             self.reset_zoom(view, ctx);
         } else if response.clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
+                if self.overlay_hit(view, pos) == OverlayHit::None {
+                    self.clear_selection();
+                }
                 self.handle_overlay_click(view, pos);
             }
         }
         self.clamp_pan(view);
-        let fallback = if response.dragged() && !suppress {
+        let selecting = self.selection_drag.is_some();
+        let pan_drag = self.drag_pan && response.dragged() && !suppress;
+        let fallback = if pan_drag || (self.drag_defaults_to_pan(ctx) && response.dragged()) {
             egui::CursorIcon::Grabbing
-        } else {
+        } else if selecting {
+            egui::CursorIcon::Text
+        } else if !self.drag_defaults_to_pan(ctx) && pointer.is_some_and(|p| self.pointer_over_text(view, p, ppp)) {
+            egui::CursorIcon::Text
+        } else if self.drag_defaults_to_pan(ctx) {
             egui::CursorIcon::Grab
+        } else {
+            egui::CursorIcon::Default
         };
         if let Some(pos) = pointer {
             self.set_overlay_cursor(ctx, self.overlay_hit(view, pos), fallback);
@@ -3581,12 +4110,27 @@ impl Ketab {
             let speed = self.settings.scroll_speed.clamp(0.25, 5.0);
             self.scroll_y -= wheel * speed;
         }
-        if response.dragged() && !suppress {
-            let delta = response.drag_delta();
-            if delta.length_sq() > 0.0 {
-                self.scroll_y -= delta.y;
-                self.center.x += delta.x / self.zoom.max(1e-5);
+        let ppp = ctx.pixels_per_point().max(0.1);
+        if response.drag_started() && !suppress {
+            if let Some(pos) = press_origin.or(pointer) {
+                self.begin_drag_gesture(ctx, view, pos, ppp);
             }
+        }
+        if response.dragged() && !suppress {
+            if self.selection_drag.is_some() {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    self.update_selection_drag(ctx, pos);
+                }
+            } else if self.drag_pan {
+                let delta = response.drag_delta();
+                if delta.length_sq() > 0.0 {
+                    self.scroll_y -= delta.y;
+                    self.center.x += delta.x / self.zoom.max(1e-5);
+                }
+            }
+        }
+        if response.drag_stopped() {
+            self.end_drag_gesture();
         }
         if response.double_clicked() && !suppress {
             // Reset the view size (fit width) while keeping the page point
@@ -3595,6 +4139,9 @@ impl Ketab {
             self.set_fit(Fit::Width, view, pointer, ctx);
         } else if response.clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
+                if self.overlay_hit(view, pos) == OverlayHit::None {
+                    self.clear_selection();
+                }
                 self.handle_overlay_click(view, pos);
             }
         }
@@ -3602,8 +4149,18 @@ impl Ketab {
         if self.refresh_current_page(view) {
             self.record_progress();
         }
-        let fallback = if hit_hover == OverlayHit::None && response.dragged() && !suppress {
+        let selecting = self.selection_drag.is_some();
+        let pan_drag = self.drag_pan && response.dragged() && !suppress;
+        let fallback = if hit_hover == OverlayHit::None && pan_drag {
             egui::CursorIcon::Grabbing
+        } else if hit_hover == OverlayHit::None && selecting {
+            egui::CursorIcon::Text
+        } else if hit_hover == OverlayHit::None
+            && !self.drag_pan
+            && !self.drag_defaults_to_pan(ctx)
+            && pointer.is_some_and(|p| self.pointer_over_text(view, p, ppp))
+        {
+            egui::CursorIcon::Text
         } else {
             egui::CursorIcon::Default
         };
@@ -3705,29 +4262,50 @@ impl Ketab {
                 self.zoom_pane_by(idx, factor, pointer, ctx);
             }
         }
+        let ppp = ctx.pixels_per_point().max(0.1);
         if response.drag_started() && !suppress {
-            if let Some(idx) = press_origin.and_then(|p| self.pane_at(grid, p)).or(hover_pane) {
-                self.multi_drag_pane = Some(idx);
-                if self.page != grid.batch_start + idx {
-                    self.page = grid.batch_start + idx;
-                    self.record_progress();
+            let start = press_origin.or(pointer).filter(|p| grid.cells.iter().any(|c| c.contains(*p)));
+            if let Some(pos) = start {
+                self.begin_drag_gesture(ctx, view, pos, ppp);
+                let touched = if self.drag_pan {
+                    press_origin.or(pointer).and_then(|p| self.pane_at(grid, p)).or(hover_pane)
+                } else {
+                    match &self.selection_drag {
+                        Some(SelectionDrag::Pdf { page, .. }) if (*page >= grid.batch_start && *page < grid.batch_start + grid.cells.len()) => Some(*page - grid.batch_start),
+                        _ => None,
+                    }
+                };
+                if let Some(idx) = touched {
+                    if self.drag_pan {
+                        self.multi_drag_pane = Some(idx);
+                    }
+                    if self.page != grid.batch_start + idx {
+                        self.page = grid.batch_start + idx;
+                        self.record_progress();
+                    }
                 }
             }
         }
         if response.dragged() && !suppress {
-            let delta = response.drag_delta();
-            if delta.length_sq() > 0.0 {
-                let idx = self.multi_drag_pane.or(hover_pane).unwrap_or_else(|| self.active_pane());
-                if idx < grid.cells.len() {
-                    let scale = self.pane_effective_zoom(idx).max(1e-5);
-                    self.pane_center[idx] -= egui::vec2(delta.x, delta.y) / scale;
-                    self.clamp_pane_pan(idx, grid.cells[idx]);
-                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            if self.selection_drag.is_some() {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    self.update_selection_drag(ctx, pos);
+                }
+            } else if self.drag_pan {
+                let delta = response.drag_delta();
+                if delta.length_sq() > 0.0 {
+                    let idx = self.multi_drag_pane.or(hover_pane).unwrap_or_else(|| self.active_pane());
+                    if idx < grid.cells.len() {
+                        let scale = self.pane_effective_zoom(idx).max(1e-5);
+                        self.pane_center[idx] -= egui::vec2(delta.x, delta.y) / scale;
+                        self.clamp_pane_pan(idx, grid.cells[idx]);
+                        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                    }
                 }
             }
         }
         if response.drag_stopped() {
-            self.multi_drag_pane = None;
+            self.end_drag_gesture();
         }
         if response.double_clicked() && !suppress {
             if let Some(idx) = pointer.and_then(|p| self.pane_at(grid, p)).or(hover_pane) {
@@ -3735,6 +4313,7 @@ impl Ketab {
             }
         } else if response.clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
+                self.clear_selection();
                 match self.overlay_hit(view, pos) {
                     OverlayHit::Prev => self.turn(-1),
                     OverlayHit::Next => self.turn(1),
@@ -3751,12 +4330,19 @@ impl Ketab {
                 }
             }
         }
+        let pan_drag = self.drag_pan && response.dragged() && !suppress;
         let fallback = match pointer {
             Some(p) if hovered && !over_overlay && self.pane_at(grid, p).is_some() => {
-                if response.dragged() && !suppress {
+                if pan_drag {
                     egui::CursorIcon::Grabbing
-                } else {
+                } else if self.selection_drag.is_some() {
+                    egui::CursorIcon::Text
+                } else if !self.drag_defaults_to_pan(ctx) && self.pointer_over_text(view, p, ppp) {
+                    egui::CursorIcon::Text
+                } else if self.drag_pan || self.drag_defaults_to_pan(ctx) {
                     egui::CursorIcon::Grab
+                } else {
+                    egui::CursorIcon::Default
                 }
             }
             _ => egui::CursorIcon::Default,
@@ -3887,6 +4473,7 @@ impl Ketab {
         }
 
         let Some(doc) = self.doc.clone() else { return };
+        self.selection_context_menu(&response, ctx, view, ppp);
         let now = Instant::now();
         self.poll_tiles(ctx);
 
@@ -3981,9 +4568,11 @@ impl Ketab {
         }
         for (pane, q, allow) in &draw_panes {
             self.paint_page_content(&painter, &doc, pane, *q, *allow, style, ppp);
+            self.paint_user_highlights(&painter, &doc, pane, &colors);
             if !is_virtual(pane.page) {
-                self.paint_highlights(&painter, pane);
+                self.paint_search_highlights(&painter, pane);
             }
+            self.paint_selection(&painter, &doc, pane);
         }
 
         for (pane, _, _) in &draw_panes {
@@ -4204,7 +4793,7 @@ impl Ketab {
         self.paint_layer_cached(painter, pane, &target_tiles);
     }
 
-    fn paint_highlights(&self, painter: &egui::Painter, pane: &PagePane) {
+    fn paint_search_highlights(&self, painter: &egui::Painter, pane: &PagePane) {
         if self.search_hits.is_empty() {
             return;
         }
@@ -4243,6 +4832,67 @@ impl Ketab {
                     );
                 }
             }
+        }
+    }
+
+    /// Paint persistent user highlights above the page tiles and below search
+    /// hits/selection, on every visible pane including Flow columns.
+    fn paint_user_highlights(&self, painter: &egui::Painter, doc: &Document, pane: &PagePane, colors: &ThemeColors) {
+        let highlights = self.annotations.highlights(&self.doc_key);
+        if highlights.is_empty() || pane.screen.width() <= 0.0 || pane.screen.height() <= 0.0 {
+            return;
+        }
+        if doc.kind != crate::book::Kind::Pdf {
+            return;
+        }
+        let p = painter.with_clip_rect(pane.clip);
+        let size = pane.screen.size();
+        for h in highlights {
+            let HighlightAnchor::Pdf { rects } = &h.anchor else { continue };
+            let wash = highlighter::wash_color(h.color, colors);
+            for r in rects {
+                if r.page as usize != pane.page {
+                    continue;
+                }
+                let rect = egui::Rect::from_min_max(
+                    pane.screen.min + egui::vec2(r.x0 * size.x, r.y0 * size.y),
+                    pane.screen.min + egui::vec2(r.x1 * size.x, r.y1 * size.y),
+                );
+                if rect.width() > 0.2 && rect.height() > 0.2 {
+                    p.rect_filled(rect, 2.0, wash);
+                    // A faint same-colour rim keeps the wash crisp along its top/bottom.
+                    p.rect_stroke(
+                        rect,
+                        2.0,
+                        egui::Stroke::new(1.0_f32, ThemeColors::with_alpha(h.color, 90)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+            }
+        }
+    }
+
+    /// Paint the active mouse selection on its page in every reading mode.
+    fn paint_selection(&self, painter: &egui::Painter, doc: &Document, pane: &PagePane) {
+        let colors = self.active_colors();
+        let fill = highlighter::selection_color(&colors);
+        let edge = ThemeColors::with_alpha(colors.accent, 160);
+        match self.selection.as_ref() {
+            Some(Selection::Pdf(sel)) if doc.kind == crate::book::Kind::Pdf && sel.page == pane.page && pane.page & FLOW_PAGE_BIT as usize == 0 => {
+                let p = painter.with_clip_rect(pane.clip);
+                let size = pane.screen.size();
+                for r in &sel.rects {
+                    let rect = egui::Rect::from_min_max(
+                        pane.screen.min + egui::vec2(r[0] * size.x, r[1] * size.y),
+                        pane.screen.min + egui::vec2(r[2] * size.x, r[3] * size.y),
+                    );
+                    if rect.width() > 0.2 && rect.height() > 0.2 {
+                        p.rect_filled(rect, 2.0, fill);
+                        p.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, edge), egui::StrokeKind::Inside);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -4579,6 +5229,31 @@ impl Ketab {
                                 });
                             if flow.clicked() && !flow_on {
                                 self.enter_flow(ctx);
+                            }
+                        });
+                        ui_kit::group(ui, &colors, |ui| {
+                            if ui_kit::button(ui, "Pan", Some(Icon::Pan), self.pan_mode, true, &colors)
+                                .on_hover_text(
+                                    "Pan mode (P): drag to move the page instead of selecting text. In Select mode hold Ctrl while dragging to pan.",
+                                )
+                                .clicked()
+                            {
+                                self.pan_mode = !self.pan_mode;
+                                self.context_highlight = None;
+                                self.notify(if self.pan_mode {
+                                    "Pan mode: drag to move the page. Press P or Ctrl+drag to select."
+                                } else {
+                                    "Select mode: drag over text to select it. Hold Ctrl to pan."
+                                });
+                            }
+                            let ink = highlighter::hex_color(self.highlighter.active());
+                            if ui_kit::button(ui, "Highlighter", Some(Icon::Highlighter), self.show_highlighter, true, &colors)
+                                .on_hover_text(format!(
+                                    "Highlighter colours (H). Current ink {ink}. Drag over text, then pick a colour; right-click a highlight to recolour or remove it."
+                                ))
+                                .clicked()
+                            {
+                                self.show_highlighter = !self.show_highlighter;
                             }
                         });
                         ui_kit::group(ui, &colors, |ui| {
@@ -5217,6 +5892,26 @@ impl Ketab {
         }
     }
 
+    fn highlighter_window(&mut self, ctx: &egui::Context) {
+        if !self.show_highlighter {
+            return;
+        }
+        let colors = self.active_colors();
+        let selected = self.selection.as_ref().map(|s| s.text().to_owned());
+        let top_inset = if Self::is_fullscreen(ctx) { 0.0 } else { crate::title_bar::TITLE_BAR_HEIGHT };
+        let anchor_y = if self.top_collapsed { top_inset + 12.0 } else { top_inset + 94.0 };
+        let outcome = self.highlighter.show(ctx, &colors, selected.as_deref(), anchor_y);
+        if let Some(rgb) = outcome.chosen {
+            self.highlighter.select(rgb);
+            if self.selection.is_some() {
+                let _ = self.apply_highlight_color(rgb);
+            }
+        }
+        if outcome.closed {
+            self.show_highlighter = false;
+        }
+    }
+
     /// Floating restore control shown at the top-right of the enlarged view
     /// while the toolbar is collapsed. It is the same compact pill/icon button
     /// as the top-bar collapse control, and Esc does the same thing.
@@ -5274,8 +5969,12 @@ impl Ketab {
             } else if self.show_settings {
                 self.show_settings = false;
                 self.flush_settings();
+            } else if self.show_highlighter {
+                self.show_highlighter = false;
             } else if self.show_search {
                 self.close_search(ctx);
+            } else if self.selection.is_some() {
+                self.clear_selection();
             }
             ctx.memory_mut(|m| m.stop_text_input());
             return;
@@ -5285,6 +5984,10 @@ impl Ketab {
         }
         let ctrl = ctx.input(|i| i.modifiers.command && !i.modifiers.alt);
         if ctx.wants_keyboard_input() {
+            return;
+        }
+        if ctrl && k(egui::Key::C) {
+            self.copy_selection(ctx);
             return;
         }
         if ctrl && k(egui::Key::F) {
@@ -5320,6 +6023,18 @@ impl Ketab {
         };
         if count == 0 {
             return;
+        }
+        if k(egui::Key::P) {
+            self.pan_mode = !self.pan_mode;
+            self.context_highlight = None;
+            self.notify(if self.pan_mode {
+                "Pan mode: drag to move the page. Press P or Ctrl+drag to select."
+            } else {
+                "Select mode: drag over text to select it. Hold Ctrl to pan."
+            });
+        }
+        if k(egui::Key::H) {
+            self.show_highlighter = !self.show_highlighter;
         }
         if k(egui::Key::C) {
             let to_scroll = if self.is_multi() || self.is_flow() { true } else { !self.scroll };
@@ -5546,6 +6261,7 @@ impl Ketab {
         self.handle_keys(ctx, self.view_rect);
         self.apply_settings_window(ctx);
         self.apply_text_settings_window(ctx);
+        self.highlighter_window(ctx);
         self.browser_window(ctx);
         self.help_window(ctx);
         // The dimmer is a single translucent layer over the complete window.
@@ -8299,6 +9015,362 @@ mod tests {
         assert_eq!(face_signature(&app.epub_style.body, "Hamburgefonstiv"), before_sig);
         assert!(app.font_status.as_deref().is_some_and(|s| s.contains("Removed downloaded font: Atkinson Hyperlegible.")));
         let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    // -- mouse text selection, copy, pan gestures and persistent highlights --
+
+    fn headless_frame_mods(
+        ctx: &egui::Context,
+        app: &mut Ketab,
+        events: Vec<egui::Event>,
+        time: f64,
+        modifiers: egui::Modifiers,
+    ) -> egui::FullOutput {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 803.0))),
+            time: Some(time),
+            events,
+            modifiers,
+            ..Default::default()
+        };
+        ctx.run(raw, |ctx| app.ui_frame(ctx))
+    }
+
+    fn pdf_word_screen_center(app: &Ketab, index: usize) -> egui::Pos2 {
+        let doc = app.doc.as_ref().expect("open doc");
+        let page = app.page;
+        let (pw, ph) = doc.page_size(page);
+        let words = doc.pdf_words(page);
+        let r = words[index].rects[0];
+        let screen = if app.is_scroll() {
+            app.scroll_page_rect(page, app.view_rect, 1.0)
+        } else {
+            app.page_screen_rect(app.view_rect, 1.0)
+        };
+        let fx = (r[0] + r[2]) * 0.5 / pw;
+        let fy = (r[1] + r[3]) * 0.5 / ph;
+        egui::pos2(screen.min.x + fx * screen.width(), screen.min.y + fy * screen.height())
+    }
+
+    /// Drive a real primary-button drag through ui_frame, returning every
+    /// frame's output so clipboard traffic can be audited.
+    fn headless_drag_outputs(
+        ctx: &egui::Context,
+        app: &mut Ketab,
+        from: egui::Pos2,
+        to: egui::Pos2,
+        modifiers: egui::Modifiers,
+        mut time: f64,
+    ) -> (f64, Vec<egui::FullOutput>) {
+        let mut outputs = Vec::new();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        outputs.push(headless_frame_mods(ctx, app, vec![egui::Event::PointerMoved(from)], time, modifiers));
+        time += 0.04;
+        outputs.push(headless_frame_mods(ctx, app, vec![button(from, true)], time, modifiers));
+        time += 0.04;
+        for step in 1..=6 {
+            let t = step as f32 / 6.0;
+            let pos = from + (to - from) * t;
+            outputs.push(headless_frame_mods(ctx, app, vec![egui::Event::PointerMoved(pos)], time, modifiers));
+            time += 0.035;
+        }
+        outputs.push(headless_frame_mods(ctx, app, vec![button(to, false)], time, modifiers));
+        time += 0.04;
+        outputs.push(headless_frame_mods(ctx, app, vec![], time, Default::default()));
+        time += 0.06;
+        (time, outputs)
+    }
+
+    fn copied_texts(outputs: &[egui::FullOutput]) -> Vec<String> {
+        outputs
+            .iter()
+            .flat_map(|o| o.platform_output.commands.iter())
+            .filter_map(|c| match c {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn output_has_fill(output: &egui::FullOutput, wanted: egui::Color32) -> bool {
+        fn scan(shape: &egui::Shape, wanted: egui::Color32) -> bool {
+            match shape {
+                egui::Shape::Rect(r) => r.fill == wanted,
+                egui::Shape::Vec(shapes) => shapes.iter().any(|s| scan(s, wanted)),
+                _ => false,
+            }
+        }
+        output.shapes.iter().any(|c| scan(&c.shape, wanted))
+    }
+
+    #[test]
+    fn pdf_drag_selects_by_default_copies_only_on_request_and_preserves_word_order() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(sample_path()), "pdf-select-copy");
+        let mut t = 1.0;
+        for _ in 0..4 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        let words = app.doc.as_ref().unwrap().pdf_words(0);
+        assert_eq!(words.iter().map(|w| w.text.as_str()).take(6).collect::<Vec<_>>(), vec!["Ketab", "test", "fixture", "-", "page", "one"]);
+        let from = pdf_word_screen_center(&app, 0);
+        let to = pdf_word_screen_center(&app, 5);
+        let (next, outputs) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        t = next;
+        assert!(copied_texts(&outputs).is_empty(), "merely selecting must never touch the clipboard");
+        let sel = app.selection.clone().expect("default primary drag on PDF text selects it");
+        assert_eq!(sel.text(), "Ketab test fixture - page one");
+        assert!(!app.pan_mode && app.selection_drag.is_none());
+        match &sel {
+            Selection::Pdf(p) => {
+                assert_eq!((p.start_word, p.end_word), (0, 5));
+                assert_eq!(p.rects.len(), 1, "one line selection is one continuous normalized wash");
+                assert!(p.rects[0].iter().all(|v| (0.0..=1.0).contains(v)), "{:?}", p.rects);
+            }
+        }
+        // The painted selection exists in the actual frame, in the distinct selection ink.
+        let colors = app.active_colors();
+        let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
+        t += 0.05;
+        assert!(output_has_fill(&frame, highlighter::selection_color(&colors)));
+        assert!(app.annotations.highlights(&app.doc_key).is_empty(), "selecting does not create highlights");
+
+        // Ctrl+C is the explicit copy request and emits exactly the clean text.
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        let key = |pressed| egui::Event::Key { key: egui::Key::C, physical_key: None, pressed, repeat: false, modifiers: ctrl };
+        let outputs = vec![
+            headless_frame_mods(&ctx, &mut app, vec![key(true)], t, ctrl),
+            headless_frame_mods(&ctx, &mut app, vec![key(false)], t + 0.03, ctrl),
+            headless_frame_mods(&ctx, &mut app, vec![], t + 0.06, Default::default()),
+        ];
+        assert_eq!(copied_texts(&outputs), vec!["Ketab test fixture - page one".to_string()]);
+
+        // Backwards drag yields the same logical order, not reversed text.
+        let outputs = headless_drag_outputs(&ctx, &mut app, to, from, egui::Modifiers::default(), t + 0.1);
+        t = outputs.0;
+        assert_eq!(app.selection.as_ref().map(|s| s.text()), Some("Ketab test fixture - page one"));
+        assert!(copied_texts(&outputs.1).is_empty(), "second drag did not copy");
+
+        // Escape clears the selection; a later Ctrl+C has nothing to copy.
+        let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        headless_frame_mods(&ctx, &mut app, vec![esc], t, Default::default());
+        t += 0.04;
+        assert!(app.selection.is_none());
+        let outputs = vec![headless_frame_mods(&ctx, &mut app, vec![key(true)], t, ctrl)];
+        assert!(copied_texts(&outputs).is_empty(), "Ctrl+C with no selection must not overwrite the clipboard");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn selection_works_in_scroll_mode_and_joins_wrapped_lines_coherently() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(sample_path()), "pdf-select-scroll");
+        let mut t = 1.0;
+        for _ in 0..4 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        app.set_view_mode(true, &ctx);
+        for _ in 0..3 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        assert!(app.is_scroll());
+        let from = pdf_word_screen_center(&app, 3);
+        let to = pdf_word_screen_center(&app, 5);
+        let _ = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        let sel = app.selection.clone().expect("scroll-mode drag selects PDF text");
+        assert_eq!(sel.text(), "- page one");
+
+        // Synthetic wrapped lines: dehyphenate lowercase continuations only.
+        let word = |line, text: &str| crate::pdf::PdfWord { line, text: text.into(), rects: vec![[0.1, 0.1, 0.2, 0.2]] };
+        let wrapped = vec![word(0, "The"), word(0, "exam-"), word(1, "ple"), word(1, "is"), word(1, "clear.")];
+        assert_eq!(pdf_selection_text(&wrapped, 0, 4), "The example is clear.");
+        assert_eq!(pdf_selection_text(&wrapped, 1, 2), "example");
+        let dashed = vec![word(0, "A"), word(0, "1970-"), word(1, "80"), word(1, "range")];
+        assert_eq!(pdf_selection_text(&dashed, 0, 3), "A 1970- 80 range", "numeric ranges keep their dash and space");
+        assert!(pdf_selection_text(&wrapped, 3, 99).is_empty());
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn pan_toggle_and_ctrl_drag_move_the_page_while_default_drag_still_selects() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(sample_path()), "pdf-pan-gesture");
+        let mut t = 1.0;
+        for _ in 0..4 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        app.apply_zoom_field(1.5, app.view_rect, &ctx);
+        let (pw, ph) = app.page_size();
+        // Bring the top of the magnified page back into view so real pointer
+        // coordinates land on its first line.
+        app.center = egui::vec2(pw * 0.35, ph * 0.15);
+        headless_frame(&ctx, &mut app, vec![], t);
+        t += 0.05;
+        let view = app.view_rect;
+        let from = pdf_word_screen_center(&app, 1);
+        let to = from + egui::vec2(72.0, 24.0);
+        assert!(view.contains(to));
+
+        // Default: over actual text, the drag selects and leaves the page placed.
+        let center0 = app.center;
+        let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        t = next;
+        assert!(app.selection.is_some());
+        assert_eq!(app.center, center0, "selecting must not pan the page");
+
+        // Explicit Pan mode: the same drag moves the page and selects nothing.
+        app.clear_selection();
+        app.pan_mode = true;
+        let center1 = app.center;
+        let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        t = next;
+        assert!(app.selection.is_none(), "Pan mode suppresses text selection");
+        assert!(app.center.x < center1.x - 10.0 && app.center.y < center1.y - 1.0, "drag moved the page: {:?} -> {:?}", center1, app.center);
+        assert_eq!(app.fit, Fit::Free);
+
+        // Back in Select mode, merely holding Ctrl gives the same temporary pan without changing the setting.
+        app.pan_mode = false;
+        app.center = center1;
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, ctrl, t);
+        t = next;
+        assert!(app.selection.is_none(), "Ctrl+drag pans instead of selecting");
+        assert!(app.center.x < center1.x - 10.0, "Ctrl+drag moved horizontally: {:?}", app.center);
+        assert!(!app.pan_mode, "holding Ctrl is temporary and restores Select mode on release");
+
+        // P and H toggle the real persisted-mode buttons/palette from the keyboard.
+        let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        headless_frame(&ctx, &mut app, vec![key(egui::Key::P, true)], t);
+        t += 0.04;
+        headless_frame(&ctx, &mut app, vec![key(egui::Key::P, false)], t);
+        t += 0.04;
+        assert!(app.pan_mode, "P switches to Pan mode");
+        assert!(app.message.contains("Pan mode"));
+        headless_frame(&ctx, &mut app, vec![key(egui::Key::H, true)], t);
+        t += 0.04;
+        headless_frame(&ctx, &mut app, vec![key(egui::Key::H, false)], t);
+        t += 0.04;
+        assert!(app.show_highlighter, "H opens the highlighter palette");
+        let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
+        assert!(!text_centers(&frame, "Highlighter").is_empty());
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn custom_colour_highlights_persist_across_zoom_modes_and_restart() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(sample_path()), "pdf-highlights-all-modes");
+        let dir = app.data_dir.clone();
+        let mut t = 1.0;
+        for _ in 0..4 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        let yellow = highlighter::PRESET_COLORS[0];
+        let custom = [17, 190, 128];
+        let source = "Ketab test fixture - page one";
+        // Use the real mouse selection path to anchor the first highlight.
+        let from = pdf_word_screen_center(&app, 0);
+        let to = pdf_word_screen_center(&app, 5);
+        let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        t = next;
+        assert_eq!(app.selection.as_ref().unwrap().text(), source);
+        let id = app.apply_highlight_color(yellow).expect("selection becomes a highlight");
+        let first_anchor = app.anchor_from_selection().unwrap();
+        assert_eq!(app.annotations.highlights(&app.doc_key).len(), 1);
+        // Drawing the same range again recolours instead of stacking.
+        assert_eq!(app.apply_highlight_color(custom), Some(id));
+        assert_eq!(app.annotations.highlights(&app.doc_key).len(), 1);
+        assert_eq!(app.annotations.highlights(&app.doc_key)[0].color, custom);
+        let colors = app.active_colors();
+        let wash = highlighter::wash_color(custom, &colors);
+        let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
+        assert!(output_has_fill(&frame, wash), "single-page view paints the persistent wash");
+        assert_eq!(app.highlighter.active(), custom, "the applied ink becomes the active swatch");
+
+        // Point hit testing finds the topmost highlight beneath the real page geometry.
+        let point = pdf_word_screen_center(&app, 2);
+        let pane = app.pane_for_screen_point(app.view_rect, point, 1.0).unwrap();
+        assert_eq!(app.user_highlight_at(app.doc.as_ref().unwrap(), &pane, point), Some(id));
+
+        // The same anchor stays painted after zooming.
+        app.apply_zoom_field(1.4, app.view_rect, &ctx);
+        let frame = headless_frame_mods(&ctx, &mut app, vec![], t + 0.05, Default::default());
+        assert!(output_has_fill(&frame, wash), "highlight follows zoom without re-creation");
+        t += 0.12;
+
+        // Scroll mode and multi-page mode both paint it.
+        app.set_view_mode(true, &ctx);
+        for _ in 0..3 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        assert!(app.is_scroll());
+        let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
+        assert!(output_has_fill(&frame, wash), "scroll view paints the same highlight");
+        app.set_view_mode(false, &ctx);
+        app.set_pages_per_view(2, &ctx);
+        for _ in 0..3 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        assert!(app.is_multi());
+        let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
+        assert!(output_has_fill(&frame, wash), "multi-page grid paints the highlight on its page");
+
+        // Persisted immediately in annotations.json, independent of the optional library.
+        let reloaded = AnnotationStore::load_from(&dir.join("annotations.json"));
+        assert_eq!(reloaded.highlights(&app.doc_key), app.annotations.highlights(&app.doc_key));
+        assert_eq!(reloaded.highlights(&app.doc_key)[0].color, custom);
+        assert!(app.library.is_none(), "highlights do not require enabling the library");
+        let saved = app.annotations.highlights(&app.doc_key)[0].anchor.clone();
+        assert_eq!(saved, first_anchor, "recolour kept the original anchor");
+        match &saved {
+            HighlightAnchor::Pdf { rects } => {
+                assert_eq!(rects.len(), 1);
+                assert_eq!(rects[0].page, 0);
+                assert!(rects[0].x0 < rects[0].x1 && rects[0].y0 < rects[0].y1);
+            }
+            other => panic!("expected PDF anchor, got {other:?}"),
+        }
+
+        // Reopen a fresh reader from the same data folder: the wash returns without selecting again.
+        drop(app);
+        let mut reopened = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), dir.clone());
+        let mut shown = false;
+        for _ in 0..5 {
+            let frame = headless_frame_mods(&ctx, &mut reopened, vec![], t, Default::default());
+            t += 0.05;
+            if output_has_fill(&frame, highlighter::wash_color(custom, &reopened.active_colors())) {
+                shown = true;
+                break;
+            }
+        }
+        assert!(shown, "highlight persists across app restart");
+        let id = reopened.annotations.highlights(&reopened.doc_key)[0].id;
+        reopened.recolor_highlight(id, [90, 120, 255]);
+        assert_eq!(reopened.annotations.highlights(&reopened.doc_key)[0].color, [90, 120, 255]);
+        assert_eq!(AnnotationStore::load_from(&dir.join("annotations.json")).highlights(&reopened.doc_key)[0].color, [90, 120, 255]);
+        reopened.remove_highlight(id);
+        assert!(reopened.annotations.highlights(&reopened.doc_key).is_empty());
+        assert!(AnnotationStore::load_from(&dir.join("annotations.json")).highlights(&reopened.doc_key).is_empty());
+        let after = headless_frame_mods(&ctx, &mut reopened, vec![], t + 0.05, Default::default());
+        assert!(!output_has_fill(&after, highlighter::wash_color(custom, &reopened.active_colors())));
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

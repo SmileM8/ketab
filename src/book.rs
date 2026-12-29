@@ -438,6 +438,20 @@ impl Document {
         matches!(self.source, Source::Epub(_) | Source::Pdf(_))
     }
 
+    /// True for documents whose text can be selected with the mouse.
+    pub fn supports_text_selection(&self) -> bool {
+        matches!(self.kind, Kind::Pdf | Kind::Epub)
+    }
+
+    /// Ordered, selectable words with page-space geometry for a PDF page.
+    /// Empty for other formats and pages without extractable text.
+    pub fn pdf_words(&self, page: usize) -> Vec<crate::pdf::PdfWord> {
+        match &self.source {
+            Source::Pdf(pdf) => pdf.words(page),
+            _ => Vec::new(),
+        }
+    }
+
     /// A small preview image for library cards (premultiplied RGBA), never
     /// larger than `max_w` x `max_h`, preserving aspect ratio. EPUB uses its
     /// declared cover image; other formats render page 1 at thumbnail size.
