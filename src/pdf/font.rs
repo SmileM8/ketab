@@ -931,7 +931,7 @@ pub fn fallback(family: Family, bold: bool, italic: bool) -> FontArc {
 }
 
 #[cfg(windows)]
-fn load_system(family: Family, bold: bool, italic: bool) -> Option<FontArc> {
+pub fn system_font_source(family: Family, bold: bool, italic: bool) -> Option<Vec<u8>> {
     let base = match family {
         Family::Sans => "arial",
         Family::Serif => "times",
@@ -950,12 +950,30 @@ fn load_system(family: Family, bold: bool, italic: bool) -> Option<FontArc> {
     ];
     for path in candidates {
         if let Ok(bytes) = std::fs::read(&path) {
-            if let Ok(f) = FontArc::try_from_vec(bytes) {
-                return Some(f);
+            if FontArc::try_from_vec(bytes.clone()).is_ok() {
+                return Some(bytes);
             }
         }
     }
     None
+}
+
+#[cfg(not(windows))]
+pub fn system_font_source(_family: Family, _bold: bool, _italic: bool) -> Option<Vec<u8>> {
+    None
+}
+
+/// Raw bytes of the font program that [`fallback`] selects for this family and
+/// role (the system font when available, otherwise the built-in replacement).
+/// The EPUB shaping engine uses these so `rustybuzz` shapes glyphs from the
+/// exact same program whose outlines are drawn.
+pub fn fallback_source(family: Family, bold: bool, italic: bool) -> Vec<u8> {
+    system_font_source(family, bold, italic).unwrap_or_else(|| epaint_default_fonts::UBUNTU_LIGHT.to_vec())
+}
+
+#[cfg(windows)]
+fn load_system(family: Family, bold: bool, italic: bool) -> Option<FontArc> {
+    FontArc::try_from_vec(system_font_source(family, bold, italic)?).ok()
 }
 
 #[cfg(not(windows))]

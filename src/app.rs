@@ -989,6 +989,7 @@ fn make_epub_style(fonts: &ResolvedFonts, font: &FontSettings) -> EpubStyle {
         bold: fonts.bold.clone(),
         italic: fonts.italic.clone(),
         bold_italic: fonts.bold_italic.clone(),
+        font_data: fonts.sources.clone(),
         font_size: font.size,
         line_spacing: font.line_spacing,
         letter_spacing: font.letter_spacing,

@@ -12,6 +12,9 @@ use crate::pdf::font::{face_for_family, Family};
 use crate::pdf::{Draw, Scene, SceneImage};
 use crate::raster::{Affine, Path, Pixmap, Pt, Rect};
 use crate::search::{collapse_whitespace, preview_around, SearchHit};
+use crate::text::{
+    FaceId, FontProgram, LineWord, ShapedGlyph, ShapedRun, ShapedWord, TextFonts, VisualLayout, WORD_SPACE_EM,
+};
 use crate::toc::TocEntry;
 use crate::util::Cache;
 use crate::zip::Archive;
@@ -30,7 +33,7 @@ const DEFAULT_PARAGRAPH_SPACING: f32 = 4.0;
 
 /// Word space as a fraction of the following word's font size (historical
 /// layout constant, kept so default output stays close to the original).
-const SPACE_EM: f32 = 0.28;
+const SPACE_EM: f32 = WORD_SPACE_EM;
 /// Baseline position as a fraction of the line height. `1.08 / 1.42` keeps the
 /// historical baseline for the default line spacing of 1.42 and scales it
 /// proportionally for other spacings.
@@ -59,6 +62,14 @@ pub struct EpubStyle {
     pub bold: ab_glyph::FontArc,
     pub italic: ab_glyph::FontArc,
     pub bold_italic: ab_glyph::FontArc,
+    /// Raw font programs (body, bold, italic, bold-italic) matching the four
+    /// faces above. They feed the OpenType shaping engine (`rustybuzz`), which
+    /// applies the fonts' own joining, ligature and mark-positioning tables for
+    /// bidi/RTL text. `[None; 4]` (or a missing entry) means that role has no
+    /// shaping program: plain left-to-right words for it are measured with
+    /// `ab_glyph` advances as before, and complex-script runs use the system
+    /// fallback fonts instead.
+    pub font_data: [Option<Arc<[u8]>>; 4],
     /// Base body size in page units.
     pub font_size: f32,
     /// Line height multiplier.
@@ -71,11 +82,13 @@ pub struct EpubStyle {
 
 impl Default for EpubStyle {
     fn default() -> Self {
+        let source = |bold: bool, italic: bool| Some(Arc::<[u8]>::from(crate::pdf::font::fallback_source(Family::Serif, bold, italic)));
         Self {
             body: face_for_family(Family::Serif, false, false),
             bold: face_for_family(Family::Serif, true, false),
             italic: face_for_family(Family::Serif, false, true),
             bold_italic: face_for_family(Family::Serif, true, true),
+            font_data: [source(false, false), source(true, false), source(false, true), source(true, true)],
             font_size: BODY_SIZE,
             line_spacing: DEFAULT_LINE_SPACING,
             letter_spacing: 0.0,
@@ -478,7 +491,7 @@ impl Epub {
                             continue;
                         }
                         for word in &line.words {
-                            builder.feed_word(word.run, &word.text, word.width, word.cont, word.canon, word.offset, source_page);
+                            builder.feed_word(word.run, &word.text, word.width, word.cont, word.canon, word.offset, source_page, word.shaped.clone());
                         }
                         // Original wrapped lines were justified (stretch > 0);
                         // the last line of a paragraph (or a <br>/block break)
@@ -522,7 +535,6 @@ impl Epub {
         let &(chapter_idx, page_idx) = self.pages.get(page)?;
         let chapter = self.chapters.get(chapter_idx as usize)?;
         let spacing = self.fonts.spacing();
-        let ls = self.fonts.letter_spacing();
         let x = if x.is_nan() { 0.0 } else { x.clamp(0.0, PAGE_W) };
         let y = if y.is_nan() { 0.0 } else { y.clamp(0.0, PAGE_H) };
 
@@ -558,29 +570,53 @@ impl Epub {
         match best?.1 {
             Hit::Image(im) => Some(image_token(im.canon)),
             Hit::Line(line) => {
-                let xs = line_word_xs(line, ls);
-                let mut chosen: Option<(usize, f32)> = None;
-                for (wi, word) in line.words.iter().enumerate() {
-                    let wx = xs[wi];
-                    let right = wx + word.width;
-                    let dist = if x < wx { wx - x } else if x > right { x - right } else { 0.0 };
-                    if chosen.map_or(true, |(_, best_dist)| dist <= best_dist) {
-                        chosen = Some((wi, dist));
+                // Nearest logical word by its *visual* box; gaps and exact ties
+                // choose the word on the right (later logical word in LTR,
+                // earlier logical word in RTL).
+                let mut chosen: Option<(usize, f32, f32)> = None;
+                for (wi, _) in line.words.iter().enumerate() {
+                    let Some((left, right)) = line.visual.word_box(wi) else { continue; };
+                    let dist = if x < left { left - x } else if x > right { x - right } else { 0.0 };
+                    let better = match chosen {
+                        None => true,
+                        Some((_, best_dist, best_left)) => {
+                            dist < best_dist - f32::EPSILON || ((dist - best_dist).abs() <= f32::EPSILON && left > best_left)
+                        }
+                    };
+                    if better {
+                        chosen = Some((wi, dist, left));
                     }
                 }
-                let (wi, _) = chosen?;
+                let (wi, _, _) = chosen?;
                 let word = line.words.get(wi)?;
                 Some(word_token(word.canon, word.offset))
             }
         }
     }
 
-    /// Convenience for scroll reading positions: capture the first word of
-    /// the line nearest to vertical position `y` on `page`. Equivalent to
-    /// [`Epub::anchor_at_point`]`(page, MARGIN_X, y)`.
+    /// Convenience for scroll reading positions: capture the first *logical*
+    /// word of the line nearest to vertical position `y` on `page`. Unlike
+    /// [`Epub::anchor_at_point`]`(page, MARGIN_X, y)` this does not depend on
+    /// horizontal direction, so an RTL line anchors at its rightmost word.
     #[allow(dead_code)]
     pub fn anchor_at_reading_line(&self, page: usize, y: f32) -> Option<String> {
-        self.anchor_at_point(page, MARGIN_X, y)
+        let &(chapter_idx, page_idx) = self.pages.get(page)?;
+        let chapter = self.chapters.get(chapter_idx as usize)?;
+        let spacing = self.fonts.spacing();
+        let y = if y.is_nan() { 0.0 } else { y.clamp(0.0, PAGE_H) };
+        let mut best: Option<(f32, u32, u32)> = None;
+        for (item, item_y) in page_items(chapter, page_idx as usize, spacing) {
+            let Item::Line(line) = item else { continue; };
+            let Some(first) = line.words.first() else { continue; };
+            let top = (item_y + line.baseline - line.size * 0.95).clamp(0.0, PAGE_H);
+            let bottom = (item_y + line.baseline + line.size * 0.25).clamp(0.0, PAGE_H);
+            let dist = if y < top { top - y } else if y > bottom { y - bottom } else { 0.0 };
+            if best.map_or(true, |(best_dist, _, _)| dist <= best_dist) {
+                best = Some((dist, first.canon, first.offset));
+            }
+        }
+        let (_, canon, offset) = best?;
+        Some(word_token(canon, offset))
     }
 
     /// Resolve a canonical anchor token (`w:<word>:<char_offset>` or
@@ -597,7 +633,6 @@ impl Epub {
         let parsed = parse_anchor_token(token)?;
         let index = self.anchor_index();
         let spacing = self.fonts.spacing();
-        let ls = self.fonts.letter_spacing();
         match parsed {
             AnchorToken::Word { word, offset } => {
                 let pieces = &index.words;
@@ -613,19 +648,18 @@ impl Epub {
                 let (item, item_y) = page_item_at(chapter, page_idx as usize, piece.item as usize, spacing)?;
                 let Item::Line(line) = item else { return None; };
                 let wi = piece.word as usize;
-                let anchor_word = line.words.get(wi)?;
-                let xs = line_word_xs(line, ls);
-                let wx = *xs.get(wi)?;
+                line.words.get(wi)?;
+                // Visual box of the logical word piece (right-to-left words
+                // keep their logical index but sit at their shaped position).
+                let (wx0, wx1) = line.visual.word_box(wi)?;
                 let top = (item_y + line.baseline - line.size * 0.95).clamp(0.0, PAGE_H);
                 let bottom = (item_y + line.baseline + line.size * 0.25).clamp(0.0, PAGE_H);
-                let x0 = wx.clamp(0.0, PAGE_W);
-                let x1 = (wx + anchor_word.width).clamp(0.0, PAGE_W).max(x0);
+                let x0 = wx0.clamp(0.0, PAGE_W);
+                let x1 = wx1.clamp(0.0, PAGE_W).max(x0);
                 let rect = [x0, top, x1, bottom.max(top)];
-                let line_x0 = xs.first().copied().unwrap_or(wx).clamp(0.0, PAGE_W);
-                let line_x1 = (xs.last().copied().unwrap_or(wx)
-                    + line.words.last().map(|w| w.width).unwrap_or(0.0))
-                    .clamp(0.0, PAGE_W)
-                    .max(line_x0);
+                let (line_a, line_b) = line.visual.bounds_x().unwrap_or((wx0, wx1));
+                let line_x0 = line_a.clamp(0.0, PAGE_W);
+                let line_x1 = line_b.clamp(0.0, PAGE_W).max(line_x0);
                 let line_rect = [line_x0, top, line_x1, bottom.max(top)];
                 Some(AnchorLocation {
                     page: piece.page as usize,
@@ -763,7 +797,6 @@ impl Epub {
         self.search_cache.get_or_init(|| {
             let mut out = Vec::with_capacity(self.pages.len());
             let spacing = self.fonts.spacing();
-            let ls = self.fonts.letter_spacing();
             for &(chapter_idx, page_idx) in &self.pages {
                 let Some(chapter) = self.chapters.get(chapter_idx as usize) else {
                     out.push(PageSearch::new(String::new(), Vec::new()));
@@ -773,10 +806,11 @@ impl Epub {
                 let mut spans: Vec<Span> = Vec::new();
                 for (item, y) in page_items(chapter, page_idx as usize, spacing) {
                     let Item::Line(line) = item else { continue; };
-                    let xs = line_word_xs(line, ls);
                     let top = (y + line.baseline - line.size * 0.95).clamp(0.0, PAGE_H);
                     let bottom = (y + line.baseline + line.size * 0.25).clamp(0.0, PAGE_H);
-                    for (word, x) in line.words.iter().zip(xs) {
+                    // Index text stays in logical word order; each span carries
+                    // that word's visual box (which may sit right-to-left).
+                    for (wi, word) in line.words.iter().enumerate() {
                         if word.text.is_empty() {
                             continue;
                         }
@@ -786,8 +820,9 @@ impl Epub {
                         let start = text.len();
                         text.push_str(&word.text);
                         let end = text.len();
-                        let x0 = x.clamp(0.0, PAGE_W);
-                        let x1 = (x + word.width).clamp(0.0, PAGE_W);
+                        let Some((wx0, wx1)) = line.visual.word_box(wi) else { continue; };
+                        let x0 = wx0.clamp(0.0, PAGE_W);
+                        let x1 = wx1.clamp(0.0, PAGE_W);
                         spans.push(Span { start, end, rect: [x0, top, x1.max(x0), bottom.max(top)] });
                     }
                 }
@@ -913,19 +948,36 @@ fn assign_canonical_anchors(chapters: &mut [Chapter]) {
 // Layout data and font metrics
 // ---------------------------------------------------------------------------
 
+/// Typographic role index: 0 body, 1 bold, 2 italic, 3 bold-italic.
+fn role_index(bold: bool, italic: bool) -> usize {
+    match (bold, italic) {
+        (true, true) => 3,
+        (true, false) => 1,
+        (false, true) => 2,
+        (false, false) => 0,
+    }
+}
+
 /// Fonts plus the validated style values used consistently by layout, scene
 /// drawing and the search index.
 #[derive(Clone)]
 struct Fonts {
     style: EpubStyle,
     upem: [f32; 4],
+    /// Shaping programs and the shared system fallback chain.
+    text: TextFonts,
 }
 
 impl Fonts {
     fn new(style: &EpubStyle) -> Self {
         let upem_of = |f: &ab_glyph::FontArc| f.units_per_em().filter(|u| u.is_finite() && *u > 0.0).unwrap_or(1000.0);
+        let mut programs: [Option<Arc<FontProgram>>; 4] = Default::default();
+        for (slot, bytes) in programs.iter_mut().zip(style.font_data.iter()) {
+            *slot = bytes.as_ref().and_then(|data| FontProgram::new(data.clone()).map(Arc::new));
+        }
         Self {
             upem: [upem_of(&style.body), upem_of(&style.bold), upem_of(&style.italic), upem_of(&style.bold_italic)],
+            text: TextFonts::new(programs),
             style: style.clone(),
         }
     }
@@ -936,6 +988,23 @@ impl Fonts {
             (true, false) => (&self.style.bold, self.upem[1]),
             (false, true) => (&self.style.italic, self.upem[2]),
             (false, false) => (&self.style.body, self.upem[0]),
+        }
+    }
+
+    /// Outline face and units-per-em for a shaped glyph run's face id: either
+    /// one of the style's four primary faces or a system fallback face.
+    fn face_by_id(&self, id: FaceId) -> Option<(&ab_glyph::FontArc, f32)> {
+        if id.is_primary() {
+            let role = id.role();
+            let (face, ab_upem, program) = match role {
+                3 => (&self.style.bold_italic, self.upem[3], self.text.primary(3)),
+                1 => (&self.style.bold, self.upem[1], self.text.primary(1)),
+                2 => (&self.style.italic, self.upem[2], self.text.primary(2)),
+                _ => (&self.style.body, self.upem[0], self.text.primary(0)),
+            };
+            Some((face, program.map(|p| p.upem()).unwrap_or(ab_upem)))
+        } else {
+            crate::text::system_fallback_face(id).map(|entry| (&entry.arc, entry.upem))
         }
     }
 
@@ -959,30 +1028,132 @@ impl Fonts {
         self.font_size() * IMAGE_GAP_FACTOR
     }
 
-    fn char_advance(&self, run: &Run, c: char) -> f32 {
-        let (face, upem) = self.face(run.bold, run.italic);
-        face.h_advance_unscaled(face.glyph_id(c)) / upem * run.size
-    }
-
-    /// Width of one word including the letter spacing between its glyphs.
-    fn word_width(&self, run: &Run, text: &str) -> f32 {
-        let (face, upem) = self.face(run.bold, run.italic);
-        let mut total = 0.0f32;
-        let mut count = 0usize;
-        for c in text.chars() {
-            total += face.h_advance_unscaled(face.glyph_id(c)) / upem * run.size;
-            count += 1;
-        }
-        if count > 1 {
-            total += self.letter_spacing() * (count - 1) as f32;
-        }
-        total
+    /// Width of one shaped word piece including the letter spacing between its
+    /// glyphs.
+    fn word_width(&self, run: &Run, shaped: &ShapedWord) -> f32 {
+        let w = shaped.width(run.size, self.letter_spacing());
+        if w.is_finite() { w.max(0.0) } else { 0.0 }
     }
 
     /// Gap between two adjacent words; `next_size` is the following word's
     /// font size (also the historical behaviour).
     fn space_gap(&self, next_size: f32) -> f32 {
         next_size * SPACE_EM + self.letter_spacing()
+    }
+
+    /// Measure a plain left-to-right word with `ab_glyph` advances. Used only
+    /// when a typographic role has no shaping program at all; the resulting
+    /// word is marked `legacy` and drawn from the primary face's cmap ids.
+    fn legacy_word(&self, run: &Run, text: &str, base_rtl: bool, gap_level: u8) -> ShapedWord {
+        let role = role_index(run.bold, run.italic);
+        let (face, upem) = self.face(run.bold, run.italic);
+        let upem = upem.max(1.0);
+        let mut glyphs: Vec<ShapedGlyph> = Vec::new();
+        let mut pen = 0.0f32;
+        let mut cluster = 0u16;
+        for c in text.chars() {
+            let gid = face.glyph_id(c);
+            let advance = face.h_advance_unscaled(gid) / upem;
+            glyphs.push(ShapedGlyph { gid: gid.0, x_em: pen, y_em: 0.0, advance_em: advance, cluster_start: cluster, cluster_end: cluster.saturating_add(1) });
+            pen += advance;
+            cluster = cluster.saturating_add(1);
+        }
+        let char_count = text.chars().count().min(u16::MAX as usize) as u16;
+        // In an RTL paragraph an LTR word is an even-level embedding (level 2
+        // in UBA terms), so rule L2 keeps its letters in logical order while
+        // moving whole words to their right-to-left paragraph positions.
+        let level = if base_rtl { 2 } else { 0 };
+        ShapedWord {
+            base_rtl,
+            gap_level,
+            runs: vec![ShapedRun {
+                char_start: 0,
+                char_end: char_count,
+                level,
+                rtl: false,
+                face: FaceId(role as u16),
+                glyphs,
+                advance_em: pen,
+            }],
+            char_count,
+            glyph_count: cluster,
+            advance_em: pen,
+            legacy: true,
+        }
+    }
+
+    /// Resolve bidi levels and shape every word of one logical paragraph.
+    /// `raw` holds the words in logical order; each result matches by index.
+    fn shape_paragraph(&self, raw: &[RawWord], forced_dir: Option<bool>) -> Vec<ShapedWord> {
+        let roles: Vec<usize> = raw.iter().map(|w| role_index(w.run.bold, w.run.italic)).collect();
+        let texts: Vec<&str> = raw.iter().map(|w| w.text.as_str()).collect();
+        let shaped = self.text.resolve_paragraph(&roles, &texts, forced_dir);
+        shaped
+            .into_iter()
+            .enumerate()
+            .map(|(i, word)| {
+                let raw_word = &raw[i];
+                let role = roles[i];
+                // No shaping program for the selected face and plain LTR text:
+                // keep the historical cmap measurement/drawing for this word.
+                if self.text.primary(role).is_none() && word.runs.iter().all(|r| r.level % 2 == 0) {
+                    self.legacy_word(&raw_word.run, &raw_word.text, word.base_rtl, word.gap_level)
+                } else {
+                    word
+                }
+            })
+            .collect()
+    }
+
+    /// Re-shape the logical character slice `[start, end)` of a word piece,
+    /// keeping each character's already resolved bidi level. Used when an
+    /// over-wide word must be broken or re-broken for a narrower Flow column.
+    fn shape_slice(&self, run: &Run, template: &ShapedWord, text: &str, start: usize, end: usize) -> ShapedWord {
+        let chars: Vec<char> = text.chars().collect();
+        let end = end.min(chars.len());
+        let start = start.min(end);
+        let sub: String = chars[start..end].iter().collect();
+        let role = role_index(run.bold, run.italic);
+        if template.legacy || (self.text.primary(role).is_none() && template.runs.iter().all(|r| r.level % 2 == 0)) {
+            return self.legacy_word(run, &sub, template.base_rtl, template.gap_level);
+        }
+        let all_levels = template.levels();
+        let levels = if start <= end && end <= all_levels.len() { &all_levels[start..end] } else { &all_levels[..0] };
+        self.text.shape_word(role, &sub, levels, template.base_rtl, template.gap_level)
+    }
+
+    /// Largest character slice starting at `start` whose shaped, letter-spaced
+    /// width fits `max_w`. Always takes at least one character, even when a
+    /// single glyph is wider than the whole line.
+    fn longest_fitting_slice(&self, run: &Run, template: &ShapedWord, text: &str, start: usize, max_w: f32) -> (usize, ShapedWord, f32) {
+        let total = text.chars().count();
+        if total == 0 {
+            return (0, template.clone(), 0.0);
+        }
+        let start = start.min(total - 1);
+        let ls = self.letter_spacing();
+        let mut end = start + 1;
+        let mut best = self.shape_slice(run, template, text, start, end);
+        let mut best_w = best.width(run.size, ls);
+        if best_w.is_finite() && best_w <= max_w {
+            while end < total {
+                let next = self.shape_slice(run, template, text, start, end + 1);
+                let width = next.width(run.size, ls);
+                if !(width.is_finite() && width <= max_w) {
+                    break;
+                }
+                end += 1;
+                best = next;
+                best_w = width;
+            }
+        }
+        (end, best, if best_w.is_finite() { best_w.max(0.0) } else { 0.0 })
+    }
+
+    /// Visual placement of one already-wrapped line (shared by fixed pages and
+    /// Flow columns).
+    fn layout_line<W: LineWord>(&self, words: &[W], left: f32, right: f32, stretch: f32) -> VisualLayout {
+        crate::text::layout_line(words, left, right, self.letter_spacing(), stretch)
     }
 }
 
@@ -993,8 +1164,16 @@ struct Run {
     italic: bool,
 }
 
+/// A tokenizer word before paragraph-level bidi resolution and shaping.
+struct RawWord {
+    run: Run,
+    text: String,
+}
+
 struct Word {
     run: Run,
+    /// Logical text of this word piece. Never reordered; search, anchors and
+    /// copy keep reading this source string.
     text: String,
     width: f32,
     /// True when this piece continues the previous word: long words are split
@@ -1005,6 +1184,22 @@ struct Word {
     canon: u32,
     /// Character offset inside the canonical word where this piece starts.
     offset: u32,
+    /// Bidi-resolved, shaped glyph runs with logical cluster ranges.
+    shaped: Arc<ShapedWord>,
+}
+
+impl LineWord for Word {
+    fn shaped(&self) -> &ShapedWord {
+        &self.shaped
+    }
+
+    fn word_size(&self) -> f32 {
+        self.run.size
+    }
+
+    fn is_cont(&self) -> bool {
+        self.cont
+    }
 }
 
 struct Line {
@@ -1015,6 +1210,8 @@ struct Line {
     size: f32,
     /// Extra advance distributed over every inter-word gap in this line.
     stretch: f32,
+    /// Visual (left-to-right) placement of the logical words' shaped runs.
+    visual: VisualLayout,
 }
 
 struct ImageItem {
@@ -1066,18 +1263,54 @@ fn push_line(items: &mut Vec<Item>, words: Vec<Word>, size: f32, justify: bool, 
         }
     }
     let stretch = if justify && gaps > 0 { ((max_w - natural).max(0.0)) / gaps as f32 } else { 0.0 };
-    items.push(Item::Line(Line { words, height, baseline, size, stretch }));
+    // UAX #9 visual order (L2) for this wrapped line; RTL-base lines are
+    // right-aligned inside the same `MARGIN_X` margins.
+    let visual = fonts.layout_line(&words, MARGIN_X, PAGE_W - MARGIN_X, stretch);
+    items.push(Item::Line(Line { words, height, baseline, size, stretch, visual }));
 }
 
-/// Break the pending words into lines and append them to `items`.
-fn flush_words(words: &mut Vec<Word>, items: &mut Vec<Item>, max_w: f32, fonts: &Fonts) {
-    if words.is_empty() {
+/// Resolve one paragraph of pending source words (bidi levels, OpenType
+/// shaping, font fallback), split over-wide words, break the logical words into
+/// lines and append them to `items`.
+fn flush_words(raw: &mut Vec<RawWord>, items: &mut Vec<Item>, max_w: f32, fonts: &Fonts, forced_dir: Option<bool>) {
+    if raw.is_empty() {
         return;
+    }
+    let pending: Vec<RawWord> = raw.drain(..).collect();
+    let shaped = fonts.shape_paragraph(&pending, forced_dir);
+    let ls = fonts.letter_spacing();
+    let mut words: Vec<Word> = Vec::with_capacity(pending.len());
+    for (raw_word, shaped_word) in pending.into_iter().zip(shaped.into_iter()) {
+        let width = shaped_word.width(raw_word.run.size, ls);
+        let width = if width.is_finite() { width.max(0.0) } else { 0.0 };
+        if width > max_w && raw_word.text.chars().count() > 1 {
+            // Word wider than a whole line: break at character boundaries,
+            // re-shaping each piece with its characters' resolved bidi levels.
+            let mut start = 0usize;
+            let total = raw_word.text.chars().count();
+            while start < total {
+                let (end, piece_shaped, piece_w) = fonts.longest_fitting_slice(&raw_word.run, &shaped_word, &raw_word.text, start, max_w);
+                let end = end.max(start + 1).min(total);
+                let piece_text: String = raw_word.text.chars().skip(start).take(end - start).collect();
+                words.push(Word {
+                    run: raw_word.run,
+                    text: piece_text,
+                    width: piece_w,
+                    cont: start > 0,
+                    canon: 0,
+                    offset: 0,
+                    shaped: Arc::new(piece_shaped),
+                });
+                start = end;
+            }
+        } else {
+            words.push(Word { run: raw_word.run, text: raw_word.text, width, cont: false, canon: 0, offset: 0, shaped: Arc::new(shaped_word) });
+        }
     }
     let mut line_words: Vec<Word> = Vec::new();
     let mut line_w = 0.0f32;
     let mut line_size = 0.0f32;
-    for word in words.drain(..) {
+    for word in words {
         if line_words.is_empty() {
             line_w = word.width;
             line_size = word.run.size;
@@ -1134,6 +1367,46 @@ fn is_block_tag(name: &str) -> bool {
             | "main"
             | "nav"
     )
+}
+
+/// Paragraph-direction hint from an element's attributes: the HTML `dir`
+/// attribute (`rtl`, `ltr`, `auto`/anything else = automatic) or an inline
+/// `style="direction: rtl"` declaration. Returns `None` when the element says
+/// nothing about direction, `Some(None)` for automatic, `Some(Some(true))`
+/// for right-to-left and `Some(Some(false))` for left-to-right.
+fn paragraph_dir_attr(attrs: &[(String, String)]) -> Option<Option<bool>> {
+    if let Some(dir) = attr_local(attrs, "dir") {
+        let value = dir.trim().to_ascii_lowercase();
+        return Some(if value == "rtl" {
+            Some(true)
+        } else if value == "ltr" {
+            Some(false)
+        } else {
+            None
+        });
+    }
+    let style = attr_local(attrs, "style")?.to_ascii_lowercase();
+    let mut rest = style.as_str();
+    while let Some(pos) = rest.find("direction") {
+        let after = &rest[pos + "direction".len()..];
+        if let Some(colon) = after.find(':') {
+            let value = after[colon + 1..].trim_start();
+            // Avoid matching `unicode-bidi: ...` or unrelated properties: the
+            // text between `direction` and `:` must be empty (whitespace only).
+            if after[..colon].trim().is_empty() {
+                if value.starts_with("rtl") {
+                    return Some(Some(true));
+                }
+                if value.starts_with("ltr") {
+                    return Some(Some(false));
+                }
+            }
+            rest = &after[colon + 1..];
+        } else {
+            break;
+        }
+    }
+    None
 }
 
 /// Parse a numeric image dimension (`width`/`height` attribute). Percentages
@@ -1199,14 +1472,18 @@ fn layout_chapter(
 ) -> Chapter {
     let mut tokenizer = Tokenizer::new(data);
     let mut items: Vec<Item> = Vec::new();
-    let mut words: Vec<Word> = Vec::new();
+    let mut words: Vec<RawWord> = Vec::new();
     let body_size = fonts.font_size();
     let spacing = fonts.spacing();
-    let ls = fonts.letter_spacing();
     let mut run = Run { size: body_size, bold: false, italic: false };
     let mut bold_depth = 0i32;
     let mut italic_depth = 0i32;
     let mut heading: Option<f32> = None;
+    // Paragraph-level bidi override from the nearest `dir` / inline
+    // `direction` attribute: `Some(true)` = RTL, `Some(false)` = LTR, `None`
+    // = automatic (first strong character, UAX #9 P2/P3).
+    let mut forced_dir: Option<bool> = None;
+    let mut dir_stack: Vec<(String, Option<bool>)> = Vec::new();
 
     let max_w = PAGE_W - 2.0 * MARGIN_X;
     let image_gap = fonts.image_gap();
@@ -1230,38 +1507,20 @@ fn layout_chapter(
                         word_run.size = size;
                         word_run.bold = true;
                     }
-                    let width = fonts.word_width(&word_run, &word_text);
-                    if width > max_w {
-                        // Break words that cannot fit on a line by themselves.
-                        let mut piece = String::new();
-                        let mut piece_w = 0.0f32;
-                        let mut piece_chars = 0usize;
-                        let mut piece_cont = false;
-                        for c in word_text.chars() {
-                            let cw = fonts.char_advance(&word_run, c);
-                            let next_w = if piece_chars == 0 { cw } else { piece_w + ls + cw };
-                            if piece_chars > 0 && next_w > max_w {
-                                words.push(Word { run: word_run, text: std::mem::take(&mut piece), width: piece_w, cont: piece_cont, canon: 0, offset: 0 });
-                                piece_chars = 0;
-                                piece_w = cw;
-                                piece_cont = true;
-                            } else {
-                                piece_w = next_w;
-                            }
-                            piece.push(c);
-                            piece_chars += 1;
-                        }
-                        if !piece.is_empty() {
-                            words.push(Word { run: word_run, text: piece, width: piece_w, cont: piece_cont, canon: 0, offset: 0 });
-                        }
-                    } else {
-                        words.push(Word { run: word_run, text: word_text, width, cont: false, canon: 0, offset: 0 });
-                    }
+                    // Words are shaped and split after their paragraph's bidi
+                    // levels are known (see `flush_words`).
+                    words.push(RawWord { run: word_run, text: word_text });
                 }
             }
-            Tok::Start { name, attrs, .. } => {
+            Tok::Start { name, attrs, self_close } => {
                 if is_skip_tag(&name) {
                     continue;
+                }
+                if !self_close {
+                    if let Some(dir) = paragraph_dir_attr(&attrs) {
+                        dir_stack.push((name.clone(), forced_dir));
+                        forced_dir = dir;
+                    }
                 }
                 match name.as_str() {
                     "b" | "strong" => {
@@ -1273,7 +1532,7 @@ fn layout_chapter(
                         run.italic = true;
                     }
                     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                        flush_words(&mut words, &mut items, max_w, fonts);
+                        flush_words(&mut words, &mut items, max_w, fonts, forced_dir);
                         let scale = body_size / BODY_SIZE;
                         let size = match name.as_str() {
                             "h1" => 52.0,
@@ -1284,7 +1543,7 @@ fn layout_chapter(
                         heading = Some(size * scale);
                     }
                     "br" => {
-                        flush_words(&mut words, &mut items, max_w, fonts);
+                        flush_words(&mut words, &mut items, max_w, fonts, forced_dir);
                     }
                     "img" | "image" => {
                         let src = attr_local(&attrs, "src").or_else(|| attr_local(&attrs, "href"));
@@ -1292,7 +1551,7 @@ fn layout_chapter(
                             let path = resolve_href(base, src);
                             if let Some(entry_idx) = index.find(&path) {
                                 if let Some(pix) = image_for(zip, images, entry_idx) {
-                                    flush_words(&mut words, &mut items, max_w, fonts);
+                                    flush_words(&mut words, &mut items, max_w, fonts, forced_dir);
                                     let (w, h) = in_flow_image_size(&pix, &attrs, max_w, avail_h);
                                     items.push(Item::Image(ImageItem { pix, w, h, solo: false, entry: entry_idx, canon: 0 }));
                                 }
@@ -1300,32 +1559,43 @@ fn layout_chapter(
                         }
                     }
                     other if is_block_tag(other) => {
-                        flush_words(&mut words, &mut items, max_w, fonts);
+                        flush_words(&mut words, &mut items, max_w, fonts, forced_dir);
                     }
                     _ => {}
                 }
             }
-            Tok::End(name) => match name.as_str() {
-                "b" | "strong" => {
-                    bold_depth = (bold_depth - 1).max(0);
-                    run.bold = bold_depth > 0;
+            Tok::End(name) => {
+                // Flush block text first: a paragraph closing here must be
+                // shaped with the direction that was active *inside* the
+                // element (e.g. `<p dir="ltr">...</p>` inside an RTL chapter).
+                match name.as_str() {
+                    "b" | "strong" => {
+                        bold_depth = (bold_depth - 1).max(0);
+                        run.bold = bold_depth > 0;
+                    }
+                    "i" | "em" | "cite" => {
+                        italic_depth = (italic_depth - 1).max(0);
+                        run.italic = italic_depth > 0;
+                    }
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
+                        flush_words(&mut words, &mut items, max_w, fonts, forced_dir);
+                        heading = None;
+                    }
+                    other if is_block_tag(other) => {
+                        flush_words(&mut words, &mut items, max_w, fonts, forced_dir);
+                    }
+                    _ => {}
                 }
-                "i" | "em" | "cite" => {
-                    italic_depth = (italic_depth - 1).max(0);
-                    run.italic = italic_depth > 0;
+                // Now leave the `dir` scope this closing tag opened, if any.
+                if let Some(pos) = dir_stack.iter().rposition(|(tag, _)| *tag == name) {
+                    let (_, previous) = dir_stack.remove(pos);
+                    dir_stack.truncate(pos);
+                    forced_dir = previous;
                 }
-                "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
-                    flush_words(&mut words, &mut items, max_w, fonts);
-                    heading = None;
-                }
-                other if is_block_tag(other) => {
-                    flush_words(&mut words, &mut items, max_w, fonts);
-                }
-                _ => {}
-            },
+            }
         }
     }
-    flush_words(&mut words, &mut items, max_w, fonts);
+    flush_words(&mut words, &mut items, max_w, fonts, forced_dir);
 
     // A chapter that contains nothing but a single image is a cover or a
     // standalone illustration page: let it fill the page, centred and
@@ -1356,7 +1626,7 @@ fn layout_chapter(
         // and page numbering stay stable.
         let size = body_size;
         let height = size * fonts.line_spacing();
-        items.push(Item::Line(Line { words: Vec::new(), height, baseline: height * BASELINE_RATIO, size, stretch: 0.0 }));
+        items.push(Item::Line(Line { words: Vec::new(), height, baseline: height * BASELINE_RATIO, size, stretch: 0.0, visual: VisualLayout::default() }));
     }
 
     // Paginate using the exact slot heights the scene/search builders use.
@@ -1452,18 +1722,27 @@ fn page_item_at(chapter: &Chapter, page: usize, target: usize, spacing: f32) -> 
     None
 }
 
-/// Starting x of every word on a line, including justification stretch and
-/// letter spacing. Both the scene builder and the search index use this.
-fn line_word_xs(line: &Line, letter_spacing: f32) -> Vec<f32> {
-    let mut xs = Vec::with_capacity(line.words.len());
-    let mut x = MARGIN_X;
-    for (i, word) in line.words.iter().enumerate() {
-        xs.push(x);
-        if let Some(next) = line.words.get(i + 1) {
-            x += word.width + next.run.size * SPACE_EM + letter_spacing + line.stretch;
+/// Draw one shaped run into `scene` from its placed visual left edge `run_x`
+/// on `baseline`. Glyph origins come from the shaping engine (hinting-free
+/// advances plus mark offsets), scaled from font units; letter spacing is
+/// added after every glyph. Both fixed pages and Flow columns use this.
+#[allow(clippy::too_many_arguments)]
+fn emit_shaped_run(scene: &mut Scene, fonts: &Fonts, shaped: &ShapedWord, run_idx: usize, run_x: f32, size: f32, baseline: f32, ls: f32, paint: [u8; 4], clip: Rect) {
+    let Some(run) = shaped.runs.get(run_idx) else { return; };
+    let Some((face, upem)) = fonts.face_by_id(run.face) else { return; };
+    let upem = upem.max(1.0);
+    let scale = size / upem;
+    for (gi, glyph) in run.glyphs.iter().enumerate() {
+        let x = run_x + glyph.x_em * size + ls * gi as f32;
+        let y = baseline - glyph.y_em * size;
+        let m = Affine::translate(x, y).mul(Affine::scale(scale, -scale));
+        if let Some(path) = glyph_path(face, ab_glyph::GlyphId(glyph.gid), &m) {
+            let bounds = path.bounds();
+            if !bounds.is_empty() {
+                scene.draws.push(Draw::Fill { path: Arc::new(path), color: paint, alpha: 1.0, clip, bounds });
+            }
         }
     }
-    xs
 }
 
 fn build_chapter_page_scene(chapter: &Chapter, page: usize, fonts: &Fonts) -> Scene {
@@ -1471,36 +1750,14 @@ fn build_chapter_page_scene(chapter: &Chapter, page: usize, fonts: &Fonts) -> Sc
     let spacing = fonts.spacing();
     let ls = fonts.letter_spacing();
     let paint: [u8; 4] = [24, 22, 20, 255];
+    let clip = Rect::new(0.0, 0.0, PAGE_W, PAGE_H);
     for (item, y) in page_items(chapter, page, spacing) {
         match item {
             Item::Line(line) => {
-                let xs = line_word_xs(line, ls);
                 let baseline = y + line.baseline;
-                for (word, wx) in line.words.iter().zip(xs) {
-                    let (face, upem) = fonts.face(word.run.bold, word.run.italic);
-                    let scale = word.run.size / upem.max(1.0);
-                    let mut offset = 0.0f32;
-                    let count = word.text.chars().count();
-                    for (ci, c) in word.text.chars().enumerate() {
-                        let gid = face.glyph_id(c);
-                        let m = Affine::translate(wx + offset, baseline).mul(Affine::scale(scale, -scale));
-                        if let Some(path) = glyph_path(face, gid, &m) {
-                            let bounds = path.bounds();
-                            if !bounds.is_empty() {
-                                scene.draws.push(Draw::Fill {
-                                    path: Arc::new(path),
-                                    color: paint,
-                                    alpha: 1.0,
-                                    clip: Rect::new(0.0, 0.0, PAGE_W, PAGE_H),
-                                    bounds,
-                                });
-                            }
-                        }
-                        offset += face.h_advance_unscaled(gid) / upem.max(1.0) * word.run.size;
-                        if ci + 1 < count {
-                            offset += ls;
-                        }
-                    }
+                for placed in &line.visual.runs {
+                    let Some(word) = line.words.get(placed.word as usize) else { continue; };
+                    emit_shaped_run(&mut scene, fonts, &word.shaped, placed.run as usize, placed.x, word.run.size, baseline, ls, paint, clip);
                 }
             }
             Item::Image(im) => {
@@ -1512,7 +1769,7 @@ fn build_chapter_page_scene(chapter: &Chapter, page: usize, fonts: &Fonts) -> Sc
                     index: idx,
                     unit,
                     alpha: 1.0,
-                    clip: Rect::new(0.0, 0.0, PAGE_W, PAGE_H),
+                    clip,
                     bounds: Rect::new(x, y, x + im.w, y + im.h),
                 });
             }
@@ -1630,6 +1887,7 @@ pub struct FlowColumnInfo {
 #[allow(dead_code)]
 struct FlowWord {
     run: Run,
+    /// Logical text of this fragment (never reordered).
     text: Box<str>,
     width: f32,
     /// Continues the previous word: join with letter spacing, not a word gap.
@@ -1639,12 +1897,32 @@ struct FlowWord {
     canon: u32,
     /// Character offset of this fragment inside the canonical source word.
     offset: u32,
+    /// Bidi-resolved, shaped runs with logical cluster ranges. Shared with the
+    /// fixed-layout word unless Flow had to split it again for a narrower column.
+    shaped: Arc<ShapedWord>,
+}
+
+impl LineWord for FlowWord {
+    fn shaped(&self) -> &ShapedWord {
+        &self.shaped
+    }
+
+    fn word_size(&self) -> f32 {
+        self.run.size
+    }
+
+    fn is_cont(&self) -> bool {
+        self.cont
+    }
 }
 
 #[allow(dead_code)]
 struct FlowLine {
     words: Vec<FlowWord>,
     baseline: f32,
+    /// Visual (left-to-right) placement of the logical words' shaped runs in
+    /// column coordinates; shared by scene drawing and future hit-testing.
+    visual: VisualLayout,
 }
 
 #[allow(dead_code)]
@@ -1795,36 +2073,9 @@ impl FlowLayout {
             match &block.kind {
                 FlowBlockKind::Line(line) => {
                     let baseline = block.y + line.baseline;
-                    let mut wx = 0.0f32;
-                    for (i, word) in line.words.iter().enumerate() {
-                        let (face, upem) = self.fonts.face(word.run.bold, word.run.italic);
-                        let upem = upem.max(1.0);
-                        let scale = word.run.size / upem;
-                        let mut offset = 0.0f32;
-                        let count = word.text.chars().count();
-                        for (ci, c) in word.text.chars().enumerate() {
-                            let gid = face.glyph_id(c);
-                            let m = Affine::translate(wx + offset, baseline).mul(Affine::scale(scale, -scale));
-                            if let Some(path) = glyph_path(face, gid, &m) {
-                                let bounds = path.bounds();
-                                if !bounds.is_empty() {
-                                    scene.draws.push(Draw::Fill {
-                                        path: Arc::new(path),
-                                        color: FLOW_PAINT,
-                                        alpha: 1.0,
-                                        clip,
-                                        bounds,
-                                    });
-                                }
-                            }
-                            offset += face.h_advance_unscaled(gid) / upem * word.run.size;
-                            if ci + 1 < count {
-                                offset += ls;
-                            }
-                        }
-                        if let Some(next) = line.words.get(i + 1) {
-                            wx += word.width + if next.cont { ls } else { next.run.size * SPACE_EM + ls };
-                        }
+                    for placed in &line.visual.runs {
+                        let Some(word) = line.words.get(placed.word as usize) else { continue; };
+                        emit_shaped_run(&mut scene, &self.fonts, &word.shaped, placed.run as usize, placed.x, word.run.size, baseline, ls, FLOW_PAINT, clip);
                     }
                 }
                 FlowBlockKind::Image(im) => {
@@ -2044,7 +2295,7 @@ impl<'a> FlowBuilder<'a> {
     /// Feed one original fixed-page word (already measured with `fonts`),
     /// carrying its canonical source word ordinal and starting character offset.
     #[allow(clippy::too_many_arguments)]
-    fn feed_word(&mut self, run: Run, text: &str, width: f32, cont: bool, canon: u32, offset: u32, source_page: u32) {
+    fn feed_word(&mut self, run: Run, text: &str, width: f32, cont: bool, canon: u32, offset: u32, source_page: u32, shaped: Arc<ShapedWord>) {
         if text.is_empty() {
             return;
         }
@@ -2056,6 +2307,7 @@ impl<'a> FlowBuilder<'a> {
             source_page,
             canon,
             offset,
+            shaped,
         };
         if token.width > self.col_w + FLOW_FIT_EPS {
             self.feed_long_token(token);
@@ -2091,51 +2343,45 @@ impl<'a> FlowBuilder<'a> {
     fn feed_long_token(&mut self, token: FlowWord) {
         // An over-wide token cannot share a line with anything before it.
         self.finish_line(false);
-        let run = token.run;
-        let source_page = token.source_page;
-        let canon = token.canon;
-        let mut next_offset = token.offset;
-        let mut piece = String::new();
-        let mut piece_w = 0.0f32;
-        let mut piece_chars = 0u32;
-        let mut flushed = false;
-        let mut piece_cont = token.cont;
-        for c in token.text.chars() {
-            let cw = self.fonts.char_advance(&run, c);
-            let next_w = if piece.is_empty() { cw } else { piece_w + self.ls + cw };
-            if !piece.is_empty() && next_w > self.col_w + FLOW_FIT_EPS {
-                let text = std::mem::take(&mut piece);
-                let fragment = FlowWord {
-                    run,
-                    text: text.into_boxed_str(),
-                    width: piece_w,
-                    cont: piece_cont,
-                    source_page,
-                    canon,
-                    offset: next_offset,
-                };
-                next_offset = next_offset.saturating_add(piece_chars);
-                flushed = true;
-                piece_cont = true;
-                piece_w = cw;
-                piece_chars = 1;
-                self.push_token(fragment);
-            } else {
-                piece_w = next_w;
-                piece_chars += 1;
+        let FlowWord { run, text, cont, source_page, canon, offset, shaped, .. } = token;
+        let chars: Vec<char> = text.chars().collect();
+        let total = chars.len();
+        let mut start = 0usize;
+        let mut next_offset = offset;
+        let mut piece_cont = cont;
+        while start < total {
+            // Largest slice that fits the column, re-shaped from the word's
+            // resolved bidi levels so joins/ligatures stay correct per line.
+            let (mut end, mut piece, mut piece_w) = self.fonts.longest_fitting_slice(&run, &shaped, &text, start, self.col_w);
+            end = end.max(start + 1).min(total);
+            if piece_w > self.col_w + FLOW_FIT_EPS && end > start + 1 {
+                // Shaping context can change a slice's width slightly; back off
+                // to the longest prefix that really fits.
+                while end > start + 1 {
+                    let shorter = self.fonts.shape_slice(&run, &shaped, &text, start, end);
+                    let w = self.fonts.word_width(&run, &shorter);
+                    if w <= self.col_w + FLOW_FIT_EPS {
+                        piece = shorter;
+                        piece_w = w;
+                        break;
+                    }
+                    end -= 1;
+                }
             }
-            piece.push(c);
-        }
-        if !piece.is_empty() {
+            let piece_text: String = chars[start..end].iter().collect();
             let fragment = FlowWord {
                 run,
-                text: piece.into_boxed_str(),
+                text: piece_text.into_boxed_str(),
                 width: piece_w,
-                cont: if flushed { true } else { token.cont },
+                cont: piece_cont,
                 source_page,
                 canon,
                 offset: next_offset,
+                shaped: Arc::new(piece),
             };
+            next_offset = next_offset.saturating_add((end - start) as u32);
+            piece_cont = true;
+            start = end;
             self.push_token(fragment);
         }
     }
@@ -2167,7 +2413,7 @@ impl<'a> FlowBuilder<'a> {
                 let shrunk = (word.run.size * factor * (1.0 - 1e-4)).max(0.01);
                 if shrunk.is_finite() && shrunk > 0.0 {
                     word.run.size = shrunk;
-                    let w = self.fonts.word_width(&word.run, &word.text);
+                    let w = self.fonts.word_width(&word.run, &word.shaped);
                     word.width = if w.is_finite() { w.max(0.0) } else { 0.0 };
                 }
             }
@@ -2178,6 +2424,9 @@ impl<'a> FlowBuilder<'a> {
             }
         }
         let baseline = height * BASELINE_RATIO;
+        // Place the wrapped line visually (UAX #9 L2 over shaped runs and
+        // spaces) at the column's final word sizes; RTL paragraphs align right.
+        let visual = self.fonts.layout_line(&words, 0.0, self.col_w, 0.0);
 
         let word_start = self.next_word;
         let word_end = word_start.saturating_add(words.len() as u32);
@@ -2200,7 +2449,7 @@ impl<'a> FlowBuilder<'a> {
                 word: word_start,
                 word_end,
                 source_page,
-                kind: FlowBlockKind::Line(FlowLine { words, baseline }),
+                kind: FlowBlockKind::Line(FlowLine { words, baseline, visual }),
             });
         }
         self.y = y + height + if paragraph_end { self.spacing } else { 0.0 };
@@ -3548,6 +3797,620 @@ mod tests {
         let styled_flow = styled.flow_layout(560.0, 520.0, 1);
         assert!(styled_flow.total_words > 500);
         assert!(styled_flow.column_count >= wide.column_count);
+    }
+
+    // -- Right-to-left / bidi / Arabic-Persian shaping integration -----------
+
+    /// One-chapter EPUB with RTL-inherited and explicit-direction paragraphs,
+    /// mixed Latin/Arabic/digits, ZWNJ, mirrored parentheses and a lam-alef
+    /// word. `<html dir="rtl">` forces RTL base for the Latin-leading
+    /// paragraphs; one paragraph opts back into LTR with `dir="ltr"`.
+    fn rtl_sample_book(tag: &str) -> TempEpub {
+        let opf = r#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+ <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>RTL Sample</dc:title></metadata>
+ <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+ <spine><itemref idref="c1"/></spine>
+</package>"#;
+        let zwnj = '\u{200C}';
+        let ch1 = format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" dir="rtl"><body>
+<p>سلام دنیا؛ چطور هستید؟</p>
+<p>Hello مرحبا 123</p>
+<p>می{zwnj}روم به کتاب{zwnj}خانه.</p>
+<p>(سلام) کتاب</p>
+<p dir="ltr">Hello مرحبا world</p>
+<p>لا</p>
+</body></html>"#
+        );
+        write_temp_epub(
+            &format!("rtl-{tag}"),
+            &[
+                ("mimetype", b"application/epub+zip".to_vec()),
+                ("META-INF/container.xml", CONTAINER_XML.as_bytes().to_vec()),
+                ("OEBPS/content.opf", opf.as_bytes().to_vec()),
+                ("OEBPS/ch1.xhtml", ch1.as_bytes().to_vec()),
+            ],
+        )
+    }
+
+    fn chapter_lines(epub: &Epub) -> Vec<&Line> {
+        let mut out = Vec::new();
+        for chapter in &epub.chapters {
+            for item in &chapter.items {
+                if let Item::Line(line) = item {
+                    if !line.words.is_empty() {
+                        out.push(line);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn word_texts(line: &Line) -> Vec<String> {
+        line.words.iter().map(|w| w.text.clone()).collect()
+    }
+
+    fn flow_text_lines(flow: &FlowLayout) -> Vec<(usize, usize, &FlowLine)> {
+        let mut out = Vec::new();
+        for (ci, col) in flow.flow_columns.iter().enumerate() {
+            for (bi, block) in col.blocks.iter().enumerate() {
+                if let FlowBlockKind::Line(line) = &block.kind {
+                    out.push((ci, bi, line));
+                }
+            }
+        }
+        out
+    }
+
+    fn approx(a: f32, b: f32) -> bool {
+        (a - b).abs() <= 0.05 * (1.0 + a.abs().max(b.abs()))
+    }
+
+    #[test]
+    fn rtl_fixed_pages_shape_lay_out_search_and_anchor_logically() {
+        let book = rtl_sample_book("fixed");
+        let epub = Epub::open(&book.path).expect("RTL EPUB opens");
+        assert_eq!(epub.page_count(), 1, "all six short paragraphs fit on one fixed page");
+        let lines = chapter_lines(&epub);
+        assert_eq!(lines.len(), 6, "one laid-out line per paragraph: {:?}", lines.iter().map(|l| word_texts(l)).collect::<Vec<_>>());
+        let spacing = epub.fonts.spacing();
+        let mut line_y = Vec::new();
+        let mut y = MARGIN_TOP;
+        for line in &lines {
+            line_y.push(y);
+            y += line.height + spacing;
+        }
+        let right = PAGE_W - MARGIN_X;
+
+        // 1. Persian sentence: logical words stay logical, visual order is RTL.
+        let l0 = lines[0];
+        assert_eq!(word_texts(l0), vec!["سلام", "دنیا؛", "چطور", "هستید؟"]);
+        assert!(l0.visual.base_rtl);
+        assert_eq!(l0.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![3, 2, 1, 0]);
+        for (wi, word) in l0.words.iter().enumerate() {
+            let run = &word.shaped.runs[0];
+            assert!(run.rtl && run.level % 2 == 1);
+            assert_eq!(run.face, crate::text::FaceId::BODY, "default Times New Roman shapes Arabic/Persian itself");
+            assert!(!word.shaped.legacy);
+            assert!(run.glyphs.iter().all(|g| g.gid != 0), "no missing glyph in {:?}", word.text);
+            let b = l0.visual.word_box(wi).unwrap();
+            assert!(b.1 > b.0 && b.0 >= MARGIN_X - 0.01 && b.1 <= right + 0.01);
+            // every glyph cluster maps into the logical word piece
+            for g in &run.glyphs {
+                assert!(g.cluster_start < g.cluster_end && g.cluster_end <= word.shaped.char_count);
+            }
+        }
+        let b = [0, 1, 2, 3].map(|i| l0.visual.word_box(i).unwrap());
+        assert!(approx(b[0].1, right), "first logical word is flush with the right margin: {b:?}");
+        assert!(b[0].0 > b[1].0 && b[1].0 > b[2].0 && b[2].0 > b[3].0);
+        assert!(approx(b[3].0, l0.visual.origin_x) && approx(l0.visual.origin_x, right - l0.visual.width));
+        assert!(l0.visual.width < right - MARGIN_X - 50.0, "a short RTL line is right aligned, not stretched");
+        // The Arabic semicolon is attached to دنیا؛ and becomes its leftmost glyph.
+        let denya = &l0.words[1].shaped.runs[0];
+        assert_eq!(denya.glyphs.first().unwrap().cluster_start, 4, "؛ is the leftmost glyph of دنیا؛");
+        // The Persian question word contains joined forms and its ؟ is at the left edge.
+        let hastid = &l0.words[3].shaped.runs[0];
+        let q = l0.words[3].text.chars().count() as u16;
+        assert_eq!(hastid.glyphs.first().unwrap().cluster_start, q - 1, "؟ is the leftmost glyph of هستید؟");
+        assert!(hastid.glyphs.iter().all(|g| g.gid != 0) && hastid.glyphs.len() <= q as usize);
+
+        // 2. "Hello مرحبا 123" inside dir=rtl: visual 123 | مرحبا | Hello.
+        let l1 = lines[1];
+        assert_eq!(word_texts(l1), vec!["Hello", "مرحبا", "123"]);
+        assert!(l1.visual.base_rtl, "dir=rtl on <html> is inherited by the paragraph");
+        assert_eq!(l1.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![2, 1, 0]);
+        let c1 = [0, 1, 2].map(|i| l1.visual.word_box(i).unwrap());
+        assert!(approx(c1[0].1, right), "Hello sits at the far right");
+        assert!(c1[2].1 <= c1[1].0 + 0.01 && c1[1].1 <= c1[0].0 + 0.01);
+        let hello = &l1.words[0].shaped.runs[0];
+        assert!(!hello.rtl && hello.level % 2 == 0, "Latin word is an even-level LTR run inside RTL text");
+        assert_eq!(hello.glyphs.iter().map(|g| g.cluster_start).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4]);
+        assert_eq!(hello.face, crate::text::FaceId::BODY, "Latin keeps the selected face");
+        let arabic = &l1.words[1].shaped.runs[0];
+        assert!(arabic.rtl && arabic.glyphs.first().unwrap().cluster_start == 4, "مرحبا is visually reversed");
+        let digits = &l1.words[2].shaped.runs[0];
+        assert!(!digits.rtl && digits.level % 2 == 0, "digits form an LTR run");
+        assert_eq!(digits.glyphs.iter().map(|g| g.cluster_start).collect::<Vec<_>>(), vec![0, 1, 2], "123 stays left-to-right");
+
+        // 3. ZWNJ: same logical text, shaped without tofu and with different
+        // contextual forms from the fully joined spelling.
+        let l2 = lines[2];
+        assert_eq!(word_texts(l2), vec!["می\u{200C}روم", "به", "کتاب\u{200C}خانه."]);
+        assert!(l2.visual.base_rtl);
+        for word in &l2.words {
+            assert!(word.shaped.runs.iter().all(|r| r.glyphs.iter().all(|g| g.gid != 0)));
+        }
+        let zwnj_word = &l2.words[0];
+        let joined = epub.fonts.text.shape_word(role_index(zwnj_word.run.bold, zwnj_word.run.italic), "میروم", &[1; 5], true, 1);
+        assert!(zwnj_word.shaped.runs[0].glyphs.first().unwrap().gid != joined.runs[0].glyphs.first().unwrap().gid
+            || zwnj_word.shaped.runs[0].glyphs != joined.runs[0].glyphs, "ZWNJ changes joining forms");
+
+        // 4. Mirrored parentheses: logical "(" is rightmost and drawn as ")".
+        let l3 = lines[3];
+        assert_eq!(word_texts(l3), vec!["(سلام)", "کتاب"]);
+        assert!(l3.visual.base_rtl);
+        let paren = &l3.words[0].shaped.runs[0];
+        assert!(paren.rtl);
+        let face = &epub.fonts.style.body;
+        let open_gid = <ab_glyph::FontArc as ab_glyph::Font>::glyph_id(face, '(').0;
+        let close_gid = <ab_glyph::FontArc as ab_glyph::Font>::glyph_id(face, ')').0;
+        assert_ne!(paren.glyphs.first().unwrap().gid, 0);
+        assert_eq!(paren.glyphs.first().unwrap().gid, open_gid, "logical ')' at the left edge is mirrored to '('");
+        assert_eq!(paren.glyphs.last().unwrap().gid, close_gid, "logical '(' at the right edge is mirrored to ')'");
+        assert_eq!(paren.glyphs.first().unwrap().cluster_start, 5);
+        assert_eq!(paren.glyphs.last().unwrap().cluster_start, 0);
+
+        // 5. dir="ltr" override inside the RTL document: left aligned, Latin
+        // phrase reads left-to-right around the RTL word.
+        let l4 = lines[4];
+        assert_eq!(word_texts(l4), vec!["Hello", "مرحبا", "world"]);
+        assert!(!l4.visual.base_rtl, "dir=ltr overrides the inherited RTL base direction");
+        assert_eq!(l4.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![0, 1, 2]);
+        let d4 = [0, 1, 2].map(|i| l4.visual.word_box(i).unwrap());
+        assert!(approx(d4[0].0, MARGIN_X), "LTR override paragraph is left aligned");
+        assert!(d4[0].1 <= d4[1].0 + 0.01 && d4[1].1 <= d4[2].0 + 0.01);
+        assert!(l4.words[1].shaped.has_rtl());
+
+        // 6. Lam-alef ligature: لا is a single glyph spanning two characters.
+        let l5 = lines[5];
+        assert_eq!(word_texts(l5), vec!["لا"]);
+        assert_eq!(l5.words[0].shaped.glyph_count, 1);
+        assert_eq!(l5.words[0].shaped.char_count, 2);
+        let lig = &l5.words[0].shaped.runs[0].glyphs[0];
+        assert_eq!((lig.cluster_start, lig.cluster_end), (0, 2));
+
+        // --- Search stays logical; hit rectangles are visual boxes ----------
+        let hits = epub.search("سلام دنیا");
+        assert_eq!(hits.len(), 1, "first paragraph matches");
+        assert_eq!((hits[0].page, hits[0].rects.len()), (0, 2));
+        assert!(hits[0].preview.contains("سلام دنیا"), "preview keeps logical order: {:?}", hits[0].preview);
+        assert!(approx(hits[0].rects[0][2], right), "highlight rectangle of سلام is at the right margin");
+        assert!(hits[0].rects[1][2] <= hits[0].rects[0][0] + 0.01, "دنیا highlight lies to the left of سلام");
+
+        let hits = epub.search("چطور هستید");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rects.len(), 2, "two RTL words highlighted in logical order");
+        assert!(hits[0].rects[0][0] > hits[0].rects[1][0], "first logical word rectangle is to the right of the second");
+        assert!(hits[0].preview.contains("چطور هستید"), "logical preview: {:?}", hits[0].preview);
+
+        let hits = epub.search("Hello مرحبا 123");
+        assert_eq!(hits.len(), 1, "mixed-direction words are searchable in logical order");
+        assert_eq!(hits[0].rects.len(), 3);
+        let r = &hits[0].rects;
+        assert!(r[2][0] < r[1][0] && r[1][1] <= r[0][0] + 0.01, "visual boxes: 123 | مرحبا | Hello, rects stored logically: {r:?}");
+        assert!(approx(r[0][2], right));
+        assert!(hits[0].preview.contains("Hello مرحبا 123"), "preview: {:?}", hits[0].preview);
+
+        let zwnj_query = "می\u{200C}روم";
+        let hits = epub.search(zwnj_query);
+        assert_eq!(hits.len(), 1, "ZWNJ word matches logically exactly");
+        assert!(hits[0].preview.contains(zwnj_query));
+
+        let hits = epub.search("Hello مرحبا world");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].rects.len(), 3);
+        assert!(hits[0].rects[0][0] < hits[0].rects[1][0] && hits[0].rects[1][0] < hits[0].rects[2][0], "LTR override keeps left-to-right boxes");
+        assert!(approx(hits[0].rects[0][0], MARGIN_X));
+
+        // --- Canonical anchors: hit-test uses visual boxes, tokens stay logical
+        let baseline0 = line_y[0] + l0.baseline;
+        let probes = [
+            ((b[0].0 + b[0].1) * 0.5, "w:0:0"),
+            ((b[1].0 + b[1].1) * 0.5, "w:1:0"),
+            ((b[2].0 + b[2].1) * 0.5, "w:2:0"),
+            ((b[3].0 + b[3].1) * 0.5, "w:3:0"),
+        ];
+        for (px, expected) in probes {
+            assert_eq!(epub.anchor_at_point(0, px, baseline0 - 4.0).as_deref(), Some(expected), "anchor at x={px}");
+        }
+        assert_eq!(epub.anchor_at_point(0, right - 3.0, baseline0 - 4.0).as_deref(), Some("w:0:0"), "right edge hits the first logical word");
+        assert_eq!(epub.anchor_at_point(0, l0.visual.origin_x + 3.0, baseline0 - 4.0).as_deref(), Some("w:3:0"), "left edge hits the last logical word");
+        assert_eq!(epub.anchor_at_reading_line(0, baseline0 - 4.0).as_deref(), Some("w:0:0"), "scroll anchor returns the first logical word of an RTL line");
+        let a0 = epub.locate_anchor("w:0:0").expect("first word anchors");
+        assert_eq!((a0.page, a0.kind), (0, AnchorKind::Word));
+        assert!(approx(a0.rect[0], b[0].0) && approx(a0.rect[2], b[0].1), "anchor rect is the visual word box: {:?} vs {b:?}", a0.rect);
+        assert!(approx(a0.baseline, baseline0));
+        let a3 = epub.locate_anchor("w:3:0").expect("fourth word anchors");
+        assert!(approx(a3.rect[0], b[3].0) && approx(a3.rect[2], b[3].1));
+        assert!(a3.x < a0.x, "logical-later word sits visually to the left in RTL");
+        assert!(approx(a0.line_rect[0], l0.visual.origin_x) && approx(a0.line_rect[2], right), "line box spans the visual line: {:?}", a0.line_rect);
+
+        // The mixed paragraph anchors: Hello is rightmost, 123 leftmost.
+        let baseline1 = line_y[1] + l1.baseline;
+        assert_eq!(epub.anchor_at_point(0, right - 4.0, baseline1 - 4.0).as_deref(), Some("w:4:0"));
+        assert_eq!(epub.anchor_at_point(0, l1.visual.origin_x + 4.0, baseline1 - 4.0).as_deref(), Some("w:6:0"));
+        let a_hello = epub.locate_anchor("w:4:0").unwrap();
+        assert!(approx(a_hello.rect[2], right) && approx(a_hello.rect[0], c1[0].0));
+        let a_num = epub.locate_anchor("w:6:0").unwrap();
+        assert!(approx(a_num.rect[0], c1[2].0) && a_num.rect[2] <= c1[1].0 + 0.01, "123 anchor box is left of مرحبا");
+    }
+
+    /// Ink weight of one premultiplied RGBA canvas pixel (0 for white paper).
+    fn ink_weight(px: u32) -> f32 {
+        let r = (px & 0xFF) as f32;
+        let g = ((px >> 8) & 0xFF) as f32;
+        let b = ((px >> 16) & 0xFF) as f32;
+        let a = ((px >> 24) & 0xFF) as f32;
+        let lum = (r + g + b) / 3.0;
+        if a <= 0.0 { 0.0 } else { ((235.0 - lum) / 235.0).clamp(0.0, 1.0) }
+    }
+
+    /// Sum of ink weight, ink centroid x and ink pixel count inside a page box.
+    fn ink_stats(canvas: &crate::raster::Canvas, x0: f32, y0: f32, x1: f32, y1: f32) -> (f32, f32, usize) {
+        let px0 = x0.floor().max(0.0) as usize;
+        let px1 = (x1.ceil().max(0.0) as usize).min(canvas.w);
+        let py0 = y0.floor().max(0.0) as usize;
+        let py1 = (y1.ceil().max(0.0) as usize).min(canvas.h);
+        let mut weight = 0.0f32;
+        let mut wx = 0.0f32;
+        let mut count = 0usize;
+        for py in py0..py1 {
+            for px in px0..px1 {
+                let w = ink_weight(canvas.px[py * canvas.w + px]);
+                if w > 0.15 {
+                    weight += w;
+                    wx += w * px as f32;
+                    count += 1;
+                }
+            }
+        }
+        (weight, if weight > 0.0 { wx / weight } else { 0.0 }, count)
+    }
+
+    #[test]
+    fn rtl_scene_pixels_show_joined_right_to_left_text() {
+        let book = rtl_sample_book("pixels");
+        let epub = Epub::open(&book.path).expect("RTL EPUB opens");
+        let scene = epub.scene(0).expect("fixed scene");
+        let identity = Affine::new(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+        let canvas = scene.render(&identity, Rect::new(0.0, 0.0, PAGE_W, PAGE_H), 1.0, PAGE_W as usize, PAGE_H as usize);
+        assert_eq!((canvas.w, canvas.h), (PAGE_W as usize, PAGE_H as usize));
+
+        let lines = chapter_lines(&epub);
+        assert_eq!(lines.len(), 6);
+        let spacing = epub.fonts.spacing();
+        let mut line_y = Vec::new();
+        let mut y = MARGIN_TOP;
+        for line in &lines {
+            line_y.push(y);
+            y += line.height + spacing;
+        }
+        let right = PAGE_W - MARGIN_X;
+
+        // --- First line: real ink sits inside each logical word's visual box,
+        // and the horizontal ink centroids run right-to-left in logical order.
+        let line = lines[0];
+        let baseline = line_y[0] + line.baseline;
+        let size = line.size;
+        let top = baseline - size * 1.25;
+        let bottom = baseline + size * 0.75;
+        let boxes = [0usize, 1, 2, 3].map(|i| line.visual.word_box(i).unwrap());
+        let mut centroids = Vec::new();
+        for (i, b) in boxes.iter().enumerate() {
+            let (weight, cx, count) = ink_stats(&canvas, b.0 - 1.0, top, b.1 + 1.0, bottom);
+            assert!(weight > 25.0 && count > 25, "word {i} ({:?}) has real ink: weight={weight} count={count}", line.words[i].text);
+            assert!(cx >= b.0 - 2.0 && cx <= b.1 + 2.0, "ink centroid of {:?} lies in its box {b:?}: {cx}", line.words[i].text);
+            centroids.push(cx);
+        }
+        assert!(centroids[0] > centroids[1] + 5.0, "logical word 0 ({:?}) is drawn right of word 1: {centroids:?}", line.words[0].text);
+        assert!(centroids[1] > centroids[2] + 5.0, "logical word 1 is drawn right of word 2: {centroids:?}");
+        assert!(centroids[2] > centroids[3] + 5.0, "logical word 2 is drawn right of word 3: {centroids:?}");
+        // Word interiors are separated by clean spaces; no glyph ink bleeds into
+        // the middle of the inter-word gaps.
+        let visual_gaps = [(3usize, 2usize), (2, 1), (1, 0)];
+        for (left_word, right_word) in visual_gaps {
+            let gap_center = (boxes[left_word].1 + boxes[right_word].0) * 0.5;
+            let (w, _, _) = ink_stats(&canvas, gap_center - 1.4, top, gap_center + 1.4, bottom);
+            assert!(w < 0.5, "space between visual words is blank (gap center {gap_center}, weight {w})");
+        }
+        // Whole-line ink extents: right aligned at the right margin and not
+        // starting at the left margin.
+        let (_, _, _) = ink_stats(&canvas, 0.0, top, PAGE_W, bottom);
+        let mut min_ink_x = f32::INFINITY;
+        let mut max_ink_x = f32::NEG_INFINITY;
+        for px in 0..canvas.w {
+            for py in (top.max(0.0) as usize)..(bottom.min(canvas.h as f32) as usize) {
+                if ink_weight(canvas.px[py * canvas.w + px]) > 0.2 {
+                    min_ink_x = min_ink_x.min(px as f32);
+                    max_ink_x = max_ink_x.max(px as f32);
+                    break;
+                }
+            }
+        }
+        assert!(max_ink_x <= right + 3.0 && max_ink_x >= right - 14.0, "rightmost ink hugs the right margin {right}: {max_ink_x}");
+        assert!(min_ink_x >= boxes[3].0 - 3.0 && min_ink_x > MARGIN_X + 40.0, "short RTL line starts well right of the left margin: {min_ink_x}");
+
+        // --- Last line "لا": the rendered ink must be the single lam-alef
+        // ligature outline (one glyph spanning two logical characters), not two
+        // isolated cmap glyphs.
+        let la_line = lines[5];
+        assert_eq!(word_texts(la_line), vec!["لا"]);
+        let run = &la_line.words[0].shaped.runs[0];
+        assert_eq!(run.glyphs.len(), 1, "lam-alef is one glyph");
+        assert_eq!((run.glyphs[0].cluster_start, run.glyphs[0].cluster_end), (0, 2));
+        let placed = la_line.visual.runs.iter().find(|r| r.word == 0 && r.run == 0).expect("lam-alef placed");
+        let glyph = run.glyphs[0];
+        let la_baseline = line_y[5] + la_line.baseline;
+        let la_size = la_line.words[0].run.size;
+        let (face, upem) = epub.fonts.face_by_id(run.face).expect("face available");
+        let scale = la_size / upem.max(1.0);
+        let outline = face.outline(ab_glyph::GlyphId(glyph.gid)).expect("ligature outline");
+        let (mut ex0, mut ex1, mut ey0, mut ey1) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+        let origin_x = placed.x + glyph.x_em * la_size;
+        let origin_y = la_baseline - glyph.y_em * la_size;
+        for curve in &outline.curves {
+            let points: Vec<ab_glyph::Point> = match *curve {
+                ab_glyph::OutlineCurve::Line(a, b) => vec![a, b],
+                ab_glyph::OutlineCurve::Quad(a, c, b) => vec![a, c, b],
+                ab_glyph::OutlineCurve::Cubic(a, c1, c2, b) => vec![a, c1, c2, b],
+            };
+            for p in points {
+                let x = origin_x + p.x * scale;
+                let y = origin_y - p.y * scale;
+                ex0 = ex0.min(x);
+                ex1 = ex1.max(x);
+                ey0 = ey0.min(y);
+                ey1 = ey1.max(y);
+            }
+        }
+        let la_box = la_line.visual.word_box(0).unwrap();
+        let region_top = la_baseline - la_size * 1.2;
+        let region_bottom = la_baseline + la_size * 0.6;
+        let mut ix0 = f32::INFINITY;
+        let mut ix1 = f32::NEG_INFINITY;
+        let mut iy0 = f32::INFINITY;
+        let mut iy1 = f32::NEG_INFINITY;
+        let mut count = 0usize;
+        for py in (region_top.max(0.0) as usize)..(region_bottom.min(canvas.h as f32) as usize) {
+            for px in ((la_box.0 - 6.0).max(0.0) as usize)..((la_box.1 + 6.0).min(canvas.w as f32) as usize) {
+                if ink_weight(canvas.px[py * canvas.w + px]) > 0.25 {
+                    ix0 = ix0.min(px as f32);
+                    ix1 = ix1.max(px as f32);
+                    iy0 = iy0.min(py as f32);
+                    iy1 = iy1.max(py as f32);
+                    count += 1;
+                }
+            }
+        }
+        assert!(count > 25, "lam-alef rendered visible ink pixels: {count}");
+        let (ew, ih) = (ex1 - ex0, ey1 - ey0);
+        assert!((ix0 - ex0).abs() <= 4.0, "ligature ink left edge {ix0} matches outline left {ex0}");
+        assert!((ix1 - ex1).abs() <= 4.0, "ligature ink right edge {ix1} matches outline right {ex1}");
+        assert!((iy0 - ey0).abs() <= 4.0 && (iy1 - ey1).abs() <= 4.0, "ligature ink vertical extent {iy0}..{iy1} matches outline {ey0}..{ey1} (h {ih})");
+        assert!((ix1 - ix0) > ew * 0.6, "ink width {} is comparable to the single ligature glyph width {ew}", ix1 - ix0);
+        // And that ligature is not either isolated letter's cmap glyph.
+        let raw_lam = <ab_glyph::FontArc as ab_glyph::Font>::glyph_id(face, 'ل').0;
+        let raw_alef = <ab_glyph::FontArc as ab_glyph::Font>::glyph_id(face, 'ا').0;
+        assert!(glyph.gid != raw_lam && glyph.gid != raw_alef, "lam-alef ligature gid {} differs from raw lam {} / alef {}", glyph.gid, raw_lam, raw_alef);
+    }
+
+    #[test]
+    fn rtl_flow_layout_uses_the_same_visual_order_and_survives_narrow_columns() {
+        let book = rtl_sample_book("flow");
+        let epub = Epub::open(&book.path).expect("RTL EPUB opens");
+        let wide = epub.flow_layout(560.0, 600.0, 1);
+        let lines = flow_text_lines(&wide);
+        assert_eq!(lines.len(), 6, "six paragraphs reflow as six lines: {:?}", lines.iter().map(|(_, _, l)| l.words.iter().map(|w| w.text.to_string()).collect::<Vec<_>>()).collect::<Vec<_>>());
+        let texts = |line: &FlowLine| line.words.iter().map(|w| w.text.to_string()).collect::<Vec<_>>();
+
+        // First paragraph in Flow: logical words unchanged, visual RTL order,
+        // right aligned to the Flow column width.
+        let line0 = lines[0].2;
+        assert_eq!(texts(line0), vec!["سلام", "دنیا؛", "چطور", "هستید؟"]);
+        assert!(line0.visual.base_rtl);
+        assert_eq!(line0.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![3, 2, 1, 0]);
+        let b = [0usize, 1, 2, 3].map(|i| line0.visual.word_box(i).unwrap());
+        assert!(approx(b[0].1, wide.col_w), "first logical word ends at the Flow column's right edge: {b:?}");
+        assert!(b[0].0 > b[1].0 && b[1].0 > b[2].0 && b[2].0 > b[3].0);
+        assert!(approx(line0.visual.origin_x, wide.col_w - line0.visual.width));
+        assert!(line0.words.iter().all(|w| !w.shaped.legacy && w.shaped.runs[0].rtl));
+
+        // Mixed paragraph in Flow: 123 | مرحبا | Hello.
+        let line1 = lines[1].2;
+        assert_eq!(texts(line1), vec!["Hello", "مرحبا", "123"]);
+        assert_eq!(line1.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![2, 1, 0]);
+        let c = [0usize, 1, 2].map(|i| line1.visual.word_box(i).unwrap());
+        assert!(approx(c[0].1, wide.col_w));
+        assert!(c[2].1 <= c[1].0 + 0.01 && c[1].1 <= c[0].0 + 0.01);
+        assert_eq!(line1.words[1].shaped.runs[0].level % 2, 1);
+        assert_eq!(line1.words[2].shaped.runs[0].glyphs.iter().map(|g| g.cluster_start).collect::<Vec<_>>(), vec![0, 1, 2]);
+
+        // dir=ltr override paragraph: left aligned, LTR box order.
+        let line4 = lines[4].2;
+        assert_eq!(texts(line4), vec!["Hello", "مرحبا", "world"]);
+        assert!(!line4.visual.base_rtl);
+        assert_eq!(line4.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![0, 1, 2]);
+        let e = [0usize, 1, 2].map(|i| line4.visual.word_box(i).unwrap());
+        assert!(approx(e[0].0, 0.0), "LTR Flow paragraph starts at the column's left edge");
+        assert!(e[0].1 <= e[1].0 + 0.01 && e[1].1 <= e[2].0 + 0.01);
+
+        // The Flow scene draws glyph fills inside those visual boxes.
+        let scene = wide.scene(lines[0].0);
+        let fills: Vec<Rect> = scene
+            .draws
+            .iter()
+            .filter_map(|d| match d {
+                Draw::Fill { bounds, .. } => Some(*bounds),
+                _ => None,
+            })
+            .collect();
+        assert!(fills.len() > 30, "Flow column contains shaped glyph fills: {}", fills.len());
+        let first_block = &wide.flow_columns[lines[0].0].blocks[lines[0].1];
+        let strip_top = first_block.y + line0.baseline - line0.words[0].run.size * 1.3;
+        let strip_bottom = first_block.y + line0.baseline + line0.words[0].run.size * 0.8;
+        let mut in_line = 0usize;
+        for r in &fills {
+            if r.y1 >= strip_top && r.y0 <= strip_bottom {
+                in_line += 1;
+                let cx = (r.x0 + r.x1) * 0.5;
+                let inside = (0..4).any(|wi| cx >= b[wi].0 - 8.0 && cx <= b[wi].1 + 8.0);
+                assert!(inside, "Flow fill {r:?} belongs to one of the visual word boxes {b:?}");
+                assert!(r.x0 >= -10.0 && r.x1 <= wide.col_w + 10.0, "glyph fill stays inside the column: {r:?}");
+            }
+        }
+        let expected_fills: usize = line0.words.iter().map(|w| w.shaped.glyph_count as usize).sum();
+        assert_eq!(in_line, expected_fills, "one glyph fill per shaped glyph of the first Flow line");
+        assert!(in_line >= 15, "the first Flow line has many glyph fills: {in_line}");
+
+        // --- Narrow columns force long words (including Arabic/Persian and
+        // ZWNJ words) to be re-broken and re-shaped per fragment.
+        let narrow = epub.flow_layout(84.0, 300.0, 2);
+        let wide_words: u32 = epub.chapters.iter().flat_map(|c| c.items.iter()).filter_map(|it| match it {
+            Item::Line(l) => Some(l.words.len() as u32),
+            _ => None,
+        }).sum();
+        assert_eq!(wide.total_words, wide_words, "wide Flow keeps one fragment per fixed-layout word piece");
+        assert!(narrow.total_words > wide.total_words, "narrow Flow splits over-wide words: {} vs {}", narrow.total_words, wide.total_words);
+        // Concatenating fragments by canonical word ordinal reconstructs every
+        // logical source word (no characters lost, added, or reordered).
+        let mut wide_by_canon: std::collections::BTreeMap<u32, String> = std::collections::BTreeMap::new();
+        for (_, _, line) in &lines {
+            for word in &line.words {
+                wide_by_canon.entry(word.canon).or_default().push_str(&word.text);
+            }
+        }
+        let mut narrow_by_canon: std::collections::BTreeMap<u32, String> = std::collections::BTreeMap::new();
+        let mut fragments = 0usize;
+        for (ci, col) in narrow.flow_columns.iter().enumerate() {
+            for block in &col.blocks {
+                if let FlowBlockKind::Line(line) = &block.kind {
+                    assert!(line.visual.runs.len() >= 1);
+                    assert!(line.visual.word_boxes.len() == line.words.len());
+                    for word in &line.words {
+                        fragments += 1;
+                        narrow_by_canon.entry(word.canon).or_default().push_str(&word.text);
+                        assert!(!word.shaped.legacy);
+                        let covered: usize = word.shaped.runs.iter().map(|r| r.glyphs.len()).sum();
+                        assert!(covered > 0 || word.text.chars().all(|c| c == '\u{200C}'), "every fragment has shaped glyphs: {:?}", word.text);
+                        for run in &word.shaped.runs {
+                            for g in &run.glyphs {
+                                assert!(g.gid != 0, "no missing glyph when re-breaking {:?}", word.text);
+                                assert!(g.cluster_start < g.cluster_end && g.cluster_end <= word.shaped.char_count);
+                            }
+                        }
+                        let box_ok = line.visual.word_box(line.words.iter().position(|w| std::ptr::eq(w, word)).unwrap()).is_some();
+                        assert!(box_ok);
+                    }
+                }
+            }
+            let col_scene = narrow.scene(ci);
+            assert!(col_scene.draws.iter().any(|d| matches!(d, Draw::Fill { .. })), "narrow column {ci} has text fills");
+        }
+        assert_eq!(fragments, narrow.total_words as usize);
+        assert_eq!(wide_by_canon, narrow_by_canon, "Flow fragments reassemble to the exact logical words");
+    }
+
+    #[test]
+    fn rtl_epub_with_latin_only_selected_font_renders_with_arabic_fallback() {
+        if crate::text::fallback_family_count() == 0 {
+            return;
+        }
+        // Pick a system font with Latin glyphs but no Arabic (Consolas, Georgia, ...).
+        let mut chosen: Option<(ab_glyph::FontArc, Arc<[u8]>)> = None;
+        for name in ["consola.ttf", "georgia.ttf", "cour.ttf", "calibri.ttf"] {
+            let Ok(bytes) = std::fs::read(format!("C:/Windows/Fonts/{name}")) else { continue; };
+            let data: Arc<[u8]> = Arc::from(bytes.as_slice());
+            let Some(program) = FontProgram::new(data.clone()) else { continue; };
+            if program.covers('A') && program.covers('1') && !program.arabic_capable() && !program.covers('س') {
+                if let Ok(arc) = ab_glyph::FontArc::try_from_vec(bytes) {
+                    chosen = Some((arc, data));
+                    break;
+                }
+            }
+        }
+        let Some((latin_face, latin_data)) = chosen else { return; };
+        let style = EpubStyle {
+            body: latin_face.clone(),
+            bold: latin_face.clone(),
+            italic: latin_face.clone(),
+            bold_italic: latin_face.clone(),
+            font_data: [Some(latin_data.clone()), Some(latin_data.clone()), Some(latin_data.clone()), Some(latin_data)],
+            ..EpubStyle::default()
+        };
+        let book = rtl_sample_book("fallback");
+        let epub = Epub::open_styled(&book.path, &style).expect("RTL EPUB opens with a Latin-only selected font");
+        let lines = chapter_lines(&epub);
+        assert_eq!(lines.len(), 6);
+        // Persian line: every word is drawn with the fallback face, not the Latin-only primary.
+        let l0 = lines[0];
+        assert!(l0.visual.base_rtl);
+        assert_eq!(l0.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![3, 2, 1, 0]);
+        for word in &l0.words {
+            let run = &word.shaped.runs[0];
+            assert!(!run.face.is_primary(), "{:?} must use an Arabic-capable fallback face", word.text);
+            assert!(run.glyphs.iter().all(|g| g.gid != 0), "fallback has every glyph of {:?}", word.text);
+            assert!(!word.shaped.legacy);
+        }
+        assert_eq!(l0.words[0].shaped.runs[0].glyphs.len(), 3, "fallback shapes سلام with lam-alef joining");
+        let b0 = l0.visual.word_box(0).unwrap();
+        assert!(approx(b0.1, PAGE_W - MARGIN_X), "RTL line still right aligns to the right margin: {b0:?}");
+        // Mixed line: Latin "Hello" and digits keep the selected primary face;
+        // the Arabic word between them uses fallback.
+        let l1 = lines[1];
+        assert_eq!(word_texts(l1), vec!["Hello", "مرحبا", "123"]);
+        assert_eq!(l1.words[0].shaped.runs[0].face, crate::text::FaceId::BODY);
+        assert!(l1.words[1].shaped.runs[0].face.0 >= 4);
+        assert_eq!(l1.words[2].shaped.runs[0].face, crate::text::FaceId::BODY);
+        assert!(!l1.words[0].shaped.legacy && !l1.words[2].shaped.legacy, "programs exist, so Latin is shaped too");
+        // The scene draws real fills for both primary Latin and fallback Arabic.
+        let scene = epub.scene(0).expect("scene");
+        let fills = scene.draws.iter().filter(|d| matches!(d, Draw::Fill { .. })).count();
+        assert!(fills > 50, "all paragraphs draw glyph outlines: {fills}");
+        // Search and anchors are typography independent and still logical.
+        let hits = epub.search("سلام دنیا");
+        assert_eq!(hits.len(), 1);
+        assert!(approx(hits[0].rects[0][2], PAGE_W - MARGIN_X));
+        let a0 = epub.locate_anchor("w:0:0").expect("first word anchor");
+        assert!(approx(a0.rect[2], b0.1));
+        // Flow with the same fallback typography: RTL order and shaped fills.
+        let flow = epub.flow_layout(560.0, 600.0, 1);
+        let first_line = flow.flow_columns[0].blocks.iter().find_map(|b| match &b.kind {
+            FlowBlockKind::Line(l) => Some(l),
+            _ => None,
+        }).expect("first flow line");
+        assert_eq!(first_line.words.iter().map(|w| w.text.to_string()).collect::<Vec<_>>(), vec!["سلام", "دنیا؛", "چطور", "هستید؟"]);
+        assert_eq!(first_line.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![3, 2, 1, 0]);
+        assert!(first_line.visual.base_rtl);
+        assert!(first_line.words.iter().all(|w| w.shaped.runs[0].face.0 >= 4));
+        assert!(approx(first_line.visual.word_box(0).unwrap().1, 560.0));
+        assert!(flow.scene(0).draws.iter().filter(|d| matches!(d, Draw::Fill { .. })).count() > 30);
+        // The unshaped rendering (raw cmap ids) would have used the Latin-only
+        // face and its glyph 0 for Arabic; none of the Arabic runs do.
+        for line in &lines {
+            for word in &line.words {
+                if word.text.chars().any(|c| ('\u{0621}'..='\u{064A}').contains(&c) || ('\u{067E}'..='\u{06CC}').contains(&c) || c == '(' || c == ')') {
+                    for run in &word.shaped.runs {
+                        if run.rtl {
+                            assert!(!run.face.is_primary());
+                            assert!(run.glyphs.iter().all(|g| g.gid != 0));
+                        }
+                    }
+                }
+            }
+        }
     }
 
 }

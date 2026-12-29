@@ -34,7 +34,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 /// The three generic built-ins resolved from the platform's system fonts.
 pub const GENERIC_FONTS: [(&str, &str); 3] = [("serif", "Serif"), ("sans", "Sans Serif"), ("mono", "Monospace")];
@@ -223,8 +223,14 @@ const DEFAULT_CUSTOM_NAME: &str = "Custom font";
 /// Per-process cache of decoded optional families, keyed by data directory and
 /// catalogue index. Only families that were actually resolved from verified
 /// local files enter this map; [`remove_optional_font`] and
-/// [`store_optional_family`] invalidate the matching entry.
-type OptionalFaceSet = [FontArc; 4];
+/// [`store_optional_family`] invalidate the matching entry. `sources` keeps the
+/// raw font programs (same order as `faces`) so the shaping engine can apply
+/// the font's own OpenType tables without re-reading the downloaded files.
+#[derive(Clone)]
+struct OptionalFaceSet {
+    faces: [FontArc; 4],
+    sources: [Arc<[u8]>; 4],
+}
 static OPTIONAL_FACE_CACHE: Mutex<Option<HashMap<(PathBuf, usize), OptionalFaceSet>>> = Mutex::new(None);
 
 /// The faces needed to lay out one book, plus a label for the UI/status line.
@@ -234,6 +240,11 @@ pub struct ResolvedFonts {
     pub bold: FontArc,
     pub italic: FontArc,
     pub bold_italic: FontArc,
+    /// Raw font programs (regular, bold, italic, bold-italic) matching the
+    /// faces above. The EPUB shaping engine applies these fonts' own OpenType
+    /// tables (bidi runs, Arabic/Persian joining, ligatures, marks); the faces
+    /// above supply the outlines for exactly the same glyph ids.
+    pub sources: [Option<Arc<[u8]>>; 4],
     /// "Serif", "Sans Serif", "Monospace", an optional family name such as
     /// "Lora", the custom font's friendly name, or a serif fallback label that
     /// explains why a custom or optional font cannot currently be loaded.
@@ -414,7 +425,15 @@ fn inflate_face(asset: &[u8]) -> Option<Vec<u8>> {
 
 /// Inflate and parse one optional face from its raw-DEFLATE container.
 fn decode_face(asset: &[u8]) -> Option<FontArc> {
-    FontArc::try_from_vec(inflate_face(asset)?).ok()
+    decode_face_source(asset).map(|(face, _)| face)
+}
+
+/// Like [`decode_face`], also returning the inflated font program.
+fn decode_face_source(asset: &[u8]) -> Option<(FontArc, Arc<[u8]>)> {
+    let raw = inflate_face(asset)?;
+    let face = FontArc::try_from_vec(raw.clone()).ok()?;
+    let source: Arc<[u8]> = Arc::from(raw);
+    Some((face, source))
 }
 
 fn optional_cache_get(key: &(PathBuf, usize)) -> Option<OptionalFaceSet> {
@@ -457,13 +476,16 @@ fn load_optional_family(entry: &OptionalFont, data_dir: &Path) -> Option<Optiona
         return None;
     }
     let mut faces = Vec::with_capacity(FACE_ROLES.len());
+    let mut sources = Vec::with_capacity(FACE_ROLES.len());
     for role in 0..FACE_ROLES.len() {
         let path = canonical_optional_face(data_dir, entry, role)?;
         let bytes = std::fs::read(path).ok()?;
         verify_optional_digest(entry, role, &bytes).ok()?;
-        faces.push(decode_face(&bytes)?);
+        let (face, source) = decode_face_source(&bytes)?;
+        faces.push(face);
+        sources.push(source);
     }
-    faces.try_into().ok()
+    Some(OptionalFaceSet { faces: faces.try_into().ok()?, sources: sources.try_into().ok()? })
 }
 
 /// Resolve one of the three generic families through the PDF engine's cache.
@@ -473,11 +495,13 @@ fn generic_builtin(key: &str) -> ResolvedFonts {
         "mono" => ("mono", Family::Mono),
         _ => ("serif", Family::Serif),
     };
+    let source = |bold: bool, italic: bool| Some(Arc::<[u8]>::from(crate::pdf::font::fallback_source(family, bold, italic)));
     ResolvedFonts {
         body: fallback(family, false, false),
         bold: fallback(family, true, false),
         italic: fallback(family, false, true),
         bold_italic: fallback(family, true, true),
+        sources: [source(false, false), source(true, false), source(false, true), source(true, true)],
         family_label: builtin_label(key).unwrap_or("Serif").to_string(),
     }
 }
@@ -488,10 +512,11 @@ fn generic_builtin(key: &str) -> ResolvedFonts {
 fn optional_builtin(index: usize, data_dir: &Path) -> ResolvedFonts {
     let entry = &OPTIONAL_FONTS[index];
     let cache_key = (data_dir.to_path_buf(), index);
-    if let Some([body, bold, italic, bold_italic]) = optional_cache_get(&cache_key) {
-        return ResolvedFonts { body, bold, italic, bold_italic, family_label: entry.label.to_string() };
+    if let Some(set) = optional_cache_get(&cache_key) {
+        let [body, bold, italic, bold_italic] = set.faces;
+        return ResolvedFonts { body, bold, italic, bold_italic, sources: set.sources.map(Some), family_label: entry.label.to_string() };
     }
-    let Some([body, bold, italic, bold_italic]) = load_optional_family(entry, data_dir) else {
+    let Some(set) = load_optional_family(entry, data_dir) else {
         let label = if is_installed(data_dir, entry.key) {
             format!("Serif ({} font unavailable)", entry.label)
         } else {
@@ -499,9 +524,9 @@ fn optional_builtin(index: usize, data_dir: &Path) -> ResolvedFonts {
         };
         return ResolvedFonts { family_label: label, ..generic_builtin("serif") };
     };
-    let cached: OptionalFaceSet = [body.clone(), bold.clone(), italic.clone(), bold_italic.clone()];
-    optional_cache_insert(cache_key, cached);
-    ResolvedFonts { body, bold, italic, bold_italic, family_label: entry.label.to_string() }
+    optional_cache_insert(cache_key, set.clone());
+    let [body, bold, italic, bold_italic] = set.faces;
+    ResolvedFonts { body, bold, italic, bold_italic, sources: set.sources.map(Some), family_label: entry.label.to_string() }
 }
 
 /// Resolve one of the catalogue keys: generic system families through the PDF
@@ -537,7 +562,7 @@ pub fn resolve(settings: &FontSettings, data_dir: &Path) -> ResolvedFonts {
     let Some(entry) = settings.custom.iter().find(|f| !id.is_empty() && f.id == id) else {
         return serif_fallback();
     };
-    let Some(face) = load_custom(entry, data_dir) else {
+    let Some((face, source)) = load_custom(entry, data_dir) else {
         return serif_fallback();
     };
     // A custom font supplies all four roles; its single face is shared.
@@ -546,6 +571,7 @@ pub fn resolve(settings: &FontSettings, data_dir: &Path) -> ResolvedFonts {
         bold: face.clone(),
         italic: face.clone(),
         bold_italic: face,
+        sources: [Some(source.clone()), Some(source.clone()), Some(source.clone()), Some(source)],
         family_label: custom_label(entry),
     }
 }
@@ -718,8 +744,9 @@ pub fn cleanup_stale_optional_staging(data_dir: &Path) {
     }
 }
 
-/// Load a stored custom font, strictly from inside `<data_dir>/fonts/`.
-fn load_custom(entry: &CustomFont, data_dir: &Path) -> Option<FontArc> {
+/// Load a stored custom font (and its raw program for shaping), strictly from
+/// inside `<data_dir>/fonts/`.
+fn load_custom(entry: &CustomFont, data_dir: &Path) -> Option<(FontArc, Arc<[u8]>)> {
     let name = safe_file_name(&entry.file)?;
     // Canonicalise the managed folder, then the file, so symlinks escaping it
     // are rejected as well as traversal in the stored name.
@@ -731,7 +758,10 @@ fn load_custom(entry: &CustomFont, data_dir: &Path) -> Option<FontArc> {
     if std::fs::metadata(&path).ok()?.len() > MAX_FONT_BYTES {
         return None;
     }
-    FontArc::try_from_vec(std::fs::read(&path).ok()?).ok()
+    let bytes = std::fs::read(&path).ok()?;
+    let face = FontArc::try_from_vec(bytes.clone()).ok()?;
+    let source: Arc<[u8]> = Arc::from(bytes);
+    Some((face, source))
 }
 
 /// Import a `.ttf`/`.otf` font into `<data_dir>/fonts/`, add or update its
