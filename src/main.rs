@@ -16,6 +16,7 @@ mod doc_panel;
 mod epub;
 mod font_download;
 mod fonts;
+mod help_ui;
 mod highlighter;
 mod library;
 mod library_ui;

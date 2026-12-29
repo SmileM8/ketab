@@ -5905,34 +5905,8 @@ impl Ketab {
         if !self.show_help {
             return;
         }
-        let mut open = true;
-        egui::Window::new("Shortcuts and help").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
-            for line in [
-                "Mouse wheel - zoom at the cursor (single & multi-page)",
-                "Scroll mode - wheel scrolls (speed is adjustable in Settings), Ctrl+wheel or pinch zooms",
-                "Drag - pan; in scroll mode drag moves the column and pans horizontally when zoomed",
-                "Double-click - reset zoom to fit. In scroll mode the page under the cursor stays put.",
-                "Double-click in multi-page view - fit that page again",
-                "Left / Right, Prev / Next buttons - previous / next page or batch of pages",
-                "Up / Down, PgUp / PgDn, Space - scroll in scroll mode; turn pages otherwise",
-                "Home / End - first / last page",
-                "+ / - - zoom in / out (editable percentage is in the top bar)",
-                "0 or R - reset zoom     1 - 100%     F - fit page     W - fit width",
-                "C - toggle single page / continuous scroll",
-                "Ctrl+F - find in document; Enter/F3 next match, Shift+Enter/Shift+F3 previous",
-                "Contents / Notes / Bookmarks - open the document sidebar (notes and bookmarks save automatically)",
-                "Scrubber button - show or hide the page scrubber; drag its thumb to jump accurately",
-                "O or Ctrl+O - open a file     F11 - fullscreen     Esc - close dialog / search",
-                "Fullscreen toolbar button - turns fullscreen on and off; Esc also leaves fullscreen",
-            ] {
-                ui.label(line);
-            }
-            ui.separator();
-            ui.label(egui::RichText::new("Every window has the same Ketab icon, and settings, library, notes and bookmarks live only on this computer.").small());
-        });
-        if !open {
-            self.show_help = false;
-        }
+        let colors = self.active_colors();
+        crate::help_ui::show_help_window(ctx, &mut self.show_help, &colors);
     }
 
     fn apply_settings_window(&mut self, ctx: &egui::Context) {
