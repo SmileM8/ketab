@@ -28,6 +28,7 @@ use crate::theme::{self, mix_rgb, RenderStyle, ThemeColors};
 use crate::tiles::{self, Pool, TileKey};
 use crate::toc::TocEntry;
 use crate::ui_kit::{self, Icon};
+use crate::view_state::{ViewState, MAX_ZOOM, MIN_ZOOM};
 use eframe::egui;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -35,11 +36,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const SCROLL_GAP: f32 = 18.0;
-const MIN_ZOOM: f32 = 0.01;
-const MAX_ZOOM: f32 = 512.0;
 const MAX_PANE_MULT: f32 = 32.0;
 const ZOOM_SETTLE_MS: u64 = 110;
 const TILE_SETTLE: Duration = Duration::from_millis(ZOOM_SETTLE_MS);
+/// Quiet period before a changed PDF zoom is written to `view_state.json`.
+/// Wheel and pinch gestures produce many small zoom steps; only the value the
+/// reader settles on needs to reach the disk.
+const ZOOM_SAVE_DEBOUNCE: Duration = Duration::from_millis(400);
 const MESSAGE_SECONDS: u64 = 6;
 // Whole-screen Flow mode geometry, in screen points where noted.
 /// Default physical type size for single-column continuous Flow matches a
@@ -622,6 +625,10 @@ pub struct Ketab {
     // Per-document contents, notes and bookmarks.
     annotations: AnnotationStore,
     doc_key: String,
+    // Remembered per-PDF single-page zoom (see `crate::view_state`).
+    view_state: ViewState,
+    pdf_zoom_dirty: bool,
+    pdf_zoom_changed_at: Option<Instant>,
     doc_panel: DocPanelUi,
     toc: Vec<TocEntry>,
     // Scrubber & page navigation overlay.
@@ -747,6 +754,9 @@ impl Ketab {
             search_focus: false,
             annotations: AnnotationStore::load_from(&data_dir.join("annotations.json")),
             doc_key: String::new(),
+            view_state: ViewState::load_in(&data_dir),
+            pdf_zoom_dirty: false,
+            pdf_zoom_changed_at: None,
             doc_panel: DocPanelUi::new(),
             toc: Vec::new(),
             scrubber: Scrubber::new(),
@@ -799,6 +809,42 @@ impl Ketab {
         self.doc_panel.flush(&mut self.annotations);
     }
 
+    /// True when a PDF is displayed in the normal single-page viewer: the only
+    /// context whose zoom is remembered between opens.
+    fn is_single_pdf(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.kind == crate::book::Kind::Pdf)
+            && !self.is_multi()
+            && !self.is_scroll()
+            && !self.is_flow()
+    }
+
+    /// Remember the effective zoom of an explicit zoom/fit action in
+    /// single-page PDF viewing. The in-memory store is updated at once so
+    /// switching documents restores the latest value; the disk write is
+    /// debounced (`ZOOM_SAVE_DEBOUNCE`) and only armed when the stored value
+    /// actually changed. Auto-fit on first layout, window resizing, scroll,
+    /// multi-page and Flow never call this.
+    fn remember_pdf_zoom(&mut self) {
+        if self.doc_key.is_empty() || !self.is_single_pdf() {
+            return;
+        }
+        if self.view_state.set_zoom(&self.doc_key, self.zoom) {
+            self.pdf_zoom_dirty = true;
+            self.pdf_zoom_changed_at = Some(Instant::now());
+        }
+    }
+
+    /// Write any pending PDF zoom to `<data_dir>/view_state.json` now. Called
+    /// when switching documents, leaving single-page viewing, after the
+    /// debounce, on app exit/Drop, and directly by tests.
+    fn flush_pdf_zoom(&mut self) {
+        if self.pdf_zoom_dirty {
+            let _ = self.view_state.save();
+            self.pdf_zoom_dirty = false;
+            self.pdf_zoom_changed_at = None;
+        }
+    }
+
     fn maybe_flush_debounced(&mut self, now: Instant) {
         if self.settings_dirty {
             // Do not write while the user is still dragging a slider.
@@ -812,6 +858,11 @@ impl Ketab {
             && self.progress_changed_at.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(400))
         {
             self.flush_progress();
+        }
+        if self.pdf_zoom_dirty
+            && self.pdf_zoom_changed_at.map_or(true, |t| now.duration_since(t) >= ZOOM_SAVE_DEBOUNCE)
+        {
+            self.flush_pdf_zoom();
         }
     }
 
@@ -916,6 +967,7 @@ impl Ketab {
 
 impl Drop for Ketab {
     fn drop(&mut self) {
+        self.flush_pdf_zoom();
         self.flush_notes();
         let _ = self.annotations.save();
         if let Some(lib) = &self.library {
@@ -1117,6 +1169,11 @@ impl Ketab {
         self.selection_drag = None;
         self.drag_pan = false;
         self.pdf_words_cache = None;
+        // Persist any pending zoom for the document we are leaving before
+        // `doc_key`, zoom and fit are reset for the new one.
+        self.flush_pdf_zoom();
+        let next_key = annotations_key(path);
+        let saved_pdf_zoom = if doc.kind == crate::book::Kind::Pdf { self.view_state.zoom(&next_key) } else { None };
 
         let count = doc.page_count();
         let can_flow = doc.supports_flow();
@@ -1138,10 +1195,19 @@ impl Ketab {
         self.page_tops.clear();
         self.scroll_y = 0.0;
         let flow_kept = self.flow && can_flow;
+        // Only a PDF that lands in the normal single-page viewer gets zoom
+        // memory: opening into continuous scroll or the multi-page grid keeps
+        // its existing fit behaviour and never reads or writes `view_state`.
+        let single_pdf = doc.kind == crate::book::Kind::Pdf && !flow_kept && !old_multi && !prev_scroll;
         if flow_kept {
             let cols = self.settings.flow_columns.clamp(1, 8);
             self.zoom = self.flow_fit_zoom_for(self.view_rect, cols);
             self.flow_zoom_custom = false;
+        } else if single_pdf {
+            // A PDF opened in single-page viewing starts at actual 100%, or at
+            // the fixed percentage remembered from an earlier visit. It is
+            // deliberately not auto-fitted to the window.
+            self.zoom = saved_pdf_zoom.unwrap_or(1.0);
         } else {
             self.zoom = 1.0;
         }
@@ -1151,6 +1217,8 @@ impl Ketab {
             Fit::Free
         } else if !old_multi && prev_scroll {
             Fit::Width
+        } else if single_pdf {
+            Fit::Free
         } else {
             Fit::Page
         };
@@ -1158,7 +1226,7 @@ impl Ketab {
         self.search_for.clear();
         self.search_index = 0;
         self.show_search = false;
-        self.doc_key = annotations_key(path);
+        self.doc_key = next_key;
         self.doc_panel.reset_for_document();
         self.doc_panel.open = false;
         self.toc = doc.toc();
@@ -1183,6 +1251,12 @@ impl Ketab {
         if self.is_scroll() {
             // page_tops/zoom are laid out properly on the first viewer frame.
             self.page = page;
+        }
+        if single_pdf {
+            // The remembered zoom is a fixed percentage with the page centred
+            // in the viewer, independent of the window size.
+            let (pw, ph) = self.page_size_of(self.page);
+            self.center = egui::vec2(pw * 0.5, ph * 0.5);
         }
 
         self.error = None;
@@ -1255,7 +1329,15 @@ impl Ketab {
                 let (pw, ph) = self.page_size_of(self.page);
                 egui::vec2(pw * 0.5, ph * 0.5)
             };
-            self.fit = Fit::Page;
+            if self.is_single_pdf() {
+                // Reloading a PDF in single-page viewing (performance profile
+                // change) keeps the remembered fixed zoom instead of refitting.
+                // The reload itself never writes or overwrites the stored zoom.
+                self.zoom = self.view_state.zoom(&self.doc_key).unwrap_or(1.0);
+                self.fit = Fit::Free;
+            } else {
+                self.fit = Fit::Page;
+            }
             self.view_size = egui::Vec2::ZERO;
         }
     }
@@ -2020,6 +2102,9 @@ impl Ketab {
             self.zoom = new;
         }
         self.fit = Fit::Free;
+        // Only reachable from single-page zoom actions (toolbar/keys, editable
+        // percentage, wheel/pinch); scroll, grid and Flow have their own paths.
+        self.remember_pdf_zoom();
     }
 
     fn zoom_step(&mut self, factor: f32, anchor: Option<egui::Pos2>, view: egui::Rect) {
@@ -2197,6 +2282,11 @@ impl Ketab {
             self.apply_fit(view);
             self.clamp_pan(view);
             self.slot.note_interaction(ctx);
+            // Explicit Fit page/width or Reset/double-click in single-page
+            // viewing: remember the effective percentage even though the live
+            // view keeps auto-fitting on later resizes. Resizing itself never
+            // calls this, so it cannot overwrite the stored zoom.
+            self.remember_pdf_zoom();
         }
     }
 
@@ -3277,6 +3367,8 @@ impl Ketab {
         if !was_multi && !was_flow && self.scroll == scroll {
             return;
         }
+        // Leaving single-page viewing ends the context whose zoom is remembered.
+        self.flush_pdf_zoom();
         if was_flow {
             self.clear_flow_state();
         }
@@ -3320,6 +3412,9 @@ impl Ketab {
         if new_n == old_n {
             return;
         }
+        // Switching from the single page to the grid leaves single-page
+        // viewing; persist any pending zoom first.
+        self.flush_pdf_zoom();
         if old_n == 1 && new_n > 1 {
             self.settings.pages_per_view = new_n;
             self.reset_panes_for_current_batch();
@@ -6310,6 +6405,9 @@ impl Ketab {
         if self.progress_dirty {
             ctx.request_repaint_after(Duration::from_millis(450));
         }
+        if self.pdf_zoom_dirty {
+            ctx.request_repaint_after(Duration::from_millis(450));
+        }
         if self.pool.pending() > 0 {
             ctx.request_repaint();
         }
@@ -9130,6 +9228,11 @@ mod tests {
             headless_frame(&ctx, &mut app, vec![], t);
             t += 0.05;
         }
+        // PDFs now open at true 100%; bring the first line into view without changing zoom.
+        let (pw, ph) = app.page_size();
+        app.center = egui::vec2(pw * 0.5, ph * 0.15);
+        headless_frame(&ctx, &mut app, vec![], t);
+        t += 0.05;
         let words = app.doc.as_ref().unwrap().pdf_words(0);
         assert_eq!(words.iter().map(|w| w.text.as_str()).take(6).collect::<Vec<_>>(), vec!["Ketab", "test", "fixture", "-", "page", "one"]);
         let from = pdf_word_screen_center(&app, 0);
@@ -9291,6 +9394,10 @@ mod tests {
             headless_frame(&ctx, &mut app, vec![], t);
             t += 0.05;
         }
+        let (pw, ph) = app.page_size();
+        app.center = egui::vec2(pw * 0.5, ph * 0.15);
+        headless_frame(&ctx, &mut app, vec![], t);
+        t += 0.05;
         let yellow = highlighter::PRESET_COLORS[0];
         let custom = [17, 190, 128];
         let source = "Ketab test fixture - page one";
@@ -9320,6 +9427,8 @@ mod tests {
 
         // The same anchor stays painted after zooming.
         app.apply_zoom_field(1.4, app.view_rect, &ctx);
+        let (pw, ph) = app.page_size();
+        app.center = egui::vec2(pw * 0.5, ph * 0.15);
         let frame = headless_frame_mods(&ctx, &mut app, vec![], t + 0.05, Default::default());
         assert!(output_has_fill(&frame, wash), "highlight follows zoom without re-creation");
         t += 0.12;
@@ -9364,6 +9473,8 @@ mod tests {
         let mut reopened = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), dir.clone());
         let mut shown = false;
         for _ in 0..5 {
+            let (pw, ph) = reopened.page_size();
+            reopened.center = egui::vec2(pw * 0.5, ph * 0.15);
             let frame = headless_frame_mods(&ctx, &mut reopened, vec![], t, Default::default());
             t += 0.05;
             if output_has_fill(&frame, highlighter::wash_color(custom, &reopened.active_colors())) {
@@ -9482,6 +9593,628 @@ mod tests {
             assert_eq!(lib.count_for(&LibraryFilter::All), 3);
             assert_eq!(lib.count_for(&LibraryFilter::Category("My Shelf".into())), 2);
         }
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+
+    // -- Per-PDF single-page zoom memory (issue 6) --------------------------
+
+    fn pdf_screen() -> egui::Rect {
+        egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 803.0))
+    }
+
+    fn pump_frames(ctx: &egui::Context, app: &mut Ketab, screen: egui::Rect, mut time: f64, count: usize) -> f64 {
+        for _ in 0..count {
+            headless_frame_in(ctx, app, screen, vec![], time);
+            time += 0.05;
+        }
+        time
+    }
+
+    #[test]
+    fn pdf_first_open_is_actual_100_percent_centered_and_resize_never_refits() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(sample_path()), "pdf-zoom-first");
+        app.fit_window = false;
+        assert!(app.doc.is_some(), "sample.pdf must open");
+        assert!(app.doc.as_ref().is_some_and(|d| d.kind == crate::book::Kind::Pdf), "sample.pdf must open as a PDF");
+        let (pw, ph) = app.page_size_of(app.page);
+        // `open_path_inner` itself must choose fixed 100%, before any frame.
+        assert_eq!(app.fit, Fit::Free, "a new PDF opens as a fixed zoom, never fit-to-window");
+        assert!((app.zoom - 1.0).abs() < 1e-6, "a new PDF opens at actual 100%, got {}", app.zoom);
+        assert_eq!(app.center, egui::vec2(pw * 0.5, ph * 0.5), "the page is centred");
+
+        // Real egui frames at a typical window: the first `apply_fit` must not run.
+        let screen = pdf_screen();
+        let t = pump_frames(&ctx, &mut app, screen, 1.0, 4);
+        assert!(app.view_rect.width() > 200.0 && app.view_rect.height() > 200.0, "viewer really laid out: {:?}", app.view_rect);
+        let fit_page = ((app.view_rect.width() - 12.0) / pw).min((app.view_rect.height() - 12.0) / ph);
+        assert!(fit_page < 0.9, "fixture must be larger than the viewport at 100% for this test: fit {fit_page}");
+        assert_eq!(app.fit, Fit::Free);
+        assert!((app.zoom - 1.0).abs() < 1e-6, "the first viewer frame must not auto-fit a PDF: zoom {}", app.zoom);
+        assert_eq!(app.center, egui::vec2(pw * 0.5, ph * 0.5), "page stays centred after layout");
+
+        // Resizing the window (larger, then much smaller) never refits the fixed 100%.
+        let mut t = t;
+        for size in [egui::vec2(1900.0, 1100.0), egui::vec2(820.0, 560.0)] {
+            let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size);
+            t = pump_frames(&ctx, &mut app, screen, t, 3);
+            assert_eq!(app.fit, Fit::Free);
+            assert!((app.zoom - 1.0).abs() < 1e-6, "resize to {size:?} must not refit away from 100%: zoom {}", app.zoom);
+            assert_eq!(app.center, egui::vec2(pw * 0.5, ph * 0.5), "page stays centred after resize to {size:?}");
+        }
+        assert!(app.view_state.zoom(&app.doc_key).is_none(), "merely opening and resizing never remembers a zoom");
+        assert!(!app.pdf_zoom_dirty);
+        let store_path = app.data_dir.join(crate::view_state::FILE_NAME);
+        assert!(!store_path.exists(), "no view-state file is created until the reader zooms");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn pdf_remembered_zoom_survives_document_switch_and_app_restart() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let data = temp_data_dir("pdf-zoom-restart");
+        let books = temp_data_dir("pdf-zoom-books");
+        let second = books.join("second.pdf");
+        std::fs::copy(sample_path(), &second).unwrap();
+        let store_path = data.join(crate::view_state::FILE_NAME);
+        let screen = pdf_screen();
+        let sample_key = annotations_key(&sample_path());
+        let second_key = annotations_key(&second);
+        let epub_key = annotations_key(&book_path());
+        assert_ne!(sample_key, second_key, "two paths are two documents");
+
+        {
+            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+            app.fit_window = false;
+            let mut t = pump_frames(&ctx, &mut app, screen, 1.0, 3);
+            assert!(app.doc.as_ref().is_some_and(|d| d.kind == crate::book::Kind::Pdf), "sample.pdf must open as a PDF");
+            assert_eq!(app.fit, Fit::Free);
+            assert!((app.zoom - 1.0).abs() < 1e-6, "first visit is 100%");
+
+            // Editable zoom field: 100% -> 175%, a fixed zoom.
+            app.apply_zoom_field(1.75, app.view_rect, &ctx);
+            assert!((app.zoom - 1.75).abs() < 1e-6);
+            assert_eq!(app.fit, Fit::Free);
+            assert_eq!(app.view_state.zoom(&sample_key), Some(1.75), "the change is recorded in memory at once");
+            assert_eq!(app.doc_key, sample_key);
+            assert!(app.pdf_zoom_dirty);
+            assert!(!store_path.exists(), "the disk write waits for the debounce/hand-off");
+
+            // The debounce elapsing writes the tiny JSON file, not settings.
+            app.maybe_flush_debounced(Instant::now() + Duration::from_millis(450));
+            assert!(!app.pdf_zoom_dirty);
+            assert!(store_path.is_file(), "view_state.json is written once the quiet period expires");
+            assert!(!app.data_dir.join("settings.json").exists(), "zoom must not pollute global settings");
+            let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&store_path).unwrap()).unwrap();
+            assert_eq!(raw["version"], 1);
+            assert_eq!(raw["documents"].as_object().unwrap().len(), 1, "one entry for one PDF: {raw}");
+            assert!((raw["documents"][sample_key.as_str()]["zoom"].as_f64().unwrap() - 1.75).abs() < 1e-6, "{raw}");
+            assert_eq!(ViewState::load_from(&store_path).zoom(&sample_key), Some(1.75));
+
+            // Another document: EPUB keeps its existing fit-page first open.
+            app.open_path(&book_path());
+            assert!(app.doc.as_ref().is_some_and(|d| d.kind == crate::book::Kind::Epub), "sample.epub must open as an EPUB");
+            assert_eq!(app.fit, Fit::Page, "EPUB still opens in fit-page mode");
+            t = pump_frames(&ctx, &mut app, screen, t, 3);
+            assert_eq!(app.fit, Fit::Page, "EPUB first open still auto-fits the page");
+            assert!(app.zoom < 0.95, "EPUB was fitted to the window, not forced to 100%: {}", app.zoom);
+            // EPUB zooming is never remembered by the PDF zoom store.
+            app.apply_zoom_field(1.6, app.view_rect, &ctx);
+            assert!((app.zoom - 1.6).abs() < 1e-6);
+            assert_eq!(app.view_state.zoom(&epub_key), None);
+            assert!(!app.pdf_zoom_dirty, "EPUB zooming must not arm the PDF zoom write");
+            assert_eq!(ViewState::load_from(&store_path).zoom(&sample_key), Some(1.75), "EPUB visit leaves the PDF entry alone");
+
+            // Back to the first PDF: its remembered 175% comes back, fixed.
+            app.open_path(&sample_path());
+            assert_eq!(app.fit, Fit::Free, "a remembered PDF zoom restores as a fixed zoom");
+            assert!((app.zoom - 1.75).abs() < 1e-6, "another book and back restores 175%, got {}", app.zoom);
+            let (pw, ph) = app.page_size_of(app.page);
+            assert_eq!(app.center, egui::vec2(pw * 0.5, ph * 0.5));
+            t = pump_frames(&ctx, &mut app, screen, t, 3);
+            assert!((app.zoom - 1.75).abs() < 1e-6, "the first frame after restore must not auto-fit: {}", app.zoom);
+            assert_eq!(app.fit, Fit::Free);
+            let smaller = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(820.0, 560.0));
+            t = pump_frames(&ctx, &mut app, smaller, t, 3);
+            assert!((app.zoom - 1.75).abs() < 1e-6, "resizing must not refit a restored fixed zoom: {}", app.zoom);
+            assert_eq!(app.fit, Fit::Free);
+            t = pump_frames(&ctx, &mut app, screen, t, 2);
+
+            // A second, never-opened PDF starts at 100%; each document has its own value.
+            app.open_path(&second);
+            assert_eq!(app.doc_key, second_key);
+            assert_eq!(app.fit, Fit::Free);
+            assert!((app.zoom - 1.0).abs() < 1e-6, "a different new PDF starts at 100%, got {}", app.zoom);
+            assert_eq!(app.view_state.zoom(&second_key), None);
+            t = pump_frames(&ctx, &mut app, screen, t, 2);
+            assert!((app.zoom - 1.0).abs() < 1e-6, "second PDF stays at 100% after layout");
+            // Toolbar + button path: scale_zoom(1.25) takes 100% -> 125%.
+            app.scale_zoom(1.25, app.view_rect, &ctx);
+            assert!((app.zoom - 1.25).abs() < 1e-5, "zoom-in button takes 100% to 125%, got {}", app.zoom);
+            assert_eq!(app.view_state.zoom(&second_key), Some(app.zoom));
+            assert!(app.pdf_zoom_dirty);
+
+            // Switching documents flushes the outgoing book's pending zoom.
+            app.open_path(&sample_path());
+            assert!(!app.pdf_zoom_dirty, "switching documents flushed the pending zoom");
+            let disk = ViewState::load_from(&store_path);
+            assert_eq!(disk.zoom(&sample_key), Some(1.75), "first PDF keeps 175%");
+            assert!((disk.zoom(&second_key).unwrap() - 1.25).abs() < 1e-5, "second PDF's pending 125% reached disk on switch");
+            assert_eq!(disk.zoom(&epub_key), None);
+            assert_eq!(disk.documents.len(), 2);
+            assert!((app.zoom - 1.75).abs() < 1e-6, "returning to the first PDF restores 175%: {}", app.zoom);
+            let _ = t;
+        } // Drop flushes any pending state; nothing is pending here.
+        assert!(store_path.is_file());
+
+        // "Restart": a brand-new app over the same data folder restores 175%.
+        {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(1.0);
+            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+            app.fit_window = false;
+            assert_eq!(app.fit, Fit::Free);
+            assert!((app.zoom - 1.75).abs() < 1e-6, "fresh app restores the persisted 175%, got {}", app.zoom);
+            let t = pump_frames(&ctx, &mut app, screen, 1.0, 3);
+            assert!((app.zoom - 1.75).abs() < 1e-6, "first frames after restart keep 175%: {}", app.zoom);
+            assert_eq!(app.fit, Fit::Free);
+            let bigger = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1900.0, 1100.0));
+            pump_frames(&ctx, &mut app, bigger, t, 2);
+            assert!((app.zoom - 1.75).abs() < 1e-6, "resizing after restart keeps 175%: {}", app.zoom);
+            // Opening the second PDF again in the restarted app restores its own 125%.
+            app.open_path(&second);
+            assert!((app.zoom - 1.25).abs() < 1e-5, "second PDF remembers its own 125%, got {}", app.zoom);
+            assert_eq!(app.fit, Fit::Free);
+        }
+
+        // A fresh data folder behaves like a first-ever open: 100%, no store created.
+        {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(1.0);
+            let mut fresh = app_with(Some(sample_path()), "pdf-zoom-fresh");
+            fresh.fit_window = false;
+            assert_eq!(fresh.fit, Fit::Free);
+            assert!((fresh.zoom - 1.0).abs() < 1e-6);
+            pump_frames(&ctx, &mut fresh, pdf_screen(), 1.0, 2);
+            assert!((fresh.zoom - 1.0).abs() < 1e-6);
+            assert!(!fresh.data_dir.join(crate::view_state::FILE_NAME).exists());
+            let _ = std::fs::remove_dir_all(&fresh.data_dir);
+        }
+        let _ = std::fs::remove_dir_all(&data);
+        let _ = std::fs::remove_dir_all(&books);
+    }
+
+    #[test]
+    fn pdf_wheel_pinch_and_reset_in_real_frames_are_debounced_and_persisted() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let data = temp_data_dir("pdf-zoom-input");
+        let store_path = data.join(crate::view_state::FILE_NAME);
+        let screen = pdf_screen();
+
+        let reset_value = {
+            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+            app.fit_window = false;
+            let mut t = pump_frames(&ctx, &mut app, screen, 1.0, 3);
+            let key = app.doc_key.clone();
+            let center = app.view_rect.center();
+            assert!((app.zoom - 1.0).abs() < 1e-6 && app.fit == Fit::Free, "fresh PDF starts at 100% fixed");
+            // Park the real pointer over the reading surface.
+            headless_frame_in(&ctx, &mut app, screen, vec![egui::Event::PointerMoved(center)], t);
+            t += 0.05;
+
+            // Real mouse wheel over the viewer zooms about the pointer.
+            let before_wheel = app.zoom;
+            headless_frame_in(
+                &ctx,
+                &mut app,
+                screen,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, 40.0),
+                    modifiers: egui::Modifiers::default(),
+                }],
+                t,
+            );
+            t += 0.05;
+            let after_wheel = app.zoom;
+            assert!(after_wheel > before_wheel * 1.05, "real wheel over the viewer must zoom in: {before_wheel} -> {after_wheel}");
+            assert!(after_wheel.is_finite() && after_wheel <= MAX_ZOOM);
+            assert_eq!(app.fit, Fit::Free);
+            assert_eq!(app.view_state.zoom(&key), Some(after_wheel), "wheel zoom is recorded in memory at once");
+            assert!(app.pdf_zoom_dirty);
+            assert!(!store_path.exists(), "the wheel write is debounced, not synchronous");
+
+            // Simulate the quiet period expiring: the settled wheel zoom is written.
+            app.maybe_flush_debounced(Instant::now() + Duration::from_millis(450));
+            assert!(!app.pdf_zoom_dirty);
+            assert_eq!(ViewState::load_from(&store_path).zoom(&key), Some(after_wheel));
+
+            // Real pinch gesture (egui zoom event) multiplies the current zoom.
+            headless_frame_in(&ctx, &mut app, screen, vec![egui::Event::Zoom(1.2)], t);
+            t += 0.05;
+            let after_pinch = app.zoom;
+            assert!((after_pinch - after_wheel * 1.2).abs() < 1e-4, "pinch magnifies the PDF: {after_wheel} -> {after_pinch}");
+            assert_eq!(app.fit, Fit::Free);
+            assert!(app.pdf_zoom_dirty, "the pinch change re-armed the debounce");
+            assert_eq!(
+                ViewState::load_from(&store_path).zoom(&key),
+                Some(after_wheel),
+                "the pending pinch value has not reached disk yet; the last settled value is kept"
+            );
+            app.maybe_flush_debounced(Instant::now() + Duration::from_millis(450));
+            assert!(!app.pdf_zoom_dirty);
+            assert_eq!(ViewState::load_from(&store_path).zoom(&key), Some(after_pinch), "pinch settles to disk after the quiet period");
+
+            // Real keyboard Reset (R): fit page, and remember the effective fitted percentage.
+            let key_r = egui::Event::Key {
+                key: egui::Key::R,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::default(),
+            };
+            headless_frame_in(&ctx, &mut app, screen, vec![key_r], t);
+            t += 0.05;
+            assert_eq!(app.fit, Fit::Page, "R resets single-page viewing to fit page");
+            let (pw, ph) = app.page_size_of(app.page);
+            let expected_fit = ((app.view_rect.width() - 12.0) / pw).min((app.view_rect.height() - 12.0) / ph).clamp(MIN_ZOOM, MAX_ZOOM);
+            assert!((app.zoom - expected_fit).abs() < 1e-4, "reset lands on the fitted percentage: {} vs {expected_fit}", app.zoom);
+            assert!(app.zoom < 0.95, "the reset fit is visibly below 100% at this window size: {}", app.zoom);
+            let reset_value = app.zoom;
+            assert_eq!(app.view_state.zoom(&key), Some(reset_value), "explicit reset stores its effective percentage");
+            assert!(app.pdf_zoom_dirty, "reset is persisted through the same debounce");
+            app.maybe_flush_debounced(Instant::now() + Duration::from_millis(450));
+            assert_eq!(ViewState::load_from(&store_path).zoom(&key), Some(reset_value));
+
+            // Resizing while auto-fit is active refits the live view (existing behaviour) ...
+            let bigger = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1900.0, 1100.0));
+            t = pump_frames(&ctx, &mut app, bigger, t, 3);
+            assert_eq!(app.fit, Fit::Page);
+            assert!((app.zoom - reset_value).abs() > 0.01, "resize under fit-page changed the live zoom: {reset_value} -> {}", app.zoom);
+            // ... but window resizing never overwrites the remembered percentage.
+            assert_eq!(app.view_state.zoom(&key), Some(reset_value), "window resizing must not overwrite the remembered zoom");
+            assert!(!app.pdf_zoom_dirty, "auto-fit resize never arms a write");
+            assert_eq!(ViewState::load_from(&store_path).zoom(&key), Some(reset_value));
+            let _ = t;
+            reset_value
+        };
+
+        // Reopening (app restart) restores the reset percentage as a fixed zoom,
+        // not the larger value the resized window's auto-fit currently shows.
+        let pending = {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(1.0);
+            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+            app.fit_window = false;
+            assert_eq!(app.fit, Fit::Free, "a remembered zoom is restored as a fixed zoom");
+            assert!((app.zoom - reset_value).abs() < 1e-5, "restored reset percentage: {} vs {reset_value}", app.zoom);
+            let t = pump_frames(&ctx, &mut app, screen, 1.0, 3);
+            assert!((app.zoom - reset_value).abs() < 1e-5, "frames keep the restored fixed zoom: {}", app.zoom);
+            let tiny = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+            pump_frames(&ctx, &mut app, tiny, t, 2);
+            assert_eq!(app.fit, Fit::Free);
+            assert!((app.zoom - reset_value).abs() < 1e-5, "resizing keeps the restored fixed zoom: {}", app.zoom);
+            app.pdf_zoom_dirty
+        };
+        assert!(!pending, "merely opening, framing and resizing never schedules a write");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn pdf_scroll_grid_and_flow_paths_never_store_fit_derived_zoom() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let data = temp_data_dir("pdf-zoom-modes");
+        let store_path = data.join(crate::view_state::FILE_NAME);
+        let screen = pdf_screen();
+        let key = annotations_key(&sample_path());
+
+        {
+            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+            app.fit_window = false;
+            let mut t = pump_frames(&ctx, &mut app, screen, 1.0, 3);
+            assert!(app.doc.as_ref().is_some_and(|d| d.kind == crate::book::Kind::Pdf), "sample.pdf must open as a PDF");
+            assert!((app.zoom - 1.0).abs() < 1e-6 && app.fit == Fit::Free);
+
+            // Continuous scroll: fit-width is derived from the window, never stored.
+            app.set_view_mode(true, &ctx);
+            assert!(app.is_scroll());
+            t = pump_frames(&ctx, &mut app, screen, t, 3);
+            assert_eq!(app.fit, Fit::Width);
+            assert!((app.zoom - 1.0).abs() > 0.1, "scroll fit-width actually changed the zoom: {}", app.zoom);
+            assert_eq!(app.view_state.zoom(&key), None, "scroll fit-width is not a remembered single-page zoom");
+            assert!(!app.pdf_zoom_dirty);
+            assert!(!store_path.exists());
+            // Even explicit zooming while in scroll does not touch the PDF zoom memory.
+            app.apply_zoom_field(1.3, app.view_rect, &ctx);
+            assert!((app.zoom - 1.3).abs() < 1e-5, "scroll zoom works as before: {}", app.zoom);
+            assert_eq!(app.view_state.zoom(&key), None, "scroll-mode zooming must not be saved as single-page zoom");
+            assert!(!app.pdf_zoom_dirty);
+            assert!(!store_path.exists());
+
+            // Returning to Single keeps the existing fit-page behaviour and does not save it.
+            app.set_view_mode(false, &ctx);
+            assert!(!app.is_scroll() && !app.is_multi() && !app.is_flow());
+            t = pump_frames(&ctx, &mut app, screen, t, 3);
+            assert_eq!(app.fit, Fit::Page, "returning to Single still fits the page");
+            let fit_page = app.zoom;
+            assert!(fit_page < 0.95, "fit-page returned a fitted zoom: {fit_page}");
+            assert_eq!(app.view_state.zoom(&key), None, "automatic fit on returning to Single is never stored");
+            assert!(!app.pdf_zoom_dirty);
+            assert!(!store_path.exists());
+
+            // A genuine single-page zoom is stored, and leaving Single flushes it.
+            app.apply_zoom_field(1.5, app.view_rect, &ctx);
+            assert!((app.zoom - 1.5).abs() < 1e-6);
+            assert_eq!(app.view_state.zoom(&key), Some(1.5));
+            assert!(app.pdf_zoom_dirty);
+            app.set_pages_per_view(2, &ctx);
+            assert!(app.is_multi(), "two-page grid is active");
+            assert!(!app.pdf_zoom_dirty, "leaving single-page viewing flushed the pending zoom");
+            assert_eq!(ViewState::load_from(&store_path).zoom(&key), Some(1.5), "the flushed value reached disk");
+
+            // Multi-page grid: fit-derived panes and pane zooming never overwrite or store.
+            t = pump_frames(&ctx, &mut app, screen, t, 3);
+            let grid = app.grid_layout(app.view_rect).expect("two-page grid layout exists");
+            assert_eq!(grid.cells.len(), 2);
+            app.last_grid = Some(grid);
+            app.zoom_pane_by(0, 2.0, None, &ctx);
+            app.apply_zoom_field(2.5, app.view_rect, &ctx);
+            assert!((app.pane_effective_zoom(0) - 2.5).abs() < 1e-4, "grid pane zoom works: {}", app.pane_effective_zoom(0));
+            assert_eq!(app.view_state.zoom(&key), Some(1.5), "grid zooming must not overwrite the single-page memory");
+            assert!(!app.pdf_zoom_dirty, "grid zooming must not arm a write");
+            assert_eq!(ViewState::load_from(&store_path).zoom(&key), Some(1.5));
+
+            // Back to Single from the grid: existing fit-page behaviour, memory untouched.
+            app.set_pages_per_view(1, &ctx);
+            assert!(!app.is_multi());
+            t = pump_frames(&ctx, &mut app, screen, t, 3);
+            assert_eq!(app.fit, Fit::Page, "returning from the grid still fits the page");
+            assert!((app.zoom - fit_page).abs() < 1e-3, "the fitted page zoom is restored from the unchanged window: {} vs {fit_page}", app.zoom);
+            assert_eq!(app.view_state.zoom(&key), Some(1.5), "auto-fit after leaving the grid does not overwrite the memory");
+            assert!(!app.pdf_zoom_dirty, "auto-fit after leaving the grid never arms a write");
+            assert_eq!(ViewState::load_from(&store_path).zoom(&key), Some(1.5));
+            let _ = t;
+        }
+
+        // Restart: the stored single-page zoom from before the grid visit wins.
+        {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(1.0);
+            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+            app.fit_window = false;
+            assert_eq!(app.fit, Fit::Free);
+            assert!((app.zoom - 1.5).abs() < 1e-6, "restart restores 150% from before the grid visit: {}", app.zoom);
+            pump_frames(&ctx, &mut app, screen, 1.0, 2);
+            assert!((app.zoom - 1.5).abs() < 1e-6);
+        }
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn pdf_opened_directly_in_scroll_or_grid_keeps_existing_fit_and_stores_nothing() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let screen = pdf_screen();
+
+        // Opened while continuous scroll is the active reading mode.
+        let scroll_dir = temp_data_dir("pdf-zoom-open-scroll");
+        {
+            let mut app = Ketab::with_settings_and_dir(None, AppSettings::default(), scroll_dir.clone());
+            app.fit_window = false;
+            app.scroll = true;
+            app.open_path(&sample_path());
+            assert!(app.is_scroll(), "PDF opens in the active scroll mode");
+            assert_eq!(app.fit, Fit::Width, "scroll opening keeps fit-width");
+            assert!((app.zoom - 1.0).abs() < 1e-6, "zoom starts at 1.0 until the first fit");
+            pump_frames(&ctx, &mut app, screen, 1.0, 3);
+            assert_eq!(app.fit, Fit::Width);
+            assert!((app.zoom - 1.0).abs() > 0.1, "fit-width computed a window-derived zoom: {}", app.zoom);
+            let key = app.doc_key.clone();
+            assert_eq!(app.view_state.zoom(&key), None);
+            assert!(!app.pdf_zoom_dirty);
+            assert!(!scroll_dir.join(crate::view_state::FILE_NAME).exists(), "opening in scroll must not write a fit-derived zoom");
+        }
+        let _ = std::fs::remove_dir_all(&scroll_dir);
+
+        // Opened while the multi-page grid is the active reading mode.
+        let grid_dir = temp_data_dir("pdf-zoom-open-grid");
+        {
+            let mut app = Ketab::with_settings_and_dir(None, AppSettings::default(), grid_dir.clone());
+            app.fit_window = false;
+            app.settings.pages_per_view = 2;
+            app.open_path(&sample_path());
+            assert!(app.is_multi(), "PDF opens in the active two-page grid");
+            assert_eq!(app.fit, Fit::Page, "grid opening keeps the existing default fit field");
+            pump_frames(&ctx, &mut app, screen, 1.0, 3);
+            let key = app.doc_key.clone();
+            assert_eq!(app.view_state.zoom(&key), None);
+            assert!(!app.pdf_zoom_dirty);
+            assert!(!grid_dir.join(crate::view_state::FILE_NAME).exists(), "opening in the grid must not write a fit-derived zoom");
+        }
+        let _ = std::fs::remove_dir_all(&grid_dir);
+    }
+
+    #[test]
+    fn pdf_saved_zoom_is_not_restored_or_overwritten_by_scroll_opening() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let data = temp_data_dir("pdf-zoom-scroll-keeps-memory");
+        let screen = pdf_screen();
+        let key = annotations_key(&sample_path());
+
+        // First visit in single mode stores 175%.
+        {
+            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+            app.fit_window = false;
+            app.apply_zoom_field(1.75, app.view_rect, &ctx);
+            assert_eq!(app.view_state.zoom(&key), Some(1.75));
+            app.maybe_flush_debounced(Instant::now() + Duration::from_millis(450));
+        }
+        // Next launch happens to be in scroll mode: existing fit-width applies,
+        // scroll zooming is ignored by the memory, and the stored 175% survives.
+        {
+            let mut app = Ketab::with_settings_and_dir(None, AppSettings::default(), data.clone());
+            app.fit_window = false;
+            app.scroll = true;
+            app.open_path(&sample_path());
+            pump_frames(&ctx, &mut app, screen, 1.0, 3);
+            assert_eq!(app.fit, Fit::Width);
+            assert!(app.zoom > 1.5, "scroll mode fitted the PDF to the window width: {}", app.zoom);
+            assert_eq!(app.view_state.zoom(&key), Some(1.75), "fit-width in scroll did not overwrite the stored value");
+            app.apply_zoom_field(1.2, app.view_rect, &ctx);
+            assert!(!app.pdf_zoom_dirty);
+            app.set_view_mode(false, &ctx);
+            pump_frames(&ctx, &mut app, screen, 2.0, 3);
+            assert_eq!(app.fit, Fit::Page, "returning to Single keeps the existing fit-page behaviour");
+            assert_eq!(app.view_state.zoom(&key), Some(1.75), "automatic fit after scroll did not overwrite the stored value");
+            assert!(!app.pdf_zoom_dirty);
+        }
+        let disk = ViewState::load_from(&data.join(crate::view_state::FILE_NAME));
+        assert_eq!(disk.zoom(&key), Some(1.75), "the stored single-page zoom survived the scroll-mode session");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn epub_initial_open_still_auto_fits_page_and_never_writes_zoom_memory() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let data = temp_data_dir("epub-zoom-unchanged");
+        let store_path = data.join(crate::view_state::FILE_NAME);
+        let screen = pdf_screen();
+        let mut app = Ketab::with_settings_and_dir(Some(book_path()), AppSettings::default(), data.clone());
+        app.fit_window = false;
+        assert!(app.doc.as_ref().is_some_and(|d| d.kind == crate::book::Kind::Epub), "sample.epub must open as an EPUB");
+        assert_eq!(app.fit, Fit::Page, "EPUB initial state is still fit-page");
+        let t = pump_frames(&ctx, &mut app, screen, 1.0, 4);
+        let (pw, ph) = app.page_size_of(app.page);
+        let expected_fit = ((app.view_rect.width() - 12.0) / pw).min((app.view_rect.height() - 12.0) / ph).clamp(MIN_ZOOM, MAX_ZOOM);
+        assert_eq!(app.fit, Fit::Page, "EPUB first open still auto-fits");
+        assert!((app.zoom - expected_fit).abs() < 1e-5, "EPUB opens fitted to the window: {} vs {expected_fit}", app.zoom);
+        let epub_key = app.doc_key.clone();
+        // Explicit zooming an EPUB works as before but is not persisted by the PDF zoom store.
+        app.apply_zoom_field(1.5, app.view_rect, &ctx);
+        assert!((app.zoom - 1.5).abs() < 1e-5);
+        assert_eq!(app.fit, Fit::Free);
+        assert_eq!(app.view_state.zoom(&epub_key), None, "EPUB zoom is never stored here");
+        assert!(!app.pdf_zoom_dirty);
+        // Resizing under the EPUB's fixed zoom also writes nothing.
+        pump_frames(&ctx, &mut app, egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 700.0)), t, 2);
+        assert_eq!(app.view_state.zoom(&epub_key), None);
+        assert!(!app.pdf_zoom_dirty);
+        assert!(!store_path.exists(), "no PDF zoom store is created for EPUB reading");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn pdf_profile_reload_keeps_remembered_or_default_fixed_zoom_instead_of_refitting() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let screen = pdf_screen();
+        let key = annotations_key(&sample_path());
+
+        // A never-zoomed PDF reloaded for a performance-profile change stays at 100%.
+        let fresh_dir = temp_data_dir("pdf-zoom-profile-fresh");
+        {
+            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), fresh_dir.clone());
+            app.fit_window = false;
+            let t = pump_frames(&ctx, &mut app, screen, 1.0, 3);
+            assert!((app.zoom - 1.0).abs() < 1e-6 && app.fit == Fit::Free);
+            app.reopen_for_profile_change();
+            assert_eq!(app.fit, Fit::Free, "reloading a never-zoomed PDF stays fixed at 100%, not fit-page");
+            assert!((app.zoom - 1.0).abs() < 1e-6, "profile reload keeps 100%, got {}", app.zoom);
+            pump_frames(&ctx, &mut app, screen, t, 3);
+            assert!((app.zoom - 1.0).abs() < 1e-6, "first frames after profile reload stay at 100%: {}", app.zoom);
+            assert_eq!(app.fit, Fit::Free);
+            assert_eq!(app.doc_key, key);
+            assert_eq!(app.view_state.zoom(&key), None, "profile reload is not an explicit zoom action");
+            assert!(!app.pdf_zoom_dirty);
+            assert!(!fresh_dir.join(crate::view_state::FILE_NAME).exists());
+        }
+        let _ = std::fs::remove_dir_all(&fresh_dir);
+
+        // A zoomed PDF keeps its remembered 175% across the reload, even while
+        // that change is still only in memory waiting for the debounce.
+        let zoomed_dir = temp_data_dir("pdf-zoom-profile-zoomed");
+        {
+            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), zoomed_dir.clone());
+            app.fit_window = false;
+            let mut t = pump_frames(&ctx, &mut app, screen, 1.0, 3);
+            assert_eq!(app.doc_key, key);
+            app.apply_zoom_field(1.75, app.view_rect, &ctx);
+            assert!((app.zoom - 1.75).abs() < 1e-6);
+            assert_eq!(app.view_state.zoom(&key), Some(1.75));
+            assert!(app.pdf_zoom_dirty);
+            app.reopen_for_profile_change();
+            assert_eq!(app.fit, Fit::Free);
+            assert!((app.zoom - 1.75).abs() < 1e-6, "profile reload keeps the remembered 175%, got {}", app.zoom);
+            t = pump_frames(&ctx, &mut app, screen, t, 3);
+            assert!((app.zoom - 1.75).abs() < 1e-6, "first frames after profile reload keep 175%: {}", app.zoom);
+            let smaller = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(820.0, 560.0));
+            pump_frames(&ctx, &mut app, smaller, t, 2);
+            assert!((app.zoom - 1.75).abs() < 1e-6, "resizing after profile reload keeps 175%: {}", app.zoom);
+            assert_eq!(app.view_state.zoom(&key), Some(1.75), "reload did not overwrite the stored zoom");
+        } // Drop flushes the pending 1.75.
+        assert_eq!(ViewState::load_from(&zoomed_dir.join(crate::view_state::FILE_NAME)).zoom(&key), Some(1.75));
+        let _ = std::fs::remove_dir_all(&zoomed_dir);
+    }
+
+    #[test]
+    fn pdf_real_double_click_reset_fits_page_and_remembers_effective_percent() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(sample_path()), "pdf-zoom-dblclick");
+        app.fit_window = false;
+        let screen = pdf_screen();
+        let mut t = pump_frames(&ctx, &mut app, screen, 1.0, 3);
+        let key = app.doc_key.clone();
+        app.apply_zoom_field(1.75, app.view_rect, &ctx);
+        assert!((app.zoom - 1.75).abs() < 1e-6);
+        assert_eq!(app.fit, Fit::Free);
+        let pos = app.view_rect.center();
+        let press = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        };
+        let release = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        // Two real clicks inside egui's double-click window on the reading surface.
+        headless_frame_in(&ctx, &mut app, screen, vec![egui::Event::PointerMoved(pos)], t);
+        t += 0.05;
+        headless_frame_in(&ctx, &mut app, screen, vec![press.clone()], t);
+        t += 0.04;
+        headless_frame_in(&ctx, &mut app, screen, vec![release.clone()], t);
+        t += 0.06;
+        headless_frame_in(&ctx, &mut app, screen, vec![press], t);
+        t += 0.04;
+        headless_frame_in(&ctx, &mut app, screen, vec![release], t);
+        t += 0.08;
+        headless_frame_in(&ctx, &mut app, screen, vec![], t);
+        t += 0.05;
+        assert_eq!(app.fit, Fit::Page, "double-click resets single-page PDF viewing to fit page");
+        let (pw, ph) = app.page_size_of(app.page);
+        let expected = ((app.view_rect.width() - 12.0) / pw).min((app.view_rect.height() - 12.0) / ph).clamp(MIN_ZOOM, MAX_ZOOM);
+        assert!((app.zoom - expected).abs() < 1e-4, "double-click lands on the fitted percentage: {} vs {expected}", app.zoom);
+        assert!(app.zoom < 0.95, "double-click fit is below 100% at this window size: {}", app.zoom);
+        let remembered = app.zoom;
+        assert_eq!(app.view_state.zoom(&key), Some(remembered), "double-click reset remembers its effective percentage");
+        assert!(app.pdf_zoom_dirty);
+        // The auto-fit on the following frames must not overwrite the remembered value.
+        pump_frames(&ctx, &mut app, screen, t, 3);
+        assert_eq!(app.fit, Fit::Page);
+        assert_eq!(app.view_state.zoom(&key), Some(remembered), "following auto-fit frames keep the reset percentage");
+        app.maybe_flush_debounced(Instant::now() + Duration::from_millis(450));
+        assert_eq!(ViewState::load_from(&app.data_dir.join(crate::view_state::FILE_NAME)).zoom(&key), Some(remembered));
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 

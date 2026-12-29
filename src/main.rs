@@ -32,6 +32,7 @@ mod title_bar;
 mod toc;
 mod ui_kit;
 mod util;
+mod view_state;
 mod zip;
 
 use std::path::PathBuf;
