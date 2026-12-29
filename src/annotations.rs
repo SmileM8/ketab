@@ -31,6 +31,85 @@ const STORE_VERSION: u32 = 1;
 /// file was replaced by something unexpected.
 const MAX_STORE_BYTES: u64 = 16 * 1024 * 1024;
 
+/// A highlight in a reflowable EPUB, anchored to the book's canonical source
+/// words rather than to screen positions. Both ends are half-open
+/// `(word, character offset)` positions in the logical reading order, so the
+/// same highlight survives font, size, spacing and mode changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpubHighlightRange {
+    pub start_word: u32,
+    pub start_offset: u32,
+    pub end_word: u32,
+    pub end_offset: u32,
+}
+
+impl EpubHighlightRange {
+    /// True for a non-empty range in logical reading order.
+    pub fn is_valid(&self) -> bool {
+        (self.start_word, self.start_offset) < (self.end_word, self.end_offset)
+    }
+}
+
+/// One highlighted line or run on a PDF page, in display-page coordinates.
+/// Rendering maps it through the pane's screen rectangle, so it follows every
+/// zoom in single-page, continuous and multi-page views.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PdfHighlightRect {
+    pub page: u32,
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+}
+
+impl PdfHighlightRect {
+    fn sanitize(&mut self) -> bool {
+        if !(self.x0.is_finite() && self.y0.is_finite() && self.x1.is_finite() && self.y1.is_finite()) {
+            return false;
+        }
+        self.x0 = self.x0.clamp(0.0, 1.0);
+        self.x1 = self.x1.clamp(0.0, 1.0);
+        self.y0 = self.y0.clamp(0.0, 1.0);
+        self.y1 = self.y1.clamp(0.0, 1.0);
+        self.x1 > self.x0 && self.y1 > self.y0
+    }
+}
+
+/// What a persistent highlight is attached to.
+///
+/// EPUB highlights are semantic and resolve again after every reflow. PDF
+/// highlights are page-space rectangles because a fixed PDF has no reflow;
+/// coordinates are normalized to `0..=1` on each page so they remain valid at
+/// any zoom and on any display size.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HighlightAnchor {
+    Epub(EpubHighlightRange),
+    Pdf { rects: Vec<PdfHighlightRect> },
+}
+
+impl HighlightAnchor {
+    fn sanitize(&mut self) -> bool {
+        match self {
+            HighlightAnchor::Epub(range) => range.is_valid(),
+            HighlightAnchor::Pdf { rects } => {
+                rects.retain_mut(PdfHighlightRect::sanitize);
+                !rects.is_empty()
+            }
+        }
+    }
+}
+
+/// A user-drawn text highlight: a chosen RGB colour over a document anchor.
+/// The colour is stored without alpha; rendering applies a translucent wash
+/// so the text underneath always stays readable in light and dark themes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Highlight {
+    pub id: u64,
+    pub color: [u8; 3],
+    pub anchor: HighlightAnchor,
+}
+
 /// Notes and bookmarks belonging to one document.
 ///
 /// Pages are zero-based indices into the document's page list. Notes are kept
@@ -53,11 +132,19 @@ pub struct DocAnnotations {
     pub note_contexts: BTreeMap<usize, MarkContext>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub bookmark_contexts: BTreeMap<usize, MarkContext>,
+    /// Colour highlights in creation order. Additive: files written before
+    /// highlighting existed simply have no `highlights` key.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<Highlight>,
 }
 
 impl DocAnnotations {
     fn is_empty(&self) -> bool {
-        self.notes.is_empty() && self.bookmarks.is_empty() && self.note_contexts.is_empty() && self.bookmark_contexts.is_empty()
+        self.notes.is_empty()
+            && self.bookmarks.is_empty()
+            && self.note_contexts.is_empty()
+            && self.bookmark_contexts.is_empty()
+            && self.highlights.is_empty()
     }
 }
 
@@ -460,6 +547,64 @@ impl AnnotationStore {
         self.documents.get(key).map(|doc| doc.bookmarks.iter().copied().collect()).unwrap_or_default()
     }
 
+    /// All persistent colour highlights for `key`, in creation order.
+    /// Later highlights paint on top of earlier ones.
+    pub fn highlights(&self, key: &str) -> &[Highlight] {
+        self.documents.get(key).map(|doc| doc.highlights.as_slice()).unwrap_or(&[])
+    }
+
+    /// Highlight the anchored text in `color` (RGB).
+    ///
+    /// Drawing over the exact same anchor updates that highlight's colour
+    /// instead of stacking an identical copy; partially overlapping ranges
+    /// remain separate so each can be recoloured or removed on its own.
+    /// Returns `(id, changed)`. Invalid anchors are ignored and return
+    /// `(0, false)`.
+    pub fn add_highlight(&mut self, key: &str, anchor: HighlightAnchor, color: [u8; 3]) -> (u64, bool) {
+        let mut anchor = anchor;
+        if !anchor.sanitize() {
+            return (0, false);
+        }
+        let doc = self.documents.entry(key.to_owned()).or_default();
+        if let Some(existing) = doc.highlights.iter_mut().find(|h| h.anchor == anchor) {
+            if existing.color == color {
+                return (existing.id, false);
+            }
+            existing.color = color;
+            return (existing.id, true);
+        }
+        let next = doc.highlights.iter().map(|h| h.id).max().unwrap_or(0).saturating_add(1).max(1);
+        doc.highlights.push(Highlight { id: next, color, anchor });
+        (next, true)
+    }
+
+    /// Recolour one highlight. Returns `true` only when the colour changed.
+    pub fn recolor_highlight(&mut self, key: &str, id: u64, color: [u8; 3]) -> bool {
+        let Some(highlight) = self.documents.get_mut(key).and_then(|d| d.highlights.iter_mut().find(|h| h.id == id)) else {
+            return false;
+        };
+        if highlight.color == color {
+            return false;
+        }
+        highlight.color = color;
+        true
+    }
+
+    /// Remove one highlight. Returns `true` when it existed. The document
+    /// entry is dropped once it has neither notes, bookmarks nor highlights.
+    pub fn remove_highlight(&mut self, key: &str, id: u64) -> bool {
+        let Some(doc) = self.documents.get_mut(key) else { return false };
+        let before = doc.highlights.len();
+        doc.highlights.retain(|h| h.id != id);
+        if doc.highlights.len() == before {
+            return false;
+        }
+        if doc.is_empty() {
+            self.documents.remove(key);
+        }
+        true
+    }
+
     /// Remove the note on `page` and its saved context. Returns `true` when
     /// anything was removed; drops the document entry once nothing is left.
     fn remove_note_entry(&mut self, key: &str, page: usize) -> bool {
@@ -501,13 +646,25 @@ impl AnnotationStore {
             self.version = STORE_VERSION;
         }
         for doc in self.documents.values_mut() {
-            let DocAnnotations { notes, bookmarks, note_contexts, bookmark_contexts } = doc;
+            let DocAnnotations { notes, bookmarks, note_contexts, bookmark_contexts, highlights } = doc;
             notes.retain(|_, text| !text.trim().is_empty());
             for context in note_contexts.values_mut().chain(bookmark_contexts.values_mut()) {
                 context.sanitize();
             }
             note_contexts.retain(|page, context| notes.contains_key(page) && !context.is_empty());
             bookmark_contexts.retain(|page, context| bookmarks.contains(page) && !context.is_empty());
+            highlights.retain_mut(|h| h.anchor.sanitize());
+            // Ids identify a highlight for recolouring/removal. Repair zero or
+            // duplicate ids from hand-edited files while preserving order.
+            let mut next_id = highlights.iter().map(|h| h.id).max().unwrap_or(0).saturating_add(1).max(1);
+            let mut seen = BTreeSet::new();
+            for h in highlights.iter_mut() {
+                if h.id == 0 || !seen.insert(h.id) {
+                    h.id = next_id;
+                    next_id = next_id.saturating_add(1);
+                    seen.insert(h.id);
+                }
+            }
         }
         self.documents.retain(|_, doc| !doc.is_empty());
     }
@@ -1450,5 +1607,136 @@ mod tests {
         assert!(reread.note_context("raw", 5).is_none());
         assert!(reread.bookmark_context("raw", 0).is_none());
         assert_eq!(reread.bookmarks("raw"), vec![0]);
+    }
+
+    fn epub_highlight(start: u32, end: u32) -> HighlightAnchor {
+        HighlightAnchor::Epub(EpubHighlightRange { start_word: start, start_offset: 0, end_word: end, end_offset: 1 })
+    }
+
+    #[test]
+    fn highlights_are_recolourable_removable_and_roundtrip_without_touching_other_marks() {
+        let dir = TempDir::new("highlights");
+        let path = dir.file("annotations.json");
+        let mut store = AnnotationStore::load_from(&path);
+        assert!(store.highlights("book").is_empty());
+        assert!(store.set_note("book", 1, "Keep this note"));
+        assert!(store.toggle_bookmark("book", 2));
+
+        let (amber_id, changed) = store.add_highlight("book", epub_highlight(3, 5), [255, 196, 0]);
+        assert!(changed);
+        assert!(amber_id >= 1);
+        let (green_id, changed) = store.add_highlight("book", epub_highlight(8, 9), [42, 190, 120]);
+        assert!(changed);
+        assert_ne!(amber_id, green_id);
+
+        // Drawing over the same anchor recolours it; it never stacks a duplicate.
+        let (same_id, changed) = store.add_highlight("book", epub_highlight(3, 5), [255, 120, 190]);
+        assert_eq!(same_id, amber_id);
+        assert!(changed);
+        assert_eq!(store.highlights("book").len(), 2);
+        assert_eq!(store.highlights("book")[0].color, [255, 120, 190]);
+        let (_, changed) = store.add_highlight("book", epub_highlight(3, 5), [255, 120, 190]);
+        assert!(!changed, "same range and colour is already stored");
+
+        // Partial overlaps remain independent highlights.
+        let (overlap_id, _) = store.add_highlight("book", epub_highlight(4, 7), [80, 150, 255]);
+        assert_ne!(overlap_id, amber_id);
+        assert_eq!(store.highlights("book").len(), 3);
+        assert!(store.recolor_highlight("book", green_id, [20, 20, 220]));
+        assert!(!store.recolor_highlight("book", green_id, [20, 20, 220]));
+        assert!(!store.recolor_highlight("book", 9999, [0, 0, 0]));
+
+        store.save_to(&path).unwrap();
+        let loaded = AnnotationStore::load_from(&path);
+        assert_eq!(loaded, store);
+        assert_eq!(loaded.note("book", 1), "Keep this note");
+        assert!(loaded.is_bookmarked("book", 2));
+        assert_eq!(loaded.highlights("book").len(), 3);
+        let raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(raw["documents"]["book"]["highlights"][0]["anchor"]["kind"], "epub");
+        assert_eq!(raw["documents"]["book"]["highlights"][0]["color"], serde_json::json!([255, 120, 190]));
+
+        assert!(store.remove_highlight("book", overlap_id));
+        assert!(!store.remove_highlight("book", overlap_id));
+        assert_eq!(store.highlights("book").len(), 2);
+        // Removing highlights never damages notes/bookmarks on the same document.
+        store.remove_highlight("book", amber_id);
+        store.remove_highlight("book", green_id);
+        assert!(store.highlights("book").is_empty());
+        assert!(store.doc("book").is_some());
+        assert_eq!(store.note("book", 1), "Keep this note");
+        assert!(store.is_bookmarked("book", 2));
+
+        let (solo, _) = store.add_highlight("only-highlight", epub_highlight(0, 1), [1, 2, 3]);
+        assert!(store.doc("only-highlight").is_some());
+        assert!(store.remove_highlight("only-highlight", solo));
+        assert!(store.doc("only-highlight").is_none(), "last mark removes the empty document entry");
+    }
+
+    #[test]
+    fn highlight_persistence_is_additive_tolerant_and_sanitizes_pdf_rects() {
+        let dir = TempDir::new("highlight-sanitize");
+        let path = dir.file("annotations.json");
+        // A legacy file has no `highlights`; old notes remain intact.
+        fs::write(&path, r#"{"version":1,"documents":{"old":{"notes":{"0":"Still here"}}}}"#).unwrap();
+        let legacy = AnnotationStore::load_from(&path);
+        assert_eq!(legacy.note("old", 0), "Still here");
+        assert!(legacy.highlights("old").is_empty());
+
+        let mut store = AnnotationStore::default();
+        let pdf_anchor = HighlightAnchor::Pdf {
+            rects: vec![
+                PdfHighlightRect { page: 0, x0: 0.1, y0: 0.2, x1: 0.5, y1: 0.25 },
+                PdfHighlightRect { page: 1, x0: 0.15, y0: 0.4, x1: 0.85, y1: 0.45 },
+            ],
+        };
+        let (id, changed) = store.add_highlight("pdf", pdf_anchor.clone(), [255, 230, 80]);
+        assert!(changed && id >= 1);
+        // Out-of-bounds finite rectangles are normalized; malformed anchors rejected.
+        let bad = HighlightAnchor::Pdf { rects: vec![PdfHighlightRect { page: 0, x0: f32::NAN, y0: 0.0, x1: 1.0, y1: 1.0 }] };
+        assert_eq!(store.add_highlight("pdf", bad, [255, 255, 255]), (0, false));
+        let empty_range = HighlightAnchor::Epub(EpubHighlightRange { start_word: 5, start_offset: 2, end_word: 5, end_offset: 2 });
+        assert_eq!(store.add_highlight("pdf", empty_range, [255, 255, 255]), (0, false));
+        let mut hand = AnnotationStore::default();
+        hand.documents.insert(
+            "pdf".into(),
+            DocAnnotations {
+                highlights: vec![
+                    Highlight {
+                        id: 0,
+                        color: [10, 20, 30],
+                        anchor: HighlightAnchor::Pdf {
+                            rects: vec![
+                                PdfHighlightRect { page: 0, x0: -0.2, y0: 0.2, x1: 1.3, y1: 0.4 },
+                                PdfHighlightRect { page: 0, x0: 0.5, y0: 0.3, x1: 0.5, y1: 0.4 },
+                            ],
+                        },
+                    },
+                    Highlight { id: 0, color: [1, 2, 3], anchor: epub_highlight(1, 2) },
+                    Highlight {
+                        id: 0,
+                        color: [4, 5, 6],
+                        anchor: HighlightAnchor::Epub(EpubHighlightRange { start_word: 2, start_offset: 1, end_word: 2, end_offset: 1 }),
+                    },
+                ],
+                ..DocAnnotations::default()
+            },
+        );
+        let encoded = serde_json::to_vec(&hand).unwrap();
+        fs::write(&path, encoded).unwrap();
+        let repaired = AnnotationStore::load_from(&path);
+        let hs = repaired.highlights("pdf");
+        assert_eq!(hs.len(), 2, "zero-length EPUB range and degenerate PDF rect anchor dropped");
+        assert_eq!((hs[0].id, hs[1].id), (1, 2), "zero/duplicate ids repaired uniquely");
+        if let HighlightAnchor::Pdf { rects } = &hs[0].anchor {
+            assert_eq!(rects.len(), 1);
+            assert_eq!((rects[0].x0, rects[0].x1), (0.0, 1.0));
+        } else {
+            panic!("expected PDF anchor");
+        }
+        assert_eq!(store.highlights("pdf"), &[Highlight { id, color: [255, 230, 80], anchor: pdf_anchor }]);
+        // Save/load is stable and an empty highlights list leaves no clutter in JSON.
+        let dump = serde_json::to_value(DocAnnotations::default()).unwrap();
+        assert!(dump.get("highlights").is_none());
     }
 }

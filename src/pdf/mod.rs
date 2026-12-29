@@ -172,6 +172,21 @@ pub struct Pdf {
     texts: std::sync::Mutex<crate::util::Cache<usize, Arc<PageText>>>,
 }
 
+/// One selectable/extractable word on a PDF page.
+///
+/// `line` is the index of the visual line in the page's extracted reading
+/// order; words are returned line by line, left-to-right/top-to-bottom as
+/// laid out. `rects` are ink/advance boxes in display page coordinates (the
+/// same units as [`Pdf::page_size`]), split where one word is drawn from
+/// several text runs so inferred spaces between runs are never covered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PdfWord {
+    #[allow(dead_code)]
+    pub line: usize,
+    pub text: String,
+    pub rects: Vec<[f32; 4]>,
+}
+
 impl Pdf {
     pub fn open(path: &std::path::Path) -> Result<Pdf, String> {
         let doc = Arc::new(Doc::open(path)?);
@@ -254,6 +269,63 @@ impl Pdf {
             text.find_hits(&needle, page, &mut hits);
         }
         hits
+    }
+
+    /// Words with page-space geometry for user text selection and persistent
+    /// highlights. Empty for pages with no decodable/extractable text. This
+    /// uses the same reading-order line assembly and character boxes as text
+    /// search, so selecting highlighted words always yields the searched text.
+    pub fn words(&self, index: usize) -> Vec<PdfWord> {
+        let Some(page) = self.page_search_text(index) else { return Vec::new() };
+        let mut out = Vec::new();
+        for (line_no, line) in page.lines.iter().enumerate() {
+            let chars: Vec<char> = line.text.chars().collect();
+            let mut i = 0usize;
+            while i < chars.len() {
+                if chars[i].is_whitespace() {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < chars.len() && !chars[i].is_whitespace() {
+                    i += 1;
+                }
+                let end = i;
+                let mut rects = Vec::new();
+                let mut owner = u32::MAX;
+                let mut acc: Option<Rect> = None;
+                let flush = |owner: u32, acc: &mut Option<Rect>, rects: &mut Vec<[f32; 4]>| {
+                    if owner == u32::MAX {
+                        return;
+                    }
+                    let r = acc.take().or_else(|| page.span_rects.get(owner as usize).map(|b| Rect::new(b[0], b[1], b[2], b[3])));
+                    if let Some(r) = r {
+                        if !r.is_empty() && r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite() {
+                            rects.push([r.x0, r.y0, r.x1, r.y1]);
+                        }
+                    }
+                };
+                for k in start..end {
+                    let o = line.owners.get(k).copied().unwrap_or(u32::MAX);
+                    if o != owner {
+                        flush(owner, &mut acc, &mut rects);
+                        owner = o;
+                    }
+                    if let Some(b) = line.rects.get(k).copied().flatten() {
+                        let r = Rect::new(b[0], b[1], b[2], b[3]);
+                        acc = Some(match acc {
+                            Some(a) => Rect::new(a.x0.min(r.x0), a.y0.min(r.y0), a.x1.max(r.x1), a.y1.max(r.y1)),
+                            None => r,
+                        });
+                    }
+                }
+                flush(owner, &mut acc, &mut rects);
+                if !rects.is_empty() {
+                    out.push(PdfWord { line: line_no, text: chars[start..end].iter().collect(), rects });
+                }
+            }
+        }
+        out
     }
 
     fn page_search_text(&self, index: usize) -> Option<Arc<PageText>> {
@@ -1849,6 +1921,41 @@ BT /T3 12 Tf 72 660 Td (Hidden) Tj ET\n";
         assert!(pdf.search("anything").is_empty());
         // Out-of-range page text is empty rather than panicking.
         assert!(pdf.page_text(99).is_empty());
+    }
+
+    #[test]
+    fn words_expose_ordered_text_and_page_geometry_for_selection() {
+        let pdf = pdf_from_bytes(build_pdf(&[
+            b"BT /F1 12 Tf 72 720 Td (Hello, bright world!) Tj 0 -20 Td (Second line.) Tj ET",
+            b"BT /F1 12 Tf 72 720 Td (Page two words) Tj ET",
+        ]));
+        let first = pdf.words(0);
+        let texts: Vec<&str> = first.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(texts, vec!["Hello,", "bright", "world!", "Second", "line."], "{first:#?}");
+        assert_eq!(first[0].line, first[1].line);
+        assert_eq!(first[4].line, first[3].line, "both words of the second visual line share its line id");
+        assert!(first[3].line > first[0].line, "second baseline is a new visual line");
+        for word in &first {
+            assert!(!word.rects.is_empty(), "each selectable word has geometry: {word:?}");
+            for r in &word.rects {
+                assert!(r[0] >= 0.0 && r[1] >= 0.0 && r[2] <= 612.0 && r[3] <= 792.0 && r[2] > r[0] && r[3] > r[1], "{word:?}");
+            }
+        }
+        // Words advance left-to-right on a line and never swap logical order.
+        let first_line: Vec<_> = first.iter().filter(|w| w.line == first[0].line).collect();
+        for pair in first_line.windows(2) {
+            assert!(pair[0].rects[0][0] < pair[1].rects[0][0], "{pair:?}");
+        }
+        // Vertically the next line is below the first in top-left display space.
+        assert!(first[3].rects[0][1] > first[0].rects[0][1]);
+        assert_eq!(pdf.words(1).iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), vec!["Page", "two", "words"]);
+        // The drawing location of "Hello," maps inside its returned box.
+        let r = first[0].rects[0];
+        assert!(r[0] <= 72.5 && r[2] >= 80.0, "word starts near the text origin: {r:?}");
+        assert!(pdf.words(99).is_empty());
+        // Image-only/empty content has no selectable words.
+        let blank = pdf_from_bytes(build_pdf(&[b"q Q"]));
+        assert!(blank.words(0).is_empty());
     }
 
     // -- table of contents --------------------------------------------------
