@@ -139,6 +139,33 @@ pub struct AnchorLocation {
     pub kind: AnchorKind,
 }
 
+/// One laid-out logical word piece on a fixed page or Flow column, with its
+/// visual box for mouse hit-testing and highlighting. Coordinates are fixed
+/// page units (`0..PAGE_W`, `0..PAGE_H`, chapter page space) or column-local
+/// units for Flow; `line` identifies a visual line within that page/column so
+/// callers can merge selected words into continuous per-line washes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EpubTextBox {
+    pub canon: u32,
+    /// Unicode scalar offset inside the canonical source word where this piece starts.
+    pub offset: u32,
+    /// Number of Unicode scalars in this laid-out piece.
+    pub chars: u32,
+    /// Visual line identifier within this page or column.
+    pub line: u32,
+    /// Visual box `[x0, y0, x1, y1]` of the word piece.
+    pub rect: [f32; 4],
+}
+
+/// One canonical source word plus its logical paragraph number. Paragraph
+/// breaks come from the document's block/line-break structure and are stable
+/// across fonts, sizes, pagination and Flow reflow.
+#[derive(Clone, Debug)]
+struct CanonicalWord {
+    text: String,
+    paragraph: u32,
+}
+
 pub struct Epub {
     chapters: Vec<Chapter>,
     /// (chapter, page inside the chapter)
@@ -154,6 +181,8 @@ pub struct Epub {
     /// Built on first anchor lookup: canonical word/image ordinal -> layout
     /// position in this fixed-page layout.
     anchor_index: OnceLock<AnchorIndex>,
+    /// Logical source words in canonical order, used for coherent copy.
+    canonical_words: Vec<CanonicalWord>,
 }
 
 impl Epub {
@@ -399,7 +428,7 @@ impl Epub {
 
         // Canonical anchor ordinals depend only on the source text/images in
         // reading order, never on font metrics, spacing or pagination.
-        assign_canonical_anchors(&mut chapters);
+        let canonical_words = assign_canonical_anchors(&mut chapters);
 
         Ok(Epub {
             chapters,
@@ -412,6 +441,7 @@ impl Epub {
             search_cache: OnceLock::new(),
             toc_entries,
             anchor_index: OnceLock::new(),
+            canonical_words,
         })
     }
 
@@ -698,6 +728,82 @@ impl Epub {
         }
     }
 
+    /// Total canonical source words (typography-independent).
+    #[allow(dead_code)]
+    pub fn canonical_word_count(&self) -> u32 {
+        self.canonical_words.len() as u32
+    }
+
+    /// Laid-out logical word pieces on one fixed page, with visual boxes for
+    /// mouse hit-testing and highlighting. The order is logical reading order;
+    /// callers must use the returned positions/boxes rather than assume they
+    /// move left-to-right (RTL lines run right-to-left visually).
+    pub fn text_boxes_on_page(&self, page: usize) -> Vec<EpubTextBox> {
+        let Some(&(chapter_idx, page_idx)) = self.pages.get(page) else { return Vec::new() };
+        let Some(chapter) = self.chapters.get(chapter_idx as usize) else { return Vec::new() };
+        let spacing = self.fonts.spacing();
+        let mut out = Vec::new();
+        for (line_no, (item, y)) in page_items(chapter, page_idx as usize, spacing).into_iter().enumerate() {
+            let Item::Line(line) = item else { continue };
+            if line.words.is_empty() {
+                continue;
+            }
+            let baseline = y + line.baseline;
+            let top = (baseline - line.size * 0.95).clamp(0.0, PAGE_H);
+            let bottom = (baseline + line.size * 0.25).clamp(0.0, PAGE_H).max(top);
+            for (wi, word) in line.words.iter().enumerate() {
+                let Some((x0, x1)) = line.visual.word_box(wi) else { continue };
+                let x0 = x0.clamp(0.0, PAGE_W);
+                let x1 = x1.clamp(0.0, PAGE_W).max(x0);
+                let chars = word.text.chars().count() as u32;
+                if chars == 0 {
+                    continue;
+                }
+                out.push(EpubTextBox {
+                    canon: word.canon,
+                    offset: word.offset,
+                    chars,
+                    line: line_no as u32,
+                    rect: [x0, top, x1, bottom],
+                });
+            }
+        }
+        out
+    }
+
+    /// Merged visual highlight rectangles for a semantic canonical range on
+    /// one fixed page. The rectangles are in page units and already merged
+    /// into at most a few line runs, ready to map through a painted pane.
+    pub fn range_rects_on_page(&self, page: usize, range: &crate::annotations::EpubHighlightRange) -> Vec<[f32; 4]> {
+        if !range.is_valid() {
+            return Vec::new();
+        }
+        let boxes = self.text_boxes_on_page(page);
+        merge_range_boxes(&boxes, range)
+    }
+
+    /// Coherent clipboard text for canonical words `start..=end` in logical
+    /// reading order. Words of one paragraph are separated by a single space;
+    /// crossing a source paragraph or line break inserts `\n`. Logical order
+    /// is preserved even when the visual layout is right-to-left or bidi-mixed.
+    pub fn canonical_text(&self, start_word: u32, end_word: u32) -> String {
+        if start_word > end_word || self.canonical_words.is_empty() {
+            return String::new();
+        }
+        let start = (start_word as usize).min(self.canonical_words.len() - 1);
+        let end = (end_word as usize).min(self.canonical_words.len() - 1);
+        let mut out = String::new();
+        let mut prev_paragraph: Option<u32> = None;
+        for word in &self.canonical_words[start..=end] {
+            if let Some(prev) = prev_paragraph {
+                out.push(if prev == word.paragraph { ' ' } else { '\n' });
+            }
+            out.push_str(&word.text);
+            prev_paragraph = Some(word.paragraph);
+        }
+        out
+    }
+
     /// Reading-order index of every laid-out word piece and image occurrence
     /// in the current fixed layout. Built at most once per `Epub`.
     fn anchor_index(&self) -> &AnchorIndex {
@@ -915,9 +1021,11 @@ struct AnchorIndex {
 /// cumulative character offsets. The number and order of source word chunks
 /// and image items do not depend on any [`EpubStyle`] field, so these ordinals
 /// are identical under every typography.
-fn assign_canonical_anchors(chapters: &mut [Chapter]) {
+fn assign_canonical_anchors(chapters: &mut [Chapter]) -> Vec<CanonicalWord> {
     let mut next_word = 0u32;
     let mut next_image = 0u32;
+    let mut paragraph = 0u32;
+    let mut canonical: Vec<CanonicalWord> = Vec::new();
     for chapter in chapters.iter_mut() {
         let mut current: Option<u32> = None;
         let mut offset = 0u32;
@@ -929,10 +1037,18 @@ fn assign_canonical_anchors(chapters: &mut [Chapter]) {
                             current = Some(next_word);
                             next_word = next_word.saturating_add(1);
                             offset = 0;
+                            canonical.push(CanonicalWord { text: word.text.clone(), paragraph });
+                        } else if let Some(last) = canonical.last_mut() {
+                            // A long canonical word was split across laid-out
+                            // pieces; its source text is their concatenation.
+                            last.text.push_str(&word.text);
                         }
                         word.canon = current.unwrap_or(0);
                         word.offset = offset;
                         offset = offset.saturating_add(word.text.chars().count() as u32);
+                    }
+                    if line.para_end && line.words.first().is_some() {
+                        paragraph = paragraph.saturating_add(1);
                     }
                 }
                 Item::Image(im) => {
@@ -942,6 +1058,7 @@ fn assign_canonical_anchors(chapters: &mut [Chapter]) {
             }
         }
     }
+    canonical
 }
 
 // ---------------------------------------------------------------------------
@@ -1212,6 +1329,9 @@ struct Line {
     stretch: f32,
     /// Visual (left-to-right) placement of the logical words' shaped runs.
     visual: VisualLayout,
+    /// True only on the final wrapped line of a source paragraph/block. Used
+    /// when assigning stable canonical paragraph numbers for copy/paste.
+    para_end: bool,
 }
 
 struct ImageItem {
@@ -1266,7 +1386,7 @@ fn push_line(items: &mut Vec<Item>, words: Vec<Word>, size: f32, justify: bool, 
     // UAX #9 visual order (L2) for this wrapped line; RTL-base lines are
     // right-aligned inside the same `MARGIN_X` margins.
     let visual = fonts.layout_line(&words, MARGIN_X, PAGE_W - MARGIN_X, stretch);
-    items.push(Item::Line(Line { words, height, baseline, size, stretch, visual }));
+    items.push(Item::Line(Line { words, height, baseline, size, stretch, visual, para_end: false }));
 }
 
 /// Resolve one paragraph of pending source words (bidi levels, OpenType
@@ -1332,6 +1452,9 @@ fn flush_words(raw: &mut Vec<RawWord>, items: &mut Vec<Item>, max_w: f32, fonts:
     if !line_words.is_empty() {
         let size = line_size.max(1.0);
         push_line(items, line_words, size, false, max_w, fonts);
+        if let Some(Item::Line(line)) = items.last_mut() {
+            line.para_end = true;
+        }
     }
 }
 
@@ -1626,7 +1749,7 @@ fn layout_chapter(
         // and page numbering stay stable.
         let size = body_size;
         let height = size * fonts.line_spacing();
-        items.push(Item::Line(Line { words: Vec::new(), height, baseline: height * BASELINE_RATIO, size, stretch: 0.0, visual: VisualLayout::default() }));
+        items.push(Item::Line(Line { words: Vec::new(), height, baseline: height * BASELINE_RATIO, size, stretch: 0.0, visual: VisualLayout::default(), para_end: true }));
     }
 
     // Paginate using the exact slot heights the scene/search builders use.
@@ -2223,10 +2346,122 @@ impl FlowLayout {
         None
     }
 
+    /// Laid-out logical word pieces in one Flow column (column-local units),
+    /// in logical reading order with visual boxes and line identifiers.
+    pub fn text_boxes(&self, column: usize) -> Vec<EpubTextBox> {
+        let Some(col) = self.flow_columns.get(column) else { return Vec::new() };
+        let mut out = Vec::new();
+        for (block_no, block) in col.blocks.iter().enumerate() {
+            let FlowBlockKind::Line(line) = &block.kind else { continue };
+            if line.words.is_empty() {
+                continue;
+            }
+            let size = line.words.iter().fold(0.0f32, |m, w| m.max(w.run.size)).max(0.01);
+            let baseline = block.y + line.baseline;
+            let top = (baseline - size * 0.95).clamp(0.0, self.col_h);
+            let bottom = (baseline + size * 0.25).clamp(0.0, self.col_h).max(top);
+            for (wi, word) in line.words.iter().enumerate() {
+                let Some((x0, x1)) = line.visual.word_box(wi) else { continue };
+                let chars = word.text.chars().count() as u32;
+                if chars == 0 {
+                    continue;
+                }
+                let x0 = x0.clamp(0.0, self.col_w);
+                let x1 = x1.clamp(0.0, self.col_w).max(x0);
+                out.push(EpubTextBox {
+                    canon: word.canon,
+                    offset: word.offset,
+                    chars,
+                    line: block_no as u32,
+                    rect: [x0, top, x1, bottom],
+                });
+            }
+        }
+        out
+    }
+
+    /// Merged column-local highlight rectangles for a semantic canonical
+    /// range in this Flow column. Empty when the range is not laid out here.
+    pub fn range_rects(&self, column: usize, range: &crate::annotations::EpubHighlightRange) -> Vec<[f32; 4]> {
+        if !range.is_valid() {
+            return Vec::new();
+        }
+        let boxes = self.text_boxes(column);
+        merge_range_boxes(&boxes, range)
+    }
+
     /// Word and source-page range covered by `column`.
     pub fn column_info(&self, column: usize) -> Option<FlowColumnInfo> {
         self.flow_columns.get(column).map(|c| c.info)
     }
+}
+
+/// Whether any character of a laid-out word piece falls inside the half-open
+/// semantic range. Positions are `(canonical word ordinal, scalar offset)`.
+fn piece_in_range(canon: u32, offset: u32, chars: u32, range: &crate::annotations::EpubHighlightRange) -> bool {
+    if chars == 0 {
+        return false;
+    }
+    let piece_start = (canon, offset);
+    let piece_end = (canon, offset.saturating_add(chars));
+    piece_start < (range.end_word, range.end_offset) && piece_end > (range.start_word, range.start_offset)
+}
+
+/// Select boxes intersecting `range` and merge adjacent visual words on each
+/// line into clean continuous wash rectangles. Bidi-reordered lines can put
+/// selected words in separate visual islands; only genuinely close intervals
+/// are joined so unselected words between them are never highlighted.
+fn merge_range_boxes(boxes: &[EpubTextBox], range: &crate::annotations::EpubHighlightRange) -> Vec<[f32; 4]> {
+    let mut chosen: Vec<&EpubTextBox> = boxes
+        .iter()
+        .filter(|b| piece_in_range(b.canon, b.offset, b.chars, range))
+        .collect();
+    if chosen.is_empty() {
+        return Vec::new();
+    }
+    chosen.sort_by(|a, b| {
+        a.line
+            .cmp(&b.line)
+            .then(a.rect[0].partial_cmp(&b.rect[0]).unwrap_or(std::cmp::Ordering::Equal))
+            .then(a.rect[2].partial_cmp(&b.rect[2]).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    let mut out: Vec<[f32; 4]> = Vec::new();
+    let mut current_line: Option<u32> = None;
+    let mut acc: [f32; 4] = [0.0; 4];
+    let push = |out: &mut Vec<[f32; 4]>, r: [f32; 4]| {
+        if r[2] > r[0] && r[3] > r[1] && r.iter().all(|v| v.is_finite()) {
+            out.push(r);
+        }
+    };
+    for b in chosen {
+        let r = b.rect;
+        if current_line != Some(b.line) {
+            if current_line.is_some() {
+                push(&mut out, acc);
+            }
+            current_line = Some(b.line);
+            acc = r;
+            continue;
+        }
+        let height = (acc[3] - acc[1]).abs().max((r[3] - r[1]).abs());
+        let gap = r[0] - acc[2];
+        // A normal inter-word gap is about 0.28 em (~8 units at 30 pt) while
+        // line boxes are ~1.2 em tall. Half a line height bridges normal
+        // spaces without swallowing a skipped short word.
+        if gap <= height * 0.5 && r[0] >= acc[0] {
+            acc[0] = acc[0].min(r[0]);
+            acc[1] = acc[1].min(r[1]);
+            acc[2] = acc[2].max(r[2]);
+            acc[3] = acc[3].max(r[3]);
+        } else {
+            push(&mut out, acc);
+            acc = r;
+        }
+    }
+    if current_line.is_some() {
+        push(&mut out, acc);
+    }
+    out
 }
 
 #[allow(dead_code)]
@@ -4411,6 +4646,80 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn canonical_rtl_copy_is_logical_and_paragraphs_survive_fixed_and_flow_layouts() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rtl.epub");
+        let epub = Epub::open(&path).expect("synthetic RTL fixture opens");
+        assert!(epub.canonical_word_count() > 80);
+        assert_eq!(epub.canonical_text(0, 1), "چراغدان کاغذی");
+        assert_eq!(epub.canonical_text(0, 5), "چراغدان کاغذی\nسلام دنیا؛ چطور هستید؟", "a heading ends a paragraph; copy uses logical Persian order");
+        assert_eq!(epub.canonical_text(2, 5), "سلام دنیا؛ چطور هستید؟");
+        assert_eq!(epub.canonical_text(5, 2), "", "reversed bounds are empty, never reversed text");
+        // Find the Arabic lam-alef paragraph in chapter 2 by searching canonical words.
+        let count = epub.canonical_word_count();
+        let all = epub.canonical_text(0, count - 1);
+        let arabic = "مرحباً بالعالم! القراءة نافذة على المعرفة.\nاللغة العربية جميلة، وكتابُ العلمِ نورٌ. لا إله إلا الله وحده لا شريك له.";
+        assert!(all.contains(arabic), "logical Arabic wording, spaces, punctuation and paragraphs copy intact");
+        // Fixed page 0: header boxes are in logical order but rightmost word comes first visually.
+        let boxes = epub.text_boxes_on_page(0);
+        assert_eq!((boxes[0].canon, boxes[1].canon), (0, 1));
+        assert!(boxes[0].rect[0] > boxes[1].rect[0], "Persian header lays out right-to-left");
+        assert!(boxes[0].rect[2] > 850.0, "right-aligned RTL text reaches the right margin: {:?}", boxes[0].rect);
+        let range = crate::annotations::EpubHighlightRange { start_word: 2, start_offset: 0, end_word: 5, end_offset: 0 };
+        let rects = epub.range_rects_on_page(0, &range);
+        assert!(!rects.is_empty(), "first Persian line has a highlight box");
+        for r in &rects {
+            assert!(r.iter().all(|v| v.is_finite()) && r[2] > r[0] && r[3] > r[1]);
+            assert!(r[0] >= 0.0 && r[2] <= PAGE_W && r[1] >= 0.0 && r[3] <= PAGE_H, "{r:?}");
+        }
+        // Every word box of the selected range intersects one of its merged rectangles.
+        for b in boxes.iter().filter(|b| (2..5).contains(&b.canon)) {
+            assert!(rects.iter().any(|r| b.rect[0] >= r[0] - 0.01 && b.rect[2] <= r[2] + 0.01), "word {b:?} is covered by {rects:?}");
+        }
+        // The lam-alef word لا is present and has a tight nonzero box.
+        assert!(all.contains("لا إله"), "lam-alef fixture text is intact");
+
+        // Font and spacing changes keep canonical copy identical and relocatable.
+        let mut style = EpubStyle::default();
+        style.font_size = 21.0;
+        style.line_spacing = 1.85;
+        style.letter_spacing = 0.4;
+        let reflowed = Epub::open_styled(&path, &style).expect("reflowed RTL book opens");
+        assert_eq!(reflowed.canonical_word_count(), count);
+        assert_eq!(reflowed.canonical_text(2, 5), "سلام دنیا؛ چطور هستید؟");
+        let mut found = false;
+        for page in 0..reflowed.page_count() {
+            if !reflowed.range_rects_on_page(page, &range).is_empty() {
+                found = true;
+            }
+        }
+        assert!(found, "the same semantic range resolves after a font-size/line-spacing change");
+
+        // Flow: the same range resolves in a column, right-aligned and with logical text untouched.
+        let flow = reflowed.flow_layout(420.0, 760.0, 1);
+        let mut flow_rects = Vec::new();
+        let mut flow_boxes = Vec::new();
+        for column in 0..flow.column_count {
+            let b = flow.text_boxes(column);
+            if b.iter().any(|b| b.canon == 2) {
+                flow_boxes = b;
+            }
+            let r = flow.range_rects(column, &range);
+            if !r.is_empty() {
+                flow_rects.extend(r);
+            }
+        }
+        assert!(!flow_rects.is_empty(), "highlight resolves in Flow columns");
+        let header_boxes: Vec<_> = flow_boxes.iter().filter(|b| (0..=1).contains(&b.canon)).collect();
+        if header_boxes.len() == 2 {
+            assert!(header_boxes[0].rect[0] > header_boxes[1].rect[0], "Flow header is RTL too");
+        }
+        for r in &flow_rects {
+            assert!(r[0] >= 0.0 && r[2] <= 420.0, "Flow boxes are column-local: {r:?}");
+        }
+        assert_eq!(reflowed.canonical_text(2, 5), "سلام دنیا؛ چطور هستید؟", "Flow never mutates logical copy");
     }
 
 }

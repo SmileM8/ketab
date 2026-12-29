@@ -8,12 +8,13 @@
 //! requested after a short settle delay, so zooming never blanks or flashes.
 
 use crate::annotations::{
-    doc_key as annotations_key, AnnotationStore, HighlightAnchor, MarkContext, PdfHighlightRect, SavedTypography,
+    doc_key as annotations_key, AnnotationStore, EpubHighlightRange, HighlightAnchor, MarkContext, PdfHighlightRect,
+    SavedTypography,
 };
 use crate::book::{is_book_ext, Document};
 use crate::controls::{self, Scrubber};
 use crate::doc_panel::{DocJump, DocPanelUi, JumpKind, PanelTab};
-use crate::epub::{EpubStyle, FlowLayout, FlowPos, FLOW_PAGE_BIT};
+use crate::epub::{EpubStyle, EpubTextBox, FlowLayout, FlowPos, FLOW_PAGE_BIT};
 use crate::font_download::{DownloadEvent, FontDownloads, StartOutcome};
 use crate::fonts::{self, ResolvedFonts};
 use crate::highlighter::{self, HighlighterUi};
@@ -417,16 +418,29 @@ struct PdfSelection {
     rects: Vec<[f32; 4]>,
 }
 
+/// Semantic text selection in a reflowable EPUB. Only canonical word ordinals
+/// are stored; rectangles are resolved from whichever fixed page or Flow
+/// column is being painted, so selection and highlights never depend on font
+/// metrics or on where line breaks happened.
+#[derive(Clone, Debug, PartialEq)]
+struct EpubSelection {
+    start_word: u32,
+    end_word: u32,
+    text: String,
+}
+
 /// The active text selection, in logical reading order.
 #[derive(Clone, Debug, PartialEq)]
 enum Selection {
     Pdf(PdfSelection),
+    Epub(EpubSelection),
 }
 
 impl Selection {
     fn text(&self) -> &str {
         match self {
             Selection::Pdf(sel) => &sel.text,
+            Selection::Epub(sel) => &sel.text,
         }
     }
 }
@@ -435,6 +449,7 @@ impl Selection {
 #[derive(Clone, Debug)]
 enum SelectionDrag {
     Pdf { page: usize, anchor_word: usize, pane: PagePane },
+    Epub { anchor_word: u32, pane: PagePane },
 }
 
 /// Nearest PDF word to a screen point, measured against its painted glyph
@@ -459,6 +474,32 @@ fn pdf_word_near(words: &[crate::pdf::PdfWord], pane: &PagePane, pw: f32, ph: f3
         }
         if d2.is_finite() && best.map_or(true, |(_, bd)| d2 < bd) {
             best = Some((i, d2));
+        }
+    }
+    best
+}
+
+/// Nearest EPUB word piece to a screen point, measured against its visual
+/// word box. Returns the canonical source-word ordinal and squared distance in
+/// screen points squared.
+fn epub_word_near(boxes: &[EpubTextBox], pane: &PagePane, cw: f32, ch: f32, pos: egui::Pos2) -> Option<(u32, f32)> {
+    if cw <= 0.0 || ch <= 0.0 || pane.screen.width() <= 0.0 || pane.screen.height() <= 0.0 {
+        return None;
+    }
+    let sx = pane.screen.width() / cw;
+    let sy = pane.screen.height() / ch;
+    let mut best: Option<(u32, f32)> = None;
+    for b in boxes {
+        let r = b.rect;
+        let x0 = pane.screen.min.x + r[0] * sx;
+        let x1 = pane.screen.min.x + r[2] * sx;
+        let y0 = pane.screen.min.y + r[1] * sy;
+        let y1 = pane.screen.min.y + r[3] * sy;
+        let dx = if pos.x < x0 { x0 - pos.x } else if pos.x > x1 { pos.x - x1 } else { 0.0 };
+        let dy = if pos.y < y0 { y0 - pos.y } else if pos.y > y1 { pos.y - y1 } else { 0.0 };
+        let d2 = dx * dx + dy * dy;
+        if d2.is_finite() && best.map_or(true, |(_, bd)| d2 < bd) {
+            best = Some((b.canon, d2));
         }
     }
     best
@@ -3339,27 +3380,52 @@ impl Ketab {
             }
             ctx.request_repaint();
         }
+        let ppp = ctx.pixels_per_point().max(0.1);
+        if response.drag_started() && !suppress {
+            if let Some(pos) = press_origin.or(pointer) {
+                self.begin_drag_gesture(ctx, view, pos, ppp);
+            }
+        }
         if response.dragged() && !suppress {
-            let delta = response.drag_delta();
-            if delta.length_sq() > 0.0 {
-                let applied = self.flow_pan_by(delta.x, delta.y, view);
-                if applied.length_sq() > 1e-6 {
-                    self.flow_wheel_accum = 0.0;
-                    ctx.request_repaint();
+            if self.selection_drag.is_some() {
+                if let Some(pos) = response.interact_pointer_pos() {
+                    self.update_selection_drag(ctx, pos);
+                }
+            } else if self.drag_pan {
+                let delta = response.drag_delta();
+                if delta.length_sq() > 0.0 {
+                    let applied = self.flow_pan_by(delta.x, delta.y, view);
+                    if applied.length_sq() > 1e-6 {
+                        self.flow_wheel_accum = 0.0;
+                        ctx.request_repaint();
+                    }
                 }
             }
+        }
+        if response.drag_stopped() {
+            self.end_drag_gesture();
         }
         if response.double_clicked() && !suppress {
             self.flow_reset_default_zoom(view, ctx);
         } else if response.clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
+                if self.overlay_hit(view, pos) == OverlayHit::None {
+                    self.clear_selection();
+                }
                 self.handle_overlay_click(view, pos);
             }
         }
         let can_pan = self.flow_can_pan(view);
-        let fallback = if hit_hover == OverlayHit::None && can_pan && response.dragged() && !suppress {
+        let selecting = self.selection_drag.is_some();
+        let pan_drag = self.drag_pan && response.dragged() && !suppress;
+        let defaults_pan = self.drag_defaults_to_pan(ctx);
+        let fallback = if hit_hover == OverlayHit::None && pan_drag && can_pan {
             egui::CursorIcon::Grabbing
-        } else if hit_hover == OverlayHit::None && can_pan && hovered && !over_overlay {
+        } else if hit_hover == OverlayHit::None && selecting {
+            egui::CursorIcon::Text
+        } else if hit_hover == OverlayHit::None && !defaults_pan && hovered && !over_overlay && pointer.is_some_and(|p| self.pointer_over_text(view, p, ppp)) {
+            egui::CursorIcon::Text
+        } else if hit_hover == OverlayHit::None && can_pan && (self.drag_pan || defaults_pan) && hovered && !over_overlay {
             egui::CursorIcon::Grab
         } else {
             egui::CursorIcon::Default
@@ -3801,14 +3867,19 @@ impl Ketab {
             return false;
         }
         let Some(pane) = self.pane_for_screen_point(view, pos, ppp) else { return false };
-        if pane.page & FLOW_PAGE_BIT as usize != 0 {
-            return false;
-        }
         match doc.kind {
             crate::book::Kind::Pdf => {
+                if pane.page & FLOW_PAGE_BIT as usize != 0 {
+                    return false;
+                }
                 let (pw, ph) = doc.page_size(pane.page);
                 let words = self.pdf_words_for_page(pane.page);
                 pdf_word_near(&words, &pane, pw, ph, pos).is_some_and(|(_, d2)| d2 <= 7.0 * 7.0)
+            }
+            crate::book::Kind::Epub => {
+                let boxes = doc.epub_text_boxes(pane.page);
+                let (cw, ch) = doc.page_size(pane.page);
+                epub_word_near(&boxes, &pane, cw, ch, pos).is_some_and(|(_, d2)| d2 <= 7.0 * 7.0)
             }
             _ => false,
         }
@@ -3887,23 +3958,39 @@ impl Ketab {
     }
 
     fn begin_text_selection(&mut self, view: egui::Rect, pos: egui::Pos2, ppp: f32) -> Option<SelectionDrag> {
-        if self.doc.as_ref().is_none_or(|d| d.kind != crate::book::Kind::Pdf) {
-            return None;
-        }
+        let doc = self.doc.clone()?;
         let pane = self.pane_for_screen_point(view, pos, ppp)?;
-        let words = self.pdf_words_for_page(pane.page);
-        if words.is_empty() {
-            return None;
+        match doc.kind {
+            crate::book::Kind::Pdf => {
+                let words = self.pdf_words_for_page(pane.page);
+                if words.is_empty() {
+                    return None;
+                }
+                let (pw, ph) = doc.page_size(pane.page);
+                let (anchor_word, d2) = pdf_word_near(&words, &pane, pw, ph, pos)?;
+                // Begin only when the press is on or very near actual text.
+                if d2 > 9.0 * 9.0 {
+                    return None;
+                }
+                self.selection = Self::make_pdf_selection(&words, &pane, pw, ph, anchor_word, anchor_word);
+                Some(SelectionDrag::Pdf { page: pane.page, anchor_word, pane })
+            }
+            crate::book::Kind::Epub => {
+                let boxes = doc.epub_text_boxes(pane.page);
+                let (cw, ch) = doc.page_size(pane.page);
+                let (anchor_word, d2) = epub_word_near(&boxes, &pane, cw, ch, pos)?;
+                if d2 > 9.0 * 9.0 {
+                    return None;
+                }
+                let text = doc.epub_copy_text(anchor_word, anchor_word);
+                if text.is_empty() {
+                    return None;
+                }
+                self.selection = Some(Selection::Epub(EpubSelection { start_word: anchor_word, end_word: anchor_word, text }));
+                Some(SelectionDrag::Epub { anchor_word, pane })
+            }
+            _ => None,
         }
-        let (pw, ph) = self.doc.as_ref()?.page_size(pane.page);
-        let (anchor_word, d2) = pdf_word_near(&words, &pane, pw, ph, pos)?;
-        // Begin only when the press is on or very near actual text. Clicking
-        // the page margin leaves no selection instead of snapping to a far word.
-        if d2 > 9.0 * 9.0 {
-            return None;
-        }
-        self.selection = Self::make_pdf_selection(&words, &pane, pw, ph, anchor_word, anchor_word);
-        Some(SelectionDrag::Pdf { page: pane.page, anchor_word, pane })
     }
 
     /// Begin one primary drag: either panning or selecting, fixed for the
@@ -3941,6 +4028,26 @@ impl Ketab {
                     }
                 }
             }
+            SelectionDrag::Epub { anchor_word, pane } => {
+                let Some(doc) = self.doc.clone() else { return };
+                if doc.kind != crate::book::Kind::Epub {
+                    return;
+                }
+                let boxes = doc.epub_text_boxes(pane.page);
+                let (cw, ch) = doc.page_size(pane.page);
+                let Some((focus_word, _)) = epub_word_near(&boxes, &pane, cw, ch, pos) else { return };
+                let start_word = anchor_word.min(focus_word);
+                let end_word = anchor_word.max(focus_word);
+                let text = doc.epub_copy_text(start_word, end_word);
+                if text.is_empty() {
+                    return;
+                }
+                let sel = Selection::Epub(EpubSelection { start_word, end_word, text });
+                if self.selection.as_ref() != Some(&sel) {
+                    self.selection = Some(sel);
+                    ctx.request_repaint();
+                }
+            }
         }
     }
 
@@ -3972,6 +4079,12 @@ impl Ketab {
                     .map(|r| PdfHighlightRect { page: sel.page as u32, x0: r[0], y0: r[1], x1: r[2], y1: r[3] })
                     .collect(),
             }),
+            Selection::Epub(sel) => Some(HighlightAnchor::Epub(EpubHighlightRange {
+                start_word: sel.start_word,
+                start_offset: 0,
+                end_word: sel.end_word.saturating_add(1),
+                end_offset: 0,
+            })),
         }
     }
 
@@ -4028,16 +4141,27 @@ impl Ketab {
         if !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
             return None;
         }
-        if doc.kind != crate::book::Kind::Pdf {
-            return None;
-        }
+        let (cw, ch) = doc.page_size(pane.page);
+        let (px, py) = (nx * cw, ny * ch);
         for h in self.annotations.highlights(&self.doc_key).iter().rev() {
-            if let HighlightAnchor::Pdf { rects } = &h.anchor {
-                if rects.iter().any(|r| {
-                    r.page as usize == pane.page && nx >= r.x0 && nx <= r.x1 && ny >= r.y0 && ny <= r.y1
-                }) {
-                    return Some(h.id);
+            match (&h.anchor, doc.kind) {
+                (HighlightAnchor::Pdf { rects }, crate::book::Kind::Pdf) => {
+                    if rects.iter().any(|r| {
+                        r.page as usize == pane.page && nx >= r.x0 && nx <= r.x1 && ny >= r.y0 && ny <= r.y1
+                    }) {
+                        return Some(h.id);
+                    }
                 }
+                (HighlightAnchor::Epub(range), crate::book::Kind::Epub) => {
+                    if doc
+                        .epub_range_rects(pane.page, range)
+                        .iter()
+                        .any(|r| px >= r[0] && px <= r[2] && py >= r[1] && py <= r[3])
+                    {
+                        return Some(h.id);
+                    }
+                }
+                _ => {}
             }
         }
         None
@@ -4978,53 +5102,83 @@ impl Ketab {
         if highlights.is_empty() || pane.screen.width() <= 0.0 || pane.screen.height() <= 0.0 {
             return;
         }
-        if doc.kind != crate::book::Kind::Pdf {
-            return;
-        }
         let p = painter.with_clip_rect(pane.clip);
         let size = pane.screen.size();
         for h in highlights {
-            let HighlightAnchor::Pdf { rects } = &h.anchor else { continue };
             let wash = highlighter::wash_color(h.color, colors);
-            for r in rects {
-                if r.page as usize != pane.page {
-                    continue;
-                }
-                let rect = egui::Rect::from_min_max(
-                    pane.screen.min + egui::vec2(r.x0 * size.x, r.y0 * size.y),
-                    pane.screen.min + egui::vec2(r.x1 * size.x, r.y1 * size.y),
-                );
+            let rim = ThemeColors::with_alpha(h.color, 90);
+            // Paint one local rectangle (normalized for PDF, page/column units
+            // for EPUB) as a rounded translucent wash with a faint rim.
+            let paint = |rect: egui::Rect| {
                 if rect.width() > 0.2 && rect.height() > 0.2 {
                     p.rect_filled(rect, 2.0, wash);
-                    // A faint same-colour rim keeps the wash crisp along its top/bottom.
-                    p.rect_stroke(
-                        rect,
-                        2.0,
-                        egui::Stroke::new(1.0_f32, ThemeColors::with_alpha(h.color, 90)),
-                        egui::StrokeKind::Inside,
-                    );
+                    p.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, rim), egui::StrokeKind::Inside);
                 }
+            };
+            match (&h.anchor, doc.kind) {
+                (HighlightAnchor::Pdf { rects }, crate::book::Kind::Pdf) => {
+                    for r in rects {
+                        if r.page as usize != pane.page {
+                            continue;
+                        }
+                        paint(egui::Rect::from_min_max(
+                            pane.screen.min + egui::vec2(r.x0 * size.x, r.y0 * size.y),
+                            pane.screen.min + egui::vec2(r.x1 * size.x, r.y1 * size.y),
+                        ));
+                    }
+                }
+                (HighlightAnchor::Epub(range), crate::book::Kind::Epub) => {
+                    let (cw, ch) = doc.page_size(pane.page);
+                    if cw > 0.0 && ch > 0.0 {
+                        for r in doc.epub_range_rects(pane.page, range) {
+                            paint(egui::Rect::from_min_max(
+                                pane.screen.min + egui::vec2(r[0] / cw * size.x, r[1] / ch * size.y),
+                                pane.screen.min + egui::vec2(r[2] / cw * size.x, r[3] / ch * size.y),
+                            ));
+                        }
+                    }
+                }
+                _ => {}
             }
         }
     }
 
-    /// Paint the active mouse selection on its page in every reading mode.
+    /// Paint the active mouse selection on its page/column in every mode.
     fn paint_selection(&self, painter: &egui::Painter, doc: &Document, pane: &PagePane) {
         let colors = self.active_colors();
         let fill = highlighter::selection_color(&colors);
         let edge = ThemeColors::with_alpha(colors.accent, 160);
+        let p = painter.with_clip_rect(pane.clip);
+        let size = pane.screen.size();
+        let paint_rect = |rect: egui::Rect| {
+            if rect.width() > 0.2 && rect.height() > 0.2 {
+                p.rect_filled(rect, 2.0, fill);
+                p.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, edge), egui::StrokeKind::Inside);
+            }
+        };
         match self.selection.as_ref() {
             Some(Selection::Pdf(sel)) if doc.kind == crate::book::Kind::Pdf && sel.page == pane.page && pane.page & FLOW_PAGE_BIT as usize == 0 => {
-                let p = painter.with_clip_rect(pane.clip);
-                let size = pane.screen.size();
                 for r in &sel.rects {
-                    let rect = egui::Rect::from_min_max(
+                    paint_rect(egui::Rect::from_min_max(
                         pane.screen.min + egui::vec2(r[0] * size.x, r[1] * size.y),
                         pane.screen.min + egui::vec2(r[2] * size.x, r[3] * size.y),
-                    );
-                    if rect.width() > 0.2 && rect.height() > 0.2 {
-                        p.rect_filled(rect, 2.0, fill);
-                        p.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, edge), egui::StrokeKind::Inside);
+                    ));
+                }
+            }
+            Some(Selection::Epub(sel)) if doc.kind == crate::book::Kind::Epub => {
+                let range = EpubHighlightRange {
+                    start_word: sel.start_word,
+                    start_offset: 0,
+                    end_word: sel.end_word.saturating_add(1),
+                    end_offset: 0,
+                };
+                let (cw, ch) = doc.page_size(pane.page);
+                if cw > 0.0 && ch > 0.0 {
+                    for r in doc.epub_range_rects(pane.page, &range) {
+                        paint_rect(egui::Rect::from_min_max(
+                            pane.screen.min + egui::vec2(r[0] / cw * size.x, r[1] / ch * size.y),
+                            pane.screen.min + egui::vec2(r[2] / cw * size.x, r[3] / ch * size.y),
+                        ));
                     }
                 }
             }
@@ -9221,6 +9375,39 @@ mod tests {
         output.shapes.iter().any(|c| scan(&c.shape, wanted))
     }
 
+    fn rtl_book_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rtl.epub")
+    }
+
+    /// Screen centre of the first laid-out piece of canonical word `canon`
+    /// inside a painted EPUB pane (fixed page, grid cell or Flow column).
+    fn epub_canon_center(app: &Ketab, pane: &PagePane, canon: u32) -> egui::Pos2 {
+        let doc = app.doc.as_ref().expect("open doc");
+        let boxes = doc.epub_text_boxes(pane.page);
+        let b = boxes.iter().find(|b| b.canon == canon).unwrap_or_else(|| panic!("canonical word {canon} not laid out in pane {:?}", pane.page));
+        let (cw, ch) = doc.page_size(pane.page);
+        let r = b.rect;
+        pane.screen.min + egui::vec2((r[0] + r[2]) * 0.5 / cw * pane.screen.width(), (r[1] + r[3]) * 0.5 / ch * pane.screen.height())
+    }
+
+    fn single_pane(app: &Ketab) -> PagePane {
+        PagePane { page: app.page, screen: app.page_screen_rect(app.view_rect, 1.0), clip: app.view_rect, zoom: app.zoom, selected: false }
+    }
+
+    fn grid_pane(app: &Ketab, idx: usize) -> PagePane {
+        let grid = app.last_grid.as_ref().expect("multi-page grid laid out");
+        let cell = grid.cells[idx];
+        let page = grid.batch_start + idx;
+        let (pw, ph) = app.doc.as_ref().unwrap().page_size(page);
+        let zoom = app.pane_effective_zoom(idx);
+        let center = if app.pane_center[idx] == egui::Vec2::ZERO { egui::vec2(pw * 0.5, ph * 0.5) } else { app.pane_center[idx] };
+        let screen = egui::Rect::from_min_size(
+            egui::pos2(cell.center().x - center.x * zoom, cell.center().y - center.y * zoom),
+            egui::vec2(pw * zoom, ph * zoom),
+        );
+        PagePane { page, screen, clip: cell, zoom, selected: page == app.page }
+    }
+
     #[test]
     fn pdf_drag_selects_by_default_copies_only_on_request_and_preserves_word_order() {
         let ctx = egui::Context::default();
@@ -9252,6 +9439,7 @@ mod tests {
                 assert_eq!(p.rects.len(), 1, "one line selection is one continuous normalized wash");
                 assert!(p.rects[0].iter().all(|v| (0.0..=1.0).contains(v)), "{:?}", p.rects);
             }
+            other => panic!("expected a PDF selection, got {other:?}"),
         }
         // The painted selection exists in the actual frame, in the distinct selection ink.
         let colors = app.active_colors();
@@ -10232,6 +10420,317 @@ mod tests {
         assert_eq!(app.view_state.zoom(&key), Some(remembered), "following auto-fit frames keep the reset percentage");
         app.maybe_flush_debounced(Instant::now() + Duration::from_millis(450));
         assert_eq!(ViewState::load_from(&app.data_dir.join(crate::view_state::FILE_NAME)).zoom(&key), Some(remembered));
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    // -- EPUB selection, RTL copy, and semantic highlights across layouts ----
+
+    #[test]
+    fn rtl_epub_selection_copies_logically_and_highlights_follow_typography_modes_and_flow() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let data = temp_data_dir("rtl-epub-select-highlight");
+        let mut app = Ketab::with_settings_and_dir(Some(rtl_book_path()), AppSettings::default(), data.clone());
+        app.fit_window = false;
+        let mut t = 1.0;
+        for _ in 0..5 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        assert_eq!(app.page, 0);
+        let doc = app.doc.clone().expect("RTL fixture opens");
+        assert_eq!(doc.kind, crate::book::Kind::Epub);
+        let boxes = doc.epub_text_boxes(0);
+        assert!(boxes.len() >= 6, "page one has the Persian heading and paragraphs: {}", boxes.len());
+        assert_eq!((boxes[0].canon, boxes[1].canon), (0, 1));
+        assert!(boxes[0].rect[0] > boxes[1].rect[0], "the Persian heading is laid out right to left");
+        let expected = doc.epub_copy_text(0, 5);
+        assert_eq!(expected, "چراغدان کاغذی\nسلام دنیا؛ چطور هستید؟");
+        let pane = single_pane(&app);
+        let from = epub_canon_center(&app, &pane, 0);
+        let to = epub_canon_center(&app, &pane, 5);
+        let (next, outputs) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        t = next;
+        assert!(copied_texts(&outputs).is_empty(), "selecting never writes to the clipboard");
+        let sel = app.selection.clone().expect("default drag on RTL EPUB text selects it");
+        match &sel {
+            Selection::Epub(e) => {
+                assert_eq!((e.start_word, e.end_word), (0, 5));
+                assert_eq!(e.text, expected, "Persian selection copies in logical order, not mirrored visual order");
+            }
+            other => panic!("expected EPUB selection, got {other:?}"),
+        }
+        let colors = app.active_colors();
+        let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
+        t += 0.05;
+        assert!(output_has_fill(&frame, highlighter::selection_color(&colors)), "the selected RTL line(s) paint a visual selection");
+
+        // Ctrl+C copies the exact logical text on explicit request.
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        let key = |pressed| egui::Event::Key { key: egui::Key::C, physical_key: None, pressed, repeat: false, modifiers: ctrl };
+        let outputs = vec![
+            headless_frame_mods(&ctx, &mut app, vec![key(true)], t, ctrl),
+            headless_frame_mods(&ctx, &mut app, vec![key(false)], t + 0.03, ctrl),
+        ];
+        assert_eq!(copied_texts(&outputs), vec![expected.clone()]);
+        t += 0.08;
+
+        // Custom highlight: stored as a semantic canonical range, never screen x/y.
+        let custom = [255, 142, 68];
+        let id = app.apply_highlight_color(custom).expect("EPUB selection becomes a highlight");
+        let anchor = app.annotations.highlights(&app.doc_key)[0].anchor.clone();
+        match &anchor {
+            HighlightAnchor::Epub(r) => assert_eq!((r.start_word, r.start_offset, r.end_word, r.end_offset), (0, 0, 6, 0)),
+            other => panic!("expected semantic EPUB anchor, got {other:?}"),
+        }
+        let wash = highlighter::wash_color(custom, &colors);
+        let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
+        assert!(output_has_fill(&frame, wash), "fixed page paints the EPUB highlight");
+        let mid_box = boxes.iter().find(|b| b.canon == 3).expect("word on the first Persian paragraph");
+        let mid_r = mid_box.rect;
+        let mid_pos = pane.screen.min + egui::vec2((mid_r[0] + mid_r[2]) * 0.5 / 1000.0 * pane.screen.width(), (mid_r[1] + mid_r[3]) * 0.5 / 1400.0 * pane.screen.height());
+        assert_eq!(app.user_highlight_at(&doc, &pane, mid_pos), Some(id), "right-click hit testing finds the highlighted RTL word");
+        assert_eq!(AnnotationStore::load_from(&data.join("annotations.json")).highlights(&app.doc_key), app.annotations.highlights(&app.doc_key));
+
+        // Change font size and spacing: semantic highlight survives reflow and paints again on its page.
+        app.settings.font.size = 38.0;
+        app.settings.font.line_spacing = 1.72;
+        app.settings.font.letter_spacing = 0.35;
+        app.apply_typography(&ctx);
+        assert!(app.selection.is_none(), "selection is cleared on typography change");
+        let doc2 = app.doc.clone().unwrap();
+        assert_eq!(doc2.epub_copy_text(0, 5), expected, "canonical copy is unchanged by typography");
+        app.go_to_document_page(0, &ctx);
+        let mut saw_fixed = false;
+        for _ in 0..4 {
+            let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
+            t += 0.05;
+            if output_has_fill(&frame, wash) {
+                saw_fixed = true;
+                break;
+            }
+        }
+        assert!(saw_fixed, "the highlight re-resolves and paints after font size, line spacing and letter spacing change");
+        assert_eq!(app.annotations.highlights(&app.doc_key)[0].anchor, anchor, "reflow never rewrites the anchor");
+
+        // Continuous Scroll paints the same anchor.
+        app.set_view_mode(true, &ctx);
+        let mut saw_scroll = false;
+        for _ in 0..4 {
+            app.scroll_to_page(0);
+            app.clamp_scroll(app.view_rect);
+            let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
+            t += 0.05;
+            if output_has_fill(&frame, wash) {
+                saw_scroll = true;
+                break;
+            }
+        }
+        assert!(saw_scroll, "Scroll mode paints the semantic EPUB highlight");
+
+        // Multi-page grid paints it on whichever page now holds the passage.
+        app.set_view_mode(false, &ctx);
+        app.set_pages_per_view(2, &ctx);
+        let mut saw_grid = false;
+        for _ in 0..4 {
+            app.go_to_document_page(0, &ctx);
+            let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
+            t += 0.05;
+            if output_has_fill(&frame, wash) {
+                saw_grid = true;
+                break;
+            }
+        }
+        assert!(saw_grid, "multi-page view paints the semantic EPUB highlight");
+
+        // Flow mode paints it too, and default drag now selects text instead of panning.
+        app.enter_flow(&ctx);
+        let mut saw_flow = false;
+        for _ in 0..5 {
+            let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
+            t += 0.05;
+            if output_has_fill(&frame, wash) {
+                saw_flow = true;
+            }
+        }
+        assert!(app.is_flow() && app.flow_state.is_some());
+        assert!(app.doc.as_ref().unwrap().current_flow_layout().is_some());
+        assert!(saw_flow, "Flow mode paints the semantic EPUB highlight");
+        let view = app.view_rect;
+        let pane = app
+            .flow_visible_panes(view, 1.0)
+            .into_iter()
+            .find(|p| {
+                let doc = app.doc.as_ref().unwrap();
+                doc.epub_text_boxes(p.page)
+                    .iter()
+                    .filter(|b| {
+                        let (cw, ch) = doc.page_size(p.page);
+                        let c = p.screen.min + egui::vec2((b.rect[0] + b.rect[2]) * 0.5 / cw * p.screen.width(), (b.rect[1] + b.rect[3]) * 0.5 / ch * p.screen.height());
+                        view.shrink(4.0).contains(c)
+                    })
+                    .count()
+                    >= 4
+            })
+            .expect("a Flow column has at least four visible words");
+        let flow_boxes = app.doc.as_ref().unwrap().epub_text_boxes(pane.page);
+        let (cw, ch) = app.doc.as_ref().unwrap().page_size(pane.page);
+        let visible: Vec<u32> = flow_boxes
+            .iter()
+            .filter(|b| {
+                let c = pane.screen.min + egui::vec2((b.rect[0] + b.rect[2]) * 0.5 / cw * pane.screen.width(), (b.rect[1] + b.rect[3]) * 0.5 / ch * pane.screen.height());
+                view.shrink(4.0).contains(c)
+            })
+            .map(|b| b.canon)
+            .collect();
+        let (a, b) = (visible[0], visible[3]);
+        let flow_from = epub_canon_center(&app, &pane, a);
+        let flow_to = epub_canon_center(&app, &pane, b);
+        let flow_expected = app.doc.as_ref().unwrap().epub_copy_text(a.min(b), a.max(b));
+        let camera_before = {
+            let st = app.flow_state.as_ref().unwrap();
+            (st.camera_x, st.camera_y, st.row, app.zoom)
+        };
+        let (next, outputs) = headless_drag_outputs(&ctx, &mut app, flow_from, flow_to, egui::Modifiers::default(), t);
+        t = next;
+        assert!(copied_texts(&outputs).is_empty());
+        match app.selection.clone().expect("default Flow drag selects text") {
+            Selection::Epub(e) => {
+                assert_eq!((e.start_word, e.end_word), (a.min(b), a.max(b)));
+                assert_eq!(e.text, flow_expected, "Flow selection copies in logical order");
+            }
+            other => panic!("expected EPUB selection in Flow, got {other:?}"),
+        }
+        let camera_after = {
+            let st = app.flow_state.as_ref().unwrap();
+            (st.camera_x, st.camera_y, st.row, app.zoom)
+        };
+        assert_eq!(camera_after, camera_before, "selecting in Flow never moves the camera or changes zoom");
+
+        // Pan mode and Ctrl+drag move the same Flow camera and select nothing.
+        app.clear_selection();
+        let drag_from = egui::pos2(view.center().x, view.center().y);
+        let drag_to = drag_from - egui::vec2(0.0, 64.0);
+        app.pan_mode = true;
+        let cam_before = app.flow_state.as_ref().unwrap().camera_y;
+        let (next, _) = headless_drag_outputs(&ctx, &mut app, drag_from, drag_to, egui::Modifiers::default(), t);
+        t = next;
+        assert!(app.selection.is_none(), "Flow Pan mode does not select");
+        assert!(app.flow_state.as_ref().unwrap().camera_y > cam_before + 1.0, "Flow Pan mode drags the column: {cam_before} -> {:?}", app.flow_state.as_ref().unwrap().camera_y);
+        app.pan_mode = false;
+        let cam_before = app.flow_state.as_ref().unwrap().camera_y;
+        let (next, _) = headless_drag_outputs(&ctx, &mut app, drag_from, drag_to, ctrl, t);
+        t = next;
+        assert!(app.selection.is_none(), "Ctrl+drag pans in Flow without selecting");
+        assert!(app.flow_state.as_ref().unwrap().camera_y > cam_before + 1.0, "Ctrl+drag moves the Flow camera");
+        assert!(!app.pan_mode, "Ctrl panning is temporary");
+
+        // Fresh app from the same data dir restores the custom-colour semantic highlight from disk.
+        drop(app);
+        let mut reopened = Ketab::with_settings_and_dir(Some(rtl_book_path()), AppSettings::default(), data.clone());
+        reopened.fit_window = false;
+        let mut shown = false;
+        for _ in 0..6 {
+            let frame = headless_frame_mods(&ctx, &mut reopened, vec![], t, Default::default());
+            t += 0.05;
+            if output_has_fill(&frame, wash) {
+                shown = true;
+                break;
+            }
+        }
+        assert!(shown, "EPUB highlight returns in a fresh app session with no library enabled");
+        assert_eq!(reopened.annotations.highlights(&reopened.doc_key)[0].color, custom);
+        assert_eq!(reopened.annotations.highlights(&reopened.doc_key)[0].anchor, anchor);
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[test]
+    fn epub_drag_selection_works_in_scroll_and_multi_page_panes() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(Some(rtl_book_path()), "rtl-epub-scroll-grid-select");
+        let mut t = 1.0;
+        for _ in 0..5 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        let doc = app.doc.clone().unwrap();
+
+        // Continuous Scroll: drag across Persian words on page zero.
+        app.set_view_mode(true, &ctx);
+        app.scroll_to_page(0);
+        app.clamp_scroll(app.view_rect);
+        for _ in 0..3 {
+            app.scroll_to_page(0);
+            app.clamp_scroll(app.view_rect);
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        let pane = app
+            .visible_pages(app.view_rect, 1.0)
+            .into_iter()
+            .find(|(page, _)| *page == 0)
+            .map(|(page, screen)| PagePane { page, screen, clip: app.view_rect, zoom: app.zoom, selected: false })
+            .expect("page zero visible in Scroll");
+        let boxes = doc.epub_text_boxes(0);
+        let visible: Vec<u32> = boxes
+            .iter()
+            .filter(|b| {
+                let (cw, ch) = doc.page_size(0);
+                let c = pane.screen.min + egui::vec2((b.rect[0] + b.rect[2]) * 0.5 / cw * pane.screen.width(), (b.rect[1] + b.rect[3]) * 0.5 / ch * pane.screen.height());
+                app.view_rect.shrink(4.0).contains(c)
+            })
+            .map(|b| b.canon)
+            .collect();
+        assert!(visible.len() >= 6, "enough of page zero visible in Scroll: {}", visible.len());
+        let (a, b) = (visible[2], visible[5]);
+        let expected = doc.epub_copy_text(a.min(b), a.max(b));
+        let from = epub_canon_center(&app, &pane, a);
+        let to = epub_canon_center(&app, &pane, b);
+        let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        t = next;
+        match app.selection.clone().expect("drag selects EPUB text in Scroll") {
+            Selection::Epub(e) => {
+                assert_eq!((e.start_word, e.end_word), (a.min(b), a.max(b)));
+                assert_eq!(e.text, expected);
+            }
+            other => panic!("expected EPUB selection, got {other:?}"),
+        }
+
+        // Multi-page view: select inside the first painted grid cell.
+        app.set_view_mode(false, &ctx);
+        app.set_pages_per_view(2, &ctx);
+        for _ in 0..4 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        assert!(app.is_multi() && app.last_grid.as_ref().is_some_and(|g| g.cells.len() >= 2));
+        let pane = grid_pane(&app, 0);
+        let boxes = doc.epub_text_boxes(pane.page);
+        let visible: Vec<u32> = boxes
+            .iter()
+            .filter(|b| {
+                let (cw, ch) = doc.page_size(pane.page);
+                let c = pane.screen.min + egui::vec2((b.rect[0] + b.rect[2]) * 0.5 / cw * pane.screen.width(), (b.rect[1] + b.rect[3]) * 0.5 / ch * pane.screen.height());
+                pane.clip.shrink(3.0).contains(c)
+            })
+            .map(|b| b.canon)
+            .collect();
+        assert!(visible.len() >= 5, "enough of the first grid page visible: {}", visible.len());
+        let (a, b) = (visible[1], visible[4]);
+        let expected = doc.epub_copy_text(a.min(b), a.max(b));
+        let from = epub_canon_center(&app, &pane, a);
+        let to = epub_canon_center(&app, &pane, b);
+        let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        let _ = next;
+        match app.selection.clone().expect("drag selects EPUB text in a multi-page pane") {
+            Selection::Epub(e) => {
+                assert_eq!((e.start_word, e.end_word), (a.min(b), a.max(b)));
+                assert_eq!(e.text, expected);
+            }
+            other => panic!("expected EPUB selection, got {other:?}"),
+        }
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 

@@ -3,7 +3,8 @@
 //! lazily as tiles.
 
 use crate::decode::{self, ImageSource, Pyramid};
-use crate::epub::{AnchorLocation, Epub, EpubStyle, FlowLayout, FLOW_PAGE_BIT};
+use crate::annotations::EpubHighlightRange;
+use crate::epub::{AnchorLocation, Epub, EpubStyle, EpubTextBox, FlowLayout, FLOW_PAGE_BIT};
 use crate::pdf::Pdf;
 use crate::raster::{Affine, Canvas, Pixmap, Rect};
 use crate::search::SearchHit;
@@ -14,7 +15,7 @@ use crate::zip::Archive;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Image,
     Comic,
@@ -449,6 +450,50 @@ impl Document {
         match &self.source {
             Source::Pdf(pdf) => pdf.words(page),
             _ => Vec::new(),
+        }
+    }
+
+    /// Laid-out EPUB word boxes for one fixed page or Flow column (`page`
+    /// carries [`FLOW_PAGE_BIT`] for virtual Flow pages). Empty for other
+    /// formats, image-only pages and before a Flow layout exists.
+    pub fn epub_text_boxes(&self, page: usize) -> Vec<EpubTextBox> {
+        if page & FLOW_PAGE_BIT as usize != 0 {
+            let column = page & !(FLOW_PAGE_BIT as usize);
+            return self.current_flow_layout().map(|layout| layout.text_boxes(column)).unwrap_or_default();
+        }
+        match &self.source {
+            Source::Epub(epub) => epub.text_boxes_on_page(page),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Merged visual rectangles in page/column units for an EPUB semantic
+    /// canonical range on one fixed page or Flow column.
+    pub fn epub_range_rects(&self, page: usize, range: &EpubHighlightRange) -> Vec<[f32; 4]> {
+        if page & FLOW_PAGE_BIT as usize != 0 {
+            let column = page & !(FLOW_PAGE_BIT as usize);
+            return self.current_flow_layout().map(|layout| layout.range_rects(column, range)).unwrap_or_default();
+        }
+        match &self.source {
+            Source::Epub(epub) => epub.range_rects_on_page(page, range),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Logical clipboard text for canonical EPUB words `start..=end`.
+    pub fn epub_copy_text(&self, start_word: u32, end_word: u32) -> String {
+        match &self.source {
+            Source::Epub(epub) => epub.canonical_text(start_word, end_word),
+            _ => String::new(),
+        }
+    }
+
+    /// Number of typography-independent canonical words in an EPUB (0 otherwise).
+    #[allow(dead_code)]
+    pub fn epub_canonical_word_count(&self) -> u32 {
+        match &self.source {
+            Source::Epub(epub) => epub.canonical_word_count(),
+            _ => 0,
         }
     }
 
