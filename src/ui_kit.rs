@@ -29,17 +29,19 @@ pub enum Icon {
     Open, ChevronLeft, ChevronRight, Minus, Plus, Search, Scrubber, Fullscreen, ExitFullscreen,
     CollapseUp, CollapseDown, Library, Settings, TextSettings, Help, Close,
     Single, Scroll, Flow, FitWidth, FitPage, Reset, Contents, Notes, Bookmarks, Book, Folder, Check,
+    Pan, Highlighter,
 }
 
 impl Icon {
     /// Every icon variant, in the order above (handy for previews and sweeps).
     #[allow(dead_code)]
-    pub const ALL: [Icon; 28] = [
+    pub const ALL: [Icon; 30] = [
         Icon::Open, Icon::ChevronLeft, Icon::ChevronRight, Icon::Minus, Icon::Plus, Icon::Search,
         Icon::Scrubber, Icon::Fullscreen, Icon::ExitFullscreen, Icon::CollapseUp, Icon::CollapseDown,
         Icon::Library, Icon::Settings, Icon::TextSettings, Icon::Help, Icon::Close, Icon::Single,
         Icon::Scroll, Icon::Flow, Icon::FitWidth, Icon::FitPage, Icon::Reset, Icon::Contents,
         Icon::Notes, Icon::Bookmarks, Icon::Book, Icon::Folder, Icon::Check,
+        Icon::Pan, Icon::Highlighter,
     ];
 
     /// Human-readable name, used as a fallback tooltip and accessibility label.
@@ -52,6 +54,7 @@ impl Icon {
             Icon::Close => "Close", Icon::Single => "Single page", Icon::Scroll => "Continuous scroll", Icon::Flow => "Text columns",
             Icon::FitWidth => "Fit width", Icon::FitPage => "Fit page", Icon::Reset => "Reset", Icon::Contents => "Contents",
             Icon::Notes => "Notes", Icon::Bookmarks => "Bookmarks", Icon::Book => "Book", Icon::Folder => "Folder", Icon::Check => "Check",
+            Icon::Pan => "Pan", Icon::Highlighter => "Highlighter",
         }
     }
 }
@@ -535,6 +538,22 @@ fn paint_icon_art(k: &Pen<'_>, icon: Icon) {
         }
         Icon::Folder => k.closed(&[(2.1, 4.2), (6.0, 4.2), (7.6, 5.9), (13.9, 5.9), (13.9, 13.0), (2.1, 13.0)]),
         Icon::Check => k.path(&[(3.0, 8.4), (6.4, 11.8), (13.2, 4.6)]),
+        Icon::Pan => {
+            // Four-way move arrows: drag the page around when Pan mode is on.
+            k.line((8.0, 2.3), (8.0, 13.7));
+            k.line((2.3, 8.0), (13.7, 8.0));
+            k.path(&[(6.0, 4.3), (8.0, 2.3), (10.0, 4.3)]);
+            k.path(&[(6.0, 11.7), (8.0, 13.7), (10.0, 11.7)]);
+            k.path(&[(4.3, 6.0), (2.3, 8.0), (4.3, 10.0)]);
+            k.path(&[(11.7, 6.0), (13.7, 8.0), (11.7, 10.0)]);
+        }
+        Icon::Highlighter => {
+            // A chisel-tip marker leaning across a short highlight stroke.
+            k.closed(&[(2.7, 9.9), (8.8, 3.8), (12.2, 7.2), (6.1, 13.3)]);
+            k.line((9.4, 4.6), (11.4, 6.6));
+            k.line((2.7, 9.9), (6.1, 13.3));
+            k.line((9.0, 13.6), (14.0, 13.6));
+        }
     }
 }
 
