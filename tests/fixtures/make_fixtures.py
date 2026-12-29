@@ -190,16 +190,119 @@ def make_epub(path: Path) -> None:
             info = zipfile.ZipInfo(name, date_time=stamp)
             info.compress_type = zipfile.ZIP_STORED if name == "mimetype" else zipfile.ZIP_DEFLATED
             info.external_attr = 0o644 << 16
+        zf.writestr(info, data)
+
+
+# ---------------------------------------------------------------------------
+# Synthetic right-to-left EPUB: original Persian and Arabic prose
+# ---------------------------------------------------------------------------
+
+_PERSIAN_PARAGRAPHS = [
+    "سلام دنیا؛ چطور هستید؟ امروز کتاب می‌خوانیم و از خواندن لذت می‌بریم.",
+    "در باغ، گل‌های رنگارنگ شکفتند و پرنده‌ها آواز خواندند. لا بأس، همه چیز خوب است.",
+    "در سال 2026، برنامهٔ Ketab کتاب‌خوانی را ساده می‌کند؛ ۱۲ فصل و ۳۵۰ صفحه.",
+    "پدر گفت: «کتاب بهترین دوست انسان است.» و من لبخند زدم.",
+    "کودکان داستان کوتاه را با صدای بلند خواندند، سپس دربارهٔ آن گفت‌وگو کردند.",
+    "شب آرام بود و ماه از پشت کوه‌ها طلوع می‌کرد. ستاره‌ها می‌درخشیدند.",
+]
+
+_ARABIC_PARAGRAPHS = [
+    "مرحباً بالعالم! القراءة نافذة على المعرفة.",
+    "اللغة العربية جميلة، وكتابُ العلمِ نورٌ. لا إله إلا الله وحده لا شريك له.",
+    "ذهب الطلاب إلى المكتبة، وقرؤوا قصصاً قصيرة عن البحر والنجوم.",
+    "قال المعلم: «اقرأ لتتعلم، واكتب لتتذكر.»",
+    "في الصباح، فتح التاجر دكانه الصغير ورتب الكتب على الرفوف بعناية.",
+    "الشمس تشرق من الشرق، والقمر يظهر في السماء بعد الغروب.",
+]
+
+
+def make_rtl_epub(path: Path) -> None:
+    chapters = [
+        ("chapter01.xhtml", "fa", "rtl", "چراغدان کاغذی", _PERSIAN_PARAGRAPHS),
+        ("chapter02.xhtml", "ar", "rtl", "نافذة على المعرفة", _ARABIC_PARAGRAPHS),
+        ("chapter03.xhtml", "fa", "rtl", "داستان‌های کوتاه", _PERSIAN_PARAGRAPHS[2:] + _PERSIAN_PARAGRAPHS[:2]),
+    ]
+    items = "\n".join(
+        f'    <item id="ch{i}" href="text/{name}" media-type="application/xhtml+xml"/>'
+        for i, (name, *_rest) in enumerate(chapters, start=1)
+    )
+    nav_items = "\n".join(
+        f'      <li><a href="text/{name}">{title}</a></li>' for name, _lang, _dir, title, _paras in chapters
+    )
+    spine = "\n".join(f'    <itemref idref="ch{i}"/>' for i in range(1, len(chapters) + 1))
+    opf = f'''<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="book-id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="book-id">urn:uuid:51b9b661-2e5c-4de2-8d75-6bf0d0a23e17</dc:identifier>
+    <dc:title>فانوس کاغذی — چراغدان کاغذی</dc:title>
+    <dc:creator>SmileM8</dc:creator>
+    <dc:language>fa</dc:language>
+    <dc:publisher>Ketab Test Fixtures</dc:publisher>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+{items}
+  </manifest>
+  <spine>
+{spine}
+  </spine>
+</package>
+'''
+    nav = f'''<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="fa" dir="rtl">
+<head><title>فهرست مطالب</title></head>
+<body>
+  <nav epub:type="toc" id="toc">
+    <h1>فهرست مطالب</h1>
+    <ol>
+{nav_items}
+    </ol>
+  </nav>
+</body>
+</html>
+'''
+    entries: list[tuple[str, bytes]] = [
+        ("mimetype", b"application/epub+zip"),
+        (
+            "META-INF/container.xml",
+            b'<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+        ),
+        ("OEBPS/content.opf", opf.encode("utf-8")),
+        ("OEBPS/nav.xhtml", nav.encode("utf-8")),
+    ]
+    for name, lang, direction, title, paragraphs in chapters:
+        # Original sentences, intentionally partly repeated so the synthetic
+        # book has several pages and a long Flow column to wrap.
+        body = "\n".join(f"    <p>{paragraphs[p % len(paragraphs)]}</p>" for p in range(10))
+        if name == "chapter03.xhtml":
+            body += '\n    <p dir="ltr">Ketab keeps a clear place: page 42, chapter 3.</p>'
+        xhtml = (
+            '<?xml version="1.0" encoding="utf-8"?>\n'
+            f'<html xmlns="http://www.w3.org/1999/xhtml" lang="{lang}" dir="{direction}">'
+            f"<head><title>{title}</title></head><body>\n"
+            f"    <h1>{title}</h1>\n" + body + "\n  </body></html>\n"
+        )
+        entries.append((f"OEBPS/text/{name}", xhtml.encode("utf-8")))
+    stamp = (2026, 1, 1, 0, 0, 0)
+    with zipfile.ZipFile(path, "w") as zf:
+        for name, data in entries:
+            info = zipfile.ZipInfo(name, date_time=stamp)
+            info.compress_type = zipfile.ZIP_STORED if name == "mimetype" else zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
             zf.writestr(info, data)
 
 
 def main() -> None:
     pdf = HERE / "sample.pdf"
     epub = HERE / "sample.epub"
+    rtl = HERE / "rtl.epub"
     make_pdf(pdf)
     make_epub(epub)
+    make_rtl_epub(rtl)
     print(f"wrote {pdf.name} ({pdf.stat().st_size} bytes)")
     print(f"wrote {epub.name} ({epub.stat().st_size} bytes)")
+    print(f"wrote {rtl.name} ({rtl.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":
