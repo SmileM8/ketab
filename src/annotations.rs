@@ -67,12 +67,35 @@ impl PdfHighlightRect {
         if !(self.x0.is_finite() && self.y0.is_finite() && self.x1.is_finite() && self.y1.is_finite()) {
             return false;
         }
+        // Coordinates are normalized to the page. A finite rectangle outside
+        // 0..=1 is from a wrong-scale/legacy writer, not a highlight we should
+        // silently pin to the page edge: reject it instead of misplacing it.
+        let eps = 1e-4;
+        if self.x0 < -eps || self.y0 < -eps || self.x1 > 1.0 + eps || self.y1 > 1.0 + eps {
+            return false;
+        }
         self.x0 = self.x0.clamp(0.0, 1.0);
         self.x1 = self.x1.clamp(0.0, 1.0);
         self.y0 = self.y0.clamp(0.0, 1.0);
         self.y1 = self.y1.clamp(0.0, 1.0);
         self.x1 > self.x0 && self.y1 > self.y0
     }
+}
+
+/// Read highlight entries one by one. A future anchor kind (or one damaged
+/// entry) is skipped instead of failing deserialization of the whole
+/// annotations file and hiding the user's notes and bookmarks.
+fn deserialize_highlights_tolerant<'de, D>(deserializer: D) -> Result<Vec<Highlight>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    Ok(raw
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| serde_json::from_value::<Highlight>(entry.clone()).ok())
+        .collect())
 }
 
 /// What a persistent highlight is attached to.
@@ -134,7 +157,7 @@ pub struct DocAnnotations {
     pub bookmark_contexts: BTreeMap<usize, MarkContext>,
     /// Colour highlights in creation order. Additive: files written before
     /// highlighting existed simply have no `highlights` key.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "deserialize_highlights_tolerant")]
     pub highlights: Vec<Highlight>,
 }
 
@@ -1692,9 +1715,11 @@ mod tests {
         };
         let (id, changed) = store.add_highlight("pdf", pdf_anchor.clone(), [255, 230, 80]);
         assert!(changed && id >= 1);
-        // Out-of-bounds finite rectangles are normalized; malformed anchors rejected.
+        // Non-finite or wrong-scale rectangles and empty ranges are rejected.
         let bad = HighlightAnchor::Pdf { rects: vec![PdfHighlightRect { page: 0, x0: f32::NAN, y0: 0.0, x1: 1.0, y1: 1.0 }] };
         assert_eq!(store.add_highlight("pdf", bad, [255, 255, 255]), (0, false));
+        let wrong_scale = HighlightAnchor::Pdf { rects: vec![PdfHighlightRect { page: 0, x0: 72.0, y0: 80.0, x1: 300.0, y1: 96.0 }] };
+        assert_eq!(store.add_highlight("pdf", wrong_scale, [255, 255, 255]), (0, false));
         let empty_range = HighlightAnchor::Epub(EpubHighlightRange { start_word: 5, start_offset: 2, end_word: 5, end_offset: 2 });
         assert_eq!(store.add_highlight("pdf", empty_range, [255, 255, 255]), (0, false));
         let mut hand = AnnotationStore::default();
@@ -1726,17 +1751,50 @@ mod tests {
         fs::write(&path, encoded).unwrap();
         let repaired = AnnotationStore::load_from(&path);
         let hs = repaired.highlights("pdf");
-        assert_eq!(hs.len(), 2, "zero-length EPUB range and degenerate PDF rect anchor dropped");
-        assert_eq!((hs[0].id, hs[1].id), (1, 2), "zero/duplicate ids repaired uniquely");
-        if let HighlightAnchor::Pdf { rects } = &hs[0].anchor {
-            assert_eq!(rects.len(), 1);
-            assert_eq!((rects[0].x0, rects[0].x1), (0.0, 1.0));
-        } else {
-            panic!("expected PDF anchor");
-        }
+        assert_eq!(hs.len(), 1, "zero-length range and out-of-bounds/degenerate PDF anchors dropped");
+        assert_eq!(hs[0].id, 1, "zero/duplicate ids repaired uniquely");
+        assert_eq!(hs[0].anchor, epub_highlight(1, 2));
         assert_eq!(store.highlights("pdf"), &[Highlight { id, color: [255, 230, 80], anchor: pdf_anchor }]);
         // Save/load is stable and an empty highlights list leaves no clutter in JSON.
         let dump = serde_json::to_value(DocAnnotations::default()).unwrap();
         assert!(dump.get("highlights").is_none());
+    }
+
+    #[test]
+    fn unknown_or_damaged_highlight_entries_never_hide_notes_or_bookmarks() {
+        let dir = TempDir::new("highlight-forward-tolerant");
+        let path = dir.file("annotations.json");
+        let json = r#"{
+            "version": 1,
+            "documents": {
+                "book": {
+                    "notes": {"0": "Keep my notes"},
+                    "bookmarks": [2],
+                    "highlights": [
+                        {"id": 4, "color": [12, 34, 56], "anchor": {"kind": "epub", "start_word": 3, "start_offset": 0, "end_word": 4, "end_offset": 0}},
+                        {"id": 5, "color": [1, 2, 3], "anchor": {"kind": "handwriting", "strokes": [[1,2,3]]}},
+                        {"id": "not-a-number", "color": "pink"},
+                        17,
+                        {"id": 6, "color": [90, 80, 70], "anchor": {"kind": "pdf", "rects": [{"page": 3, "x0": 0.1, "y0": 0.2, "x1": 0.6, "y1": 0.25}]}}
+                    ]
+                },
+                "wrong-shape": {"notes": {"1": "Still loaded"}, "highlights": "not-an-array"}
+            }
+        }"#;
+        fs::write(&path, json).unwrap();
+        let store = AnnotationStore::load_from(&path);
+        assert_eq!(store.note("book", 0), "Keep my notes");
+        assert_eq!(store.bookmarks("book"), vec![2]);
+        assert_eq!(store.note("wrong-shape", 1), "Still loaded");
+        assert!(store.highlights("wrong-shape").is_empty());
+        let hs = store.highlights("book");
+        assert_eq!(hs.len(), 2);
+        assert_eq!(hs[0].id, 4);
+        assert_eq!(hs[1].id, 6);
+        // Saving the repaired store keeps the good entries and future-proof notes.
+        store.save_to(&path).unwrap();
+        let again = AnnotationStore::load_from(&path);
+        assert_eq!(again.highlights("book"), hs);
+        assert_eq!(again.note("book", 0), "Keep my notes");
     }
 }
