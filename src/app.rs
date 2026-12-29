@@ -3405,7 +3405,7 @@ impl Ketab {
         if response.drag_stopped() {
             self.end_drag_gesture();
         }
-        if response.double_clicked() && !suppress {
+        if self.viewer_double_clicked(response, view, ctx) {
             self.flow_reset_default_zoom(view, ctx);
         } else if response.clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
@@ -3811,6 +3811,27 @@ impl Ketab {
 
     fn pointer_suppressed(&self, view: egui::Rect, press_origin: Option<egui::Pos2>) -> bool {
         self.scrubber.is_dragging() || press_origin.is_some_and(|p| self.overlay_hit(view, p) != OverlayHit::None)
+    }
+
+    /// True only for a primary double-click on the reading surface itself.
+    ///
+    /// The edge turners and the scrubber are painted inside the viewer's own
+    /// `Response`, so egui reports double-clicks on those buttons on that same
+    /// response. `press_origin` is already cleared on the release frame where
+    /// `double_clicked()` becomes true, so the click position itself must also
+    /// be on the surface, never on one of the painted overlay controls.
+    fn viewer_double_clicked(&self, response: &egui::Response, view: egui::Rect, ctx: &egui::Context) -> bool {
+        if !response.double_clicked() {
+            return false;
+        }
+        let press_origin = ctx.input(|i| i.pointer.press_origin());
+        if self.pointer_suppressed(view, press_origin) {
+            return false;
+        }
+        let click_pos = response
+            .interact_pointer_pos()
+            .or_else(|| ctx.input(|i| i.pointer.interact_pos()));
+        !click_pos.is_some_and(|pos| self.overlay_hit(view, pos) != OverlayHit::None)
     }
 
     fn set_overlay_cursor(&self, ctx: &egui::Context, hit: OverlayHit, fallback: egui::CursorIcon) {
@@ -4297,7 +4318,7 @@ impl Ketab {
         if response.drag_stopped() {
             self.end_drag_gesture();
         }
-        if response.double_clicked() && !suppress {
+        if self.viewer_double_clicked(response, view, ctx) {
             self.reset_zoom(view, ctx);
         } else if response.clicked() {
             if let Some(pos) = response.interact_pointer_pos() {
@@ -4373,7 +4394,7 @@ impl Ketab {
         if response.drag_stopped() {
             self.end_drag_gesture();
         }
-        if response.double_clicked() && !suppress {
+        if self.viewer_double_clicked(response, view, ctx) {
             // Reset the view size (fit width) while keeping the page point
             // under the cursor exactly where it is. This must never jump to
             // the start of the book.
@@ -4548,7 +4569,7 @@ impl Ketab {
         if response.drag_stopped() {
             self.end_drag_gesture();
         }
-        if response.double_clicked() && !suppress {
+        if self.viewer_double_clicked(response, view, ctx) {
             if let Some(idx) = pointer.and_then(|p| self.pane_at(grid, p)).or(hover_pane) {
                 self.reset_pane_fit(idx, ctx);
             }
@@ -8223,6 +8244,203 @@ mod tests {
         headless_frame(ctx, app, vec![release], time + 0.06);
         headless_frame(ctx, app, vec![], time + 0.12);
         time + 0.18
+    }
+
+    /// Paint rectangles for every text galley equal to `wanted`.
+    fn painted_text_rects(output: &egui::FullOutput, wanted: &str) -> Vec<egui::Rect> {
+        fn walk(shape: &egui::Shape, wanted: &str, out: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Text(text) => {
+                    if text.galley.text() == wanted {
+                        out.push(egui::Rect::from_min_size(text.pos, text.galley.size()));
+                    }
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, wanted, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, wanted, &mut out);
+        }
+        out
+    }
+
+    /// Small rounded-rect backgrounds painted by the real toolbar buttons.
+    fn painted_rects(output: &egui::FullOutput) -> Vec<egui::Rect> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Rect(rect) => out.push(rect.rect),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// Centres of the real top-bar Previous/Next pill buttons in Flow, found
+    /// from the painted 30x30 button backgrounds flanking the "/ N" label.
+    fn flow_toolbar_turn_buttons(output: &egui::FullOutput, page_count: usize) -> (egui::Pos2, egui::Pos2) {
+        let label = format!("/ {page_count}");
+        let page_label = painted_text_rects(output, &label).into_iter().next().expect("page count label is painted");
+        let row_y = page_label.center().y;
+        let mut pills: Vec<egui::Rect> = painted_rects(output)
+            .into_iter()
+            .filter(|r| (r.width() - 30.0).abs() < 1.0 && (r.height() - 30.0).abs() < 1.0 && (r.center().y - row_y).abs() < 3.0)
+            .collect();
+        pills.sort_by(|a, b| a.min.x.partial_cmp(&b.min.x).unwrap());
+        pills.dedup_by(|a, b| (a.min.x - b.min.x).abs() < 0.5 && (a.min.y - b.min.y).abs() < 0.5);
+        let prev = pills
+            .iter()
+            .filter(|r| r.max.x < page_label.min.x)
+            .max_by(|a, b| a.max.x.partial_cmp(&b.max.x).unwrap())
+            .expect("Previous button left of the page counter")
+            .center();
+        let next = pills
+            .iter()
+            .filter(|r| r.min.x > page_label.max.x)
+            .min_by(|a, b| a.min.x.partial_cmp(&b.min.x).unwrap())
+            .expect("Next button right of the page counter")
+            .center();
+        (prev, next)
+    }
+
+    #[test]
+    fn flow_next_and_prev_clicks_never_trigger_viewer_double_click_zoom() {
+        for columns in [1usize, 3] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(1.0);
+            let mut app = app_with(Some(book_path()), &format!("flow-nav-double-{columns}"));
+            app.settings.flow_columns = columns;
+            let mut t = 1.0;
+            for _ in 0..5 {
+                headless_frame(&ctx, &mut app, vec![], t);
+                t += 0.05;
+            }
+            // Enter Flow through the real toolbar button.
+            let output = headless_frame_out(&ctx, &mut app, vec![], t);
+            t += 0.05;
+            let flow_pos = *text_centers(&output, "Flow").first().expect("Flow toolbar label");
+            t = headless_click(&ctx, &mut app, flow_pos, t);
+            for _ in 0..4 {
+                headless_frame(&ctx, &mut app, vec![], t);
+                t += 0.05;
+            }
+            assert!(app.is_flow() && app.flow_state.is_some(), "Flow mode entered through the real UI");
+
+            // Start mid-book with a custom camera zoom so any reset is visible.
+            app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
+            let view = app.view_rect;
+            let fit = app.flow_state.as_ref().unwrap().fit_zoom;
+            app.flow_set_zoom(fit * 1.8, view, &ctx);
+            let zoom = app.zoom;
+            assert!((zoom - fit * 1.8).abs() < 1e-4);
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+
+            let (left_edge, right_edge) = controls::nav_button_rects(view);
+            let edge_prev = left_edge.center();
+            let edge_next = right_edge.center();
+            let camera_y = |app: &Ketab| app.flow_state.as_ref().unwrap().camera_y;
+            let row = |app: &Ketab| app.flow_state.as_ref().unwrap().row;
+
+            // Pause long enough that the previous click cannot be counted as
+            // part of a double-/triple-click on the next target.
+            let pause = |app: &mut Ketab, t: &mut f64| {
+                for _ in 0..22 {
+                    headless_frame(&ctx, app, vec![], *t);
+                    *t += 0.05;
+                }
+            };
+
+            pause(&mut app, &mut t);
+            let output = headless_frame_out(&ctx, &mut app, vec![], t);
+            t += 0.05;
+            let (top_prev, top_next) = flow_toolbar_turn_buttons(&output, app.doc.as_ref().unwrap().page_count());
+
+            // 1) Top-bar Next clicked twice with real pointer events.
+            let before_row = row(&app);
+            let before_y = camera_y(&app);
+            t = headless_click(&ctx, &mut app, top_next, t);
+            let mid_row = row(&app);
+            let mid_y = camera_y(&app);
+            t = headless_click(&ctx, &mut app, top_next, t);
+            assert!((app.zoom - zoom).abs() < 1e-5, "{columns} columns: top-bar Next double-click must not reset zoom ({zoom} -> {})", app.zoom);
+            if columns > 1 {
+                assert_eq!(mid_row, before_row + 1, "{columns} columns: first top-bar Next turns one spread");
+                assert_eq!(row(&app), before_row + 2, "{columns} columns: second top-bar Next turns one more spread");
+            } else {
+                assert!(mid_y > before_y + 1.0, "first top-bar Next scrolls single-column Flow forward");
+                assert!(camera_y(&app) > mid_y + 1.0, "second top-bar Next scrolls single-column Flow forward again");
+            }
+
+            // 2) Top-bar Prev clicked twice.
+            pause(&mut app, &mut t);
+            let before_row = row(&app);
+            let before_y = camera_y(&app);
+            t = headless_click(&ctx, &mut app, top_prev, t);
+            let mid_row = row(&app);
+            let mid_y = camera_y(&app);
+            t = headless_click(&ctx, &mut app, top_prev, t);
+            assert!((app.zoom - zoom).abs() < 1e-5, "{columns} columns: top-bar Prev double-click must not reset zoom ({zoom} -> {})", app.zoom);
+            if columns > 1 {
+                assert_eq!(mid_row, before_row - 1, "{columns} columns: first top-bar Prev turns back one spread");
+                assert_eq!(row(&app), before_row - 2, "{columns} columns: second top-bar Prev turns back one more spread");
+            } else {
+                assert!(mid_y < before_y - 1.0, "first top-bar Prev scrolls single-column Flow back");
+                assert!(camera_y(&app) < mid_y - 1.0, "second top-bar Prev scrolls single-column Flow back again");
+            }
+
+            // 3) In-viewer edge Next clicked twice. These painted turners live
+            // inside the viewer's own Response, which is exactly the trap.
+            pause(&mut app, &mut t);
+            let before_row = row(&app);
+            let before_y = camera_y(&app);
+            t = headless_click(&ctx, &mut app, edge_next, t);
+            let mid_row = row(&app);
+            let mid_y = camera_y(&app);
+            t = headless_click(&ctx, &mut app, edge_next, t);
+            assert!((app.zoom - zoom).abs() < 1e-4, "{columns} columns: double-clicking edge Next must not zoom/reset ({zoom} -> {})", app.zoom);
+            assert!(app.flow_zoom_custom, "{columns} columns: custom zoom stays active after edge Next double-click");
+            if columns > 1 {
+                assert_eq!(mid_row, before_row + 1, "{columns} columns: first edge Next turns one spread");
+                assert_eq!(row(&app), before_row + 2, "{columns} columns: second edge Next turns one more spread instead of zooming");
+            } else {
+                assert!(mid_y > before_y + 1.0, "first edge Next scrolls single-column Flow forward");
+                assert!(camera_y(&app) > mid_y + 1.0, "second edge Next scrolls single-column Flow forward instead of zooming");
+            }
+
+            // 4) In-viewer edge Prev clicked twice.
+            pause(&mut app, &mut t);
+            let before_row = row(&app);
+            let before_y = camera_y(&app);
+            t = headless_click(&ctx, &mut app, edge_prev, t);
+            let mid_row = row(&app);
+            let mid_y = camera_y(&app);
+            t = headless_click(&ctx, &mut app, edge_prev, t);
+            assert!((app.zoom - zoom).abs() < 1e-4, "{columns} columns: double-clicking edge Prev must not zoom/reset ({zoom} -> {})", app.zoom);
+            assert!(app.flow_zoom_custom, "{columns} columns: custom zoom stays active after edge Prev double-click");
+            if columns > 1 {
+                assert_eq!(mid_row, before_row - 1, "{columns} columns: first edge Prev turns back one spread");
+                assert_eq!(row(&app), before_row - 2, "{columns} columns: second edge Prev turns back one more spread instead of zooming");
+            } else {
+                assert!(mid_y < before_y - 1.0, "first edge Prev scrolls single-column Flow back");
+                assert!(camera_y(&app) < mid_y - 1.0, "second edge Prev scrolls single-column Flow back instead of zooming");
+            }
+
+            // 5) A genuine double-click on the reading surface still resets to fit.
+            pause(&mut app, &mut t);
+            assert!((app.zoom - zoom).abs() < 1e-4, "buttons left the custom zoom intact before the surface test");
+            t = headless_click(&ctx, &mut app, view.center(), t);
+            let _ = headless_click(&ctx, &mut app, view.center(), t);
+            assert!((app.zoom - fit).abs() < 1e-5, "{columns} columns: genuine surface double-click resets zoom to fit (got {} expected {fit})", app.zoom);
+            assert!(!app.flow_zoom_custom, "{columns} columns: surface double-click returns to fitted Flow");
+            let _ = std::fs::remove_dir_all(&app.data_dir);
+        }
     }
 
     #[test]
