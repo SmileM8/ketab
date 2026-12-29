@@ -305,6 +305,17 @@ impl LibraryUi {
         self.failed.clear();
     }
 
+    /// Custom category currently open in the sidebar, if any. Built-in views
+    /// (`All`, `Recently Read`, `Favorites`, `Read`, `Deleted`) return `None`.
+    /// The host uses this so "Add books" also shelves new books in the
+    /// category the user is looking at.
+    pub fn active_category(&self) -> Option<&str> {
+        match &self.filter {
+            LibraryFilter::Category(name) => Some(name.as_str()),
+            _ => None,
+        }
+    }
+
     fn info(&mut self, text: impl Into<String>) {
         self.toast = Some(Toast { text: text.into(), kind: ToastKind::Info, shown_at: self.last_time });
     }
@@ -2036,6 +2047,85 @@ mod tests {
         actions
     }
 
+    /// One headless frame with real pointer events, returning both the emitted
+    /// host actions and the painted output so tests can locate real controls.
+    #[allow(clippy::too_many_arguments)]
+    fn frame_input(
+        ctx: &egui::Context,
+        state: &mut LibraryUi,
+        library: &mut Library,
+        colors: &ThemeColors,
+        can_return: bool,
+        time: f64,
+        size: (f32, f32),
+        events: Vec<egui::Event>,
+    ) -> (Vec<LibraryAction>, egui::FullOutput) {
+        let mut actions = Vec::new();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        let output = ctx.run(raw, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                actions = state.show(ui, library, colors, can_return);
+            });
+        });
+        (actions, output)
+    }
+
+    fn collect_text_centers(shape: &egui::Shape, wanted: &str, out: &mut Vec<egui::Pos2>) {
+        match shape {
+            egui::Shape::Text(text) => {
+                if text.galley.text() == wanted {
+                    out.push(egui::Rect::from_min_size(text.pos, text.galley.size()).center());
+                }
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    collect_text_centers(shape, wanted, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn text_centers(output: &egui::FullOutput, wanted: &str) -> Vec<egui::Pos2> {
+        let mut out = Vec::new();
+        for clipped in &output.shapes {
+            collect_text_centers(&clipped.shape, wanted, &mut out);
+        }
+        out
+    }
+
+    /// Click at `pos` through the same pointer events a real mouse produces.
+    #[allow(clippy::too_many_arguments)]
+    fn click_at(
+        ctx: &egui::Context,
+        state: &mut LibraryUi,
+        library: &mut Library,
+        colors: &ThemeColors,
+        can_return: bool,
+        mut time: f64,
+        size: (f32, f32),
+        pos: egui::Pos2,
+    ) -> (Vec<LibraryAction>, f64) {
+        let press = |pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let mut actions = Vec::new();
+        for events in [vec![egui::Event::PointerMoved(pos)], vec![press(true)], vec![press(false)], vec![]] {
+            time += 0.05;
+            let (frame_actions, _) = frame_input(ctx, state, library, colors, can_return, time, size, events);
+            actions.extend(frame_actions);
+        }
+        (actions, time)
+    }
+
     fn book(id: &str, title: &str, author: &str, path: PathBuf) -> LibraryBook {
         LibraryBook {
             id: id.into(),
@@ -2440,6 +2530,67 @@ mod tests {
         assert!(library.mark_opened("a", 99, 100));
         library.save().unwrap();
         assert!(!Library::load_from(&dir.path).find("a").unwrap().read, "reading after Remove from Read never re-adds the book");
+    }
+
+    #[test]
+    fn active_category_only_reports_custom_categories() {
+        let mut state = LibraryUi::new();
+        assert_eq!(state.active_category(), None, "All is the default built-in view");
+        for filter in [LibraryFilter::All, LibraryFilter::RecentlyRead, LibraryFilter::Favorites, LibraryFilter::Read, LibraryFilter::Deleted] {
+            state.filter = filter;
+            assert_eq!(state.active_category(), None);
+        }
+        state.filter = LibraryFilter::Category("My Shelf".into());
+        assert_eq!(state.active_category(), Some("My Shelf"));
+    }
+
+    #[test]
+    fn add_books_button_emits_action_from_builtin_and_custom_category_views() {
+        let dir = TempDir::new("add-action");
+        let colors = ThemeColors::preset(ThemePreset::Day);
+        let mut state = LibraryUi::new();
+        let mut library = Library::load_from(&dir.path);
+        library.add_category("My Shelf").unwrap();
+        // One existing uncategorised book keeps the library non-empty, so the
+        // empty shelf (not the empty library) is what the category view shows.
+        library.data.books.push(book("existing", "Existing Book", "Someone", dir.path.join("missing.epub")));
+        library.save().unwrap();
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let size = (1100.0, 720.0);
+        let mut time = 1.0;
+        let _ = frame_input(&ctx, &mut state, &mut library, &colors, false, time, size, vec![]);
+        time += 0.05;
+
+        // Built-in All view: the real + Add books button emits the plain action.
+        let (_, output) = frame_input(&ctx, &mut state, &mut library, &colors, false, time, size, vec![]);
+        let add_pos = *text_centers(&output, "+ Add books").first().expect("the toolbar + Add books button must be painted");
+        assert_eq!(state.active_category(), None);
+        time += 0.05;
+        let (actions, new_time) = click_at(&ctx, &mut state, &mut library, &colors, false, time, size, add_pos);
+        time = new_time;
+        assert_eq!(actions, vec![LibraryAction::AddBooks], "clicking + Add books in All must request the host picker");
+        assert_eq!(state.active_category(), None);
+        assert_eq!(library.data.books.len(), 1, "the UI only emits the action; the host adds books");
+
+        // A real click on the custom category row selects it and emits nothing.
+        let (_, output) = frame_input(&ctx, &mut state, &mut library, &colors, false, time, size, vec![]);
+        let cat_pos = *text_centers(&output, "My Shelf").first().expect("the custom category row must be painted");
+        time += 0.05;
+        let (actions, new_time) = click_at(&ctx, &mut state, &mut library, &colors, false, time, size, cat_pos);
+        time = new_time;
+        assert!(actions.is_empty(), "selecting a category alone emits no host action: {actions:?}");
+        assert_eq!(state.active_category(), Some("My Shelf"));
+        let (_, output) = frame_input(&ctx, &mut state, &mut library, &colors, false, time, size, vec![]);
+        assert!(!text_centers(&output, "“My Shelf” is empty").is_empty(), "the empty custom shelf is shown");
+        time += 0.05;
+
+        // The toolbar button is still available inside the custom category and
+        // emits the action while active_category() reports the shelf.
+        let add_pos = *text_centers(&output, "+ Add books").first().expect("+ Add books must stay available inside a custom category");
+        let (actions, _) = click_at(&ctx, &mut state, &mut library, &colors, false, time, size, add_pos);
+        assert_eq!(actions, vec![LibraryAction::AddBooks], "Add books must work from inside a custom category");
+        assert_eq!(state.active_category(), Some("My Shelf"));
     }
 }
 

@@ -1507,18 +1507,30 @@ impl Ketab {
         );
         match picked {
             Ok(paths) if paths.is_empty() => {}
-            Ok(paths) => {
-                let (added, errors) = self.library.as_mut().unwrap().add_books(&paths);
-                if let Some(lib) = &self.library {
-                    let _ = lib.save();
-                }
-                if errors.is_empty() {
-                    self.library_ui.set_status(format!("Added {added} book{}.", if added == 1 { "" } else { "s" }));
-                } else {
-                    self.library_ui.set_error(format!("Added {added}; skipped {}: {}", errors.len(), errors.join("; ")));
-                }
-            }
+            Ok(paths) => self.add_library_paths(&paths),
             Err(e) => self.library_ui.set_error(e),
+        }
+    }
+
+    /// Add files chosen in the native picker (or supplied by tests) and save.
+    /// While a custom category is open, every selected book is also filed
+    /// there, so it stays visible where the user added it as well as in All.
+    /// Built-in views (All, Recently Read, Favorites, Read, Deleted) keep the
+    /// plain library-only behaviour.
+    fn add_library_paths(&mut self, paths: &[PathBuf]) {
+        let Some(lib) = self.library.as_mut() else { return };
+        let target = self.library_ui.active_category().map(str::to_owned);
+        let (added, errors) = match target.as_deref() {
+            Some(category) => lib.add_books_to_category(paths, category),
+            None => lib.add_books(paths),
+        };
+        if let Some(lib) = &self.library {
+            let _ = lib.save();
+        }
+        if errors.is_empty() {
+            self.library_ui.set_status(format!("Added {added} book{}.", if added == 1 { "" } else { "s" }));
+        } else {
+            self.library_ui.set_error(format!("Added {added}; skipped {}: {}", errors.len(), errors.join("; ")));
         }
     }
 
@@ -9371,6 +9383,106 @@ mod tests {
         assert!(!output_has_fill(&after, highlighter::wash_color(custom, &reopened.active_colors())));
         drop(reopened);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn add_books_from_a_custom_category_shelves_them_there_and_in_all_across_reload() {
+        use crate::library::LibraryFilter;
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let mut app = app_with(None, "library-add-category");
+        app.enable_library();
+        let dir = app.data_dir.clone();
+        {
+            let lib = app.library.as_mut().expect("library enabled");
+            lib.add_category("My Shelf").unwrap();
+            lib.save().unwrap();
+        }
+        let first = dir.join("first.epub");
+        let second = dir.join("second.pdf");
+        let third = dir.join("third.epub");
+        std::fs::copy(book_path(), &first).unwrap();
+        std::fs::copy(sample_path(), &second).unwrap();
+        std::fs::copy(book_path(), &third).unwrap();
+
+        // Real UI frames: open the custom category through the sidebar row.
+        let mut t = 1.0;
+        for _ in 0..3 {
+            headless_frame(&ctx, &mut app, vec![], t);
+            t += 0.05;
+        }
+        let output = headless_frame_out(&ctx, &mut app, vec![], t);
+        t += 0.05;
+        let shelf_pos = *text_centers(&output, "My Shelf").first().expect("the custom category row must be rendered in the real sidebar");
+        t = headless_click(&ctx, &mut app, shelf_pos, t);
+        assert_eq!(app.library_ui.active_category(), Some("My Shelf"), "clicking the real sidebar row must open the custom category");
+
+        // The toolbar's + Add books emits LibraryAction::AddBooks; after the
+        // native picker returns its paths the host calls this exact method.
+        // (The Windows file dialog itself cannot be driven headlessly.)
+        app.add_library_paths(&[first.clone(), second.clone()]);
+        let (first_id, second_id) = {
+            let lib = app.library.as_ref().unwrap();
+            assert_eq!(lib.data.books.len(), 2);
+            let first_id = lib.find_by_path(&first).unwrap().id.clone();
+            let second_id = lib.find_by_path(&second).unwrap().id.clone();
+            for id in [&first_id, &second_id] {
+                assert_eq!(lib.find(id).unwrap().categories, vec!["My Shelf".to_string()]);
+            }
+            let all: Vec<String> = lib.visible_books(&LibraryFilter::All, "").into_iter().map(|i| lib.data.books[i].id.clone()).collect();
+            let shelf: Vec<String> = lib.visible_books(&LibraryFilter::Category("My Shelf".into()), "").into_iter().map(|i| lib.data.books[i].id.clone()).collect();
+            assert_eq!(all.len(), 2);
+            assert_eq!(shelf, all, "both new books are in the active category and in All");
+            assert_eq!(lib.count_for(&LibraryFilter::All), 2);
+            assert_eq!(lib.count_for(&LibraryFilter::Category("My Shelf".into())), 2);
+            assert!(!lib.is_dirty(), "adding from the library saves the catalogue");
+            (first_id, second_id)
+        };
+
+        // The next real frame shows the category with its books, not its empty
+        // state, and the catalogue on disk contains the memberships.
+        let output = headless_frame_out(&ctx, &mut app, vec![], t);
+        assert!(text_centers(&output, "“My Shelf” is empty").is_empty(), "the category must no longer show its empty state");
+        let reloaded = Library::load_from(&dir);
+        assert_eq!(reloaded.data.categories, vec!["My Shelf".to_string()]);
+        assert_eq!(reloaded.data.books.len(), 2);
+        for id in [&first_id, &second_id] {
+            assert_eq!(reloaded.find(id).unwrap().categories, vec!["My Shelf".to_string()]);
+        }
+        assert_eq!(reloaded.count_for(&LibraryFilter::All), 2);
+        assert_eq!(reloaded.count_for(&LibraryFilter::Category("My Shelf".into())), 2);
+
+        // Re-adding the same files from inside the category keeps one record
+        // and one membership per book.
+        app.add_library_paths(&[first.clone(), first.clone(), second.clone()]);
+        {
+            let lib = app.library.as_ref().unwrap();
+            assert_eq!(lib.data.books.len(), 2);
+            for id in [&first_id, &second_id] {
+                assert_eq!(lib.find(id).unwrap().categories, vec!["My Shelf".to_string()]);
+            }
+            assert_eq!(lib.count_for(&LibraryFilter::Category("My Shelf".into())), 2);
+        }
+
+        // Back in a built-in view (a real click on All), adding a third book
+        // leaves it uncategorised: it is only in All, as before the fix.
+        t += 0.05;
+        let output = headless_frame_out(&ctx, &mut app, vec![], t);
+        t += 0.05;
+        let all_pos = *text_centers(&output, "All").first().expect("the All row must be rendered in the real sidebar");
+        let _ = headless_click(&ctx, &mut app, all_pos, t);
+        assert_eq!(app.library_ui.active_category(), None, "All is a built-in view");
+        app.add_library_paths(&[third.clone()]);
+        {
+            let lib = app.library.as_ref().unwrap();
+            assert_eq!(lib.data.books.len(), 3);
+            let third_id = lib.find_by_path(&third).unwrap().id.clone();
+            assert!(lib.find(&third_id).unwrap().categories.is_empty(), "adding from All keeps the book out of custom categories");
+            assert_eq!(lib.count_for(&LibraryFilter::All), 3);
+            assert_eq!(lib.count_for(&LibraryFilter::Category("My Shelf".into())), 2);
+        }
+        let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
 }

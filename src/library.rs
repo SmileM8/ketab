@@ -397,12 +397,38 @@ impl Library {
     /// Add several files. Returns `(added_or_restored, errors)`; already
     /// present (non-deleted) books are ignored silently, not counted.
     pub fn add_books(&mut self, paths: &[PathBuf]) -> (usize, Vec<String>) {
+        self.add_books_inner(paths, None)
+    }
+
+    /// Add several files like [`Library::add_books`], and also file every
+    /// valid selected book into `category` (a custom shelf). This keeps the
+    /// books on the shelf the user is currently viewing: new and restored
+    /// books receive the membership, and an already-present book picked from
+    /// a category is added to that category without being duplicated or
+    /// counted as a new addition. Existing categories are kept in order and a
+    /// book already on the shelf is unchanged. Unknown categories are ignored,
+    /// so the books still land in the library (and therefore in `All`).
+    pub fn add_books_to_category(&mut self, paths: &[PathBuf], category: &str) -> (usize, Vec<String>) {
+        self.add_books_inner(paths, Some(category))
+    }
+
+    fn add_books_inner(&mut self, paths: &[PathBuf], category: Option<&str>) -> (usize, Vec<String>) {
+        // Resolve the canonical stored spelling before mutating so case-only
+        // differences and a just-deleted category can never add a dangling
+        // or differently-cased membership.
+        let target = category.and_then(|name| self.data.canonical_category(name).map(str::to_owned));
         let mut changed = 0usize;
         let mut errors = Vec::new();
         for path in paths {
             match self.add_book_inner(path) {
-                Ok((_, AddOutcome::Added)) | Ok((_, AddOutcome::Restored)) => changed += 1,
-                Ok((_, AddOutcome::Existing)) => {}
+                Ok((id, outcome)) => {
+                    if matches!(outcome, AddOutcome::Added | AddOutcome::Restored) {
+                        changed += 1;
+                    }
+                    if let Some(category) = target.as_deref() {
+                        self.set_book_category(&id, category, true);
+                    }
+                }
                 Err(e) => errors.push(e),
             }
         }
@@ -1559,6 +1585,169 @@ mod tests {
         assert_eq!(pdf.kind, "PDF");
         assert_eq!(pdf.id, id_for_path(&pdf_path()));
         assert!(!pdf.title.is_empty());
+    }
+
+    #[test]
+    fn add_books_to_category_shelves_new_books_there_and_in_all() {
+        let dir = TempDir::new("add-to-category");
+        let mut lib = empty_library(&dir);
+        assert_eq!(lib.add_category("My Shelf").unwrap(), "My Shelf");
+        assert_eq!(lib.add_category("Second Shelf").unwrap(), "Second Shelf");
+
+        let first = dir.path.join("first.epub");
+        let second = dir.path.join("second.pdf");
+        let third = dir.path.join("third.epub");
+        std::fs::copy(epub_path(), &first).unwrap();
+        std::fs::copy(pdf_path(), &second).unwrap();
+        std::fs::copy(epub_path(), &third).unwrap();
+        let missing = dir.path.join("missing.epub");
+
+        // Multiple books plus one bad path: every valid book is added once and
+        // filed under the active category; the bad path is only reported.
+        let (added, errors) = lib.add_books_to_category(&[first.clone(), second.clone(), missing.clone()], "My Shelf");
+        assert_eq!(added, 2);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("missing.epub"), "{errors:?}");
+        assert_eq!(lib.data.books.len(), 2);
+        let first_id = lib.find_by_path(&first).unwrap().id.clone();
+        let second_id = lib.find_by_path(&second).unwrap().id.clone();
+        for id in [&first_id, &second_id] {
+            assert_eq!(lib.find(id).unwrap().categories, vec!["My Shelf".to_string()]);
+        }
+        assert!(lib.is_dirty());
+
+        // All is a virtual view of every non-deleted record, so the same books
+        // are automatically there too, in natural title order, and in the shelf.
+        let ids = |filter: &LibraryFilter| -> Vec<String> {
+            lib.visible_books(filter, "").into_iter().map(|i| lib.data.books[i].id.clone()).collect()
+        };
+        let all_ids = ids(&LibraryFilter::All);
+        let shelf_ids = ids(&LibraryFilter::Category("My Shelf".into()));
+        assert_eq!(lib.count_for(&LibraryFilter::All), 2);
+        assert_eq!(lib.count_for(&LibraryFilter::Category("My Shelf".into())), 2);
+        assert_eq!(shelf_ids, all_ids);
+        assert!(all_ids.contains(&first_id) && all_ids.contains(&second_id));
+        assert_eq!(lib.count_for(&LibraryFilter::Category("Second Shelf".into())), 0);
+
+        // Selecting the same files again from inside the shelf is idempotent:
+        // no duplicate records, memberships, or changed order.
+        let (added, errors) = lib.add_books_to_category(&[first.clone(), first.clone(), second.clone()], "My Shelf");
+        assert_eq!(added, 0);
+        assert!(errors.is_empty());
+        assert_eq!(lib.data.books.len(), 2);
+        assert_eq!(lib.find(&first_id).unwrap().categories, vec!["My Shelf".to_string()]);
+        assert_eq!(lib.find(&second_id).unwrap().categories, vec!["My Shelf".to_string()]);
+        assert_eq!(lib.data.categories, vec!["My Shelf".to_string(), "Second Shelf".to_string()]);
+
+        // Looking up the active shelf case-insensitively stores the canonical
+        // spelling and appends to existing memberships without reordering them.
+        let (added, errors) = lib.add_books_to_category(&[first.clone()], "second shelf");
+        assert_eq!(added, 0);
+        assert!(errors.is_empty());
+        assert_eq!(lib.find(&first_id).unwrap().categories, vec!["My Shelf".to_string(), "Second Shelf".to_string()]);
+        assert_eq!(lib.count_for(&LibraryFilter::Category("My Shelf".into())), 2);
+        assert_eq!(lib.count_for(&LibraryFilter::Category("Second Shelf".into())), 1);
+
+        // A category that no longer exists when the picker returns is never
+        // recreated or left dangling: the book still lands in All.
+        let ghost = dir.path.join("ghost.epub");
+        std::fs::copy(epub_path(), &ghost).unwrap();
+        let (added, errors) = lib.add_books_to_category(&[ghost.clone()], "No Longer Exists");
+        assert_eq!(added, 1);
+        assert!(errors.is_empty());
+        let ghost_id = lib.find_by_path(&ghost).unwrap().id.clone();
+        assert!(lib.find(&ghost_id).unwrap().categories.is_empty());
+        assert_eq!(lib.count_for(&LibraryFilter::All), 3);
+        assert_eq!(lib.data.categories, vec!["My Shelf".to_string(), "Second Shelf".to_string()]);
+
+        // Memberships are persisted with the catalogue and survive a reload.
+        lib.save().unwrap();
+        assert!(!lib.is_dirty());
+        let reloaded = Library::load_from(&dir.path);
+        assert_eq!(reloaded.data, lib.data);
+        assert_eq!(reloaded.find(&first_id).unwrap().categories, vec!["My Shelf".to_string(), "Second Shelf".to_string()]);
+        assert_eq!(reloaded.find(&second_id).unwrap().categories, vec!["My Shelf".to_string()]);
+        assert_eq!(reloaded.count_for(&LibraryFilter::All), 3);
+        assert_eq!(reloaded.count_for(&LibraryFilter::Category("My Shelf".into())), 2);
+        assert_eq!(reloaded.count_for(&LibraryFilter::Category("Second Shelf".into())), 1);
+    }
+
+    #[test]
+    fn add_books_to_category_restores_deleted_books_and_keeps_metadata() {
+        let dir = TempDir::new("restore-to-category");
+        let mut lib = empty_library(&dir);
+        lib.add_category("Keep").unwrap();
+        lib.add_category("Current").unwrap();
+        let book_file = dir.path.join("returning.pdf");
+        std::fs::copy(pdf_path(), &book_file).unwrap();
+        let (added, errors) = lib.add_books(&[book_file.clone()]);
+        assert_eq!((added, errors.len()), (1, 0));
+        let id = lib.find_by_path(&book_file).unwrap().id.clone();
+        assert_eq!(lib.toggle_favorite(&id), Some(true));
+        assert!(lib.set_book_category(&id, "Keep", true));
+        assert!(lib.soft_delete(&id));
+        assert_eq!(lib.count_for(&LibraryFilter::Category("Current".into())), 0);
+        assert_eq!(lib.count_for(&LibraryFilter::All), 0);
+
+        // Re-adding the deleted book while viewing Current restores it and puts
+        // it on that shelf as well as All, preserving its favorite flag and
+        // earlier category order.
+        let (added, errors) = lib.add_books_to_category(&[book_file.clone()], "Current");
+        assert_eq!((added, errors.len()), (1, 0));
+        let restored = lib.find(&id).unwrap();
+        assert!(!restored.deleted);
+        assert!(restored.favorite);
+        assert_eq!(restored.categories, vec!["Keep".to_string(), "Current".to_string()]);
+        assert_eq!(lib.count_for(&LibraryFilter::All), 1);
+        assert_eq!(lib.count_for(&LibraryFilter::Category("Keep".into())), 1);
+        assert_eq!(lib.count_for(&LibraryFilter::Category("Current".into())), 1);
+        assert_eq!(lib.data.books.len(), 1, "restoring reuses the existing record");
+
+        // Already present and already on Current: a no-op that does not dirty.
+        lib.save().unwrap();
+        let (added, errors) = lib.add_books_to_category(&[book_file.clone()], "Current");
+        assert_eq!((added, errors.len()), (0, 0));
+        assert!(!lib.is_dirty());
+        assert_eq!(lib.find(&id).unwrap().categories, vec!["Keep".to_string(), "Current".to_string()]);
+    }
+
+    #[test]
+    fn selecting_an_existing_book_from_a_category_adds_only_the_membership() {
+        let dir = TempDir::new("existing-to-category");
+        let mut lib = empty_library(&dir);
+        lib.add_category("Current").unwrap();
+        let book_file = dir.path.join("already.pdf");
+        std::fs::copy(pdf_path(), &book_file).unwrap();
+        let (added, errors) = lib.add_books(&[book_file.clone()]);
+        assert_eq!((added, errors.len()), (1, 0));
+        let id = lib.find_by_path(&book_file).unwrap().id.clone();
+        assert!(lib.find(&id).unwrap().categories.is_empty());
+        lib.save().unwrap();
+
+        // The book is already in All. Picking it again from inside Current must
+        // make it visible on that shelf too, without claiming a new addition.
+        let (added, errors) = lib.add_books_to_category(&[book_file.clone()], "Current");
+        assert_eq!((added, errors.len()), (0, 0));
+        assert!(lib.is_dirty(), "adding the membership still needs saving");
+        assert_eq!(lib.data.books.len(), 1);
+        assert_eq!(lib.find(&id).unwrap().categories, vec!["Current".to_string()]);
+        assert_eq!(lib.count_for(&LibraryFilter::All), 1);
+        assert_eq!(lib.count_for(&LibraryFilter::Category("Current".into())), 1);
+        let still = lib.find(&id).unwrap();
+        assert!(!still.favorite && !still.read, "only the explicit favourite/read actions touch those flags");
+        lib.save().unwrap();
+        assert_eq!(Library::load_from(&dir.path).find(&id).unwrap().categories, vec!["Current".to_string()]);
+
+        // Plain add_books (used from All and other built-in views) still leaves
+        // new books uncategorised.
+        let plain = dir.path.join("plain.epub");
+        std::fs::copy(epub_path(), &plain).unwrap();
+        let (added, errors) = lib.add_books(&[plain.clone()]);
+        assert_eq!((added, errors.len()), (1, 0));
+        let plain_id = lib.find_by_path(&plain).unwrap().id.clone();
+        assert!(lib.find(&plain_id).unwrap().categories.is_empty());
+        assert_eq!(lib.count_for(&LibraryFilter::All), 2);
+        assert_eq!(lib.count_for(&LibraryFilter::Category("Current".into())), 1);
     }
 
     #[test]
