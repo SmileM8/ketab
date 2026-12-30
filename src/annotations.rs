@@ -99,6 +99,24 @@ impl StoredHighlights {
     pub fn is_empty(&self) -> bool {
         self.known.is_empty() && self.unknown.is_empty()
     }
+
+    /// Largest numeric id used by either a known highlight or a preserved
+    /// future/unknown entry. Unknown entries often carry the same `id` field
+    /// (for example a future handwriting mark), so allocations must reserve
+    /// those numbers as well.
+    fn max_numeric_id(&self) -> u64 {
+        let unknown_max = self
+            .unknown
+            .iter()
+            .filter_map(|entry| entry.as_object()?.get("id")?.as_u64())
+            .max()
+            .unwrap_or(0);
+        self.known.iter().map(|h| h.id).max().unwrap_or(0).max(unknown_max)
+    }
+
+    fn next_id(&self) -> u64 {
+        self.max_numeric_id().saturating_add(1).max(1)
+    }
 }
 
 impl From<Vec<Highlight>> for StoredHighlights {
@@ -651,7 +669,7 @@ impl AnnotationStore {
             existing.color = color;
             return (existing.id, true);
         }
-        let next = doc.highlights.iter().map(|h| h.id).max().unwrap_or(0).saturating_add(1).max(1);
+        let next = doc.highlights.next_id();
         doc.highlights.push(Highlight { id: next, color, anchor });
         (next, true)
     }
@@ -734,13 +752,22 @@ impl AnnotationStore {
             highlights.retain_mut(|h| h.anchor.sanitize());
             // Ids identify a highlight for recolouring/removal. Repair zero or
             // duplicate ids from hand-edited files while preserving order.
-            let mut next_id = highlights.iter().map(|h| h.id).max().unwrap_or(0).saturating_add(1).max(1);
-            let mut seen = BTreeSet::new();
-            for h in highlights.iter_mut() {
+            // Reserve numeric ids used by preserved unknown entries too, so a
+            // repaired known mark can never collide with a future highlight.
+            let mut next_id = highlights.next_id();
+            let mut seen: BTreeSet<u64> = highlights
+                .unknown
+                .iter()
+                .filter_map(|entry| entry.as_object()?.get("id")?.as_u64())
+                .collect();
+            for h in highlights.known.iter_mut() {
                 if h.id == 0 || !seen.insert(h.id) {
+                    while seen.contains(&next_id) {
+                        next_id = next_id.saturating_add(1);
+                    }
                     h.id = next_id;
-                    next_id = next_id.saturating_add(1);
                     seen.insert(h.id);
+                    next_id = next_id.saturating_add(1);
                 }
             }
         }
@@ -1828,7 +1855,7 @@ mod tests {
                     "bookmarks": [2],
                     "highlights": [
                         {"id": 4, "color": [12, 34, 56], "anchor": {"kind": "epub", "start_word": 3, "start_offset": 0, "end_word": 4, "end_offset": 0}},
-                        {"id": 5, "color": [1, 2, 3], "anchor": {"kind": "handwriting", "strokes": [[1,2,3]]}},
+                        {"id": 7, "color": [1, 2, 3], "anchor": {"kind": "handwriting", "strokes": [[1,2,3]]}},
                         {"id": "not-a-number", "color": "pink"},
                         17,
                         {"id": 6, "color": [90, 80, 70], "anchor": {"kind": "pdf", "rects": [{"page": 3, "x0": 0.1, "y0": 0.2, "x1": 0.6, "y1": 0.25}]}}
@@ -1854,11 +1881,29 @@ mod tests {
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let raw_highlights = saved["documents"]["book"]["highlights"].as_array().expect("highlights remain an array");
         assert_eq!(raw_highlights.len(), 5, "2 known + 3 unknown entries round-tripped");
-        assert!(raw_highlights.iter().any(|h| h["anchor"]["kind"] == "handwriting" && h["id"] == 5), "future handwriting highlight preserved verbatim");
+        assert!(raw_highlights.iter().any(|h| h["anchor"]["kind"] == "handwriting" && h["id"] == 7), "future handwriting highlight preserved verbatim");
         assert!(raw_highlights.iter().any(|h| h["color"] == "pink"), "malformed entry from another writer is not silently deleted");
         let again = AnnotationStore::load_from(&path);
         assert_eq!(again.highlights("book"), hs.as_slice());
         assert_eq!(again.note("book", 0), "Keep my notes");
         assert_eq!(again.note("book", 1), "A new note from an older build");
+
+        // Allocating a new known mark must skip ids reserved by unknown entries
+        // (the preserved handwriting mark already uses id 7, while known ids are
+        // 4 and 6), and saving must keep every numeric id unique.
+        let mut future = again;
+        let (id, changed) = future.add_highlight("book", epub_highlight(20, 21), [9, 8, 7]);
+        assert!(changed);
+        assert_eq!(id, 8, "new highlight id skips both known and preserved-unknown ids");
+        future.save_to(&path).unwrap();
+        let resaved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let mut ids: Vec<u64> = resaved["documents"]["book"]["highlights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|h| h.get("id").and_then(|v| v.as_u64()))
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec![4, 6, 7, 8], "known and future highlight ids stay unique after allocation");
     }
 }
