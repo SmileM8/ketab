@@ -1,4 +1,4 @@
-Ketab 1.4.0 - a light, fast reader for PDF, CBZ/ZIP, EPUB and images
+Ketab 1.5.0 - a light, fast reader for PDF, CBZ/ZIP, EPUB and images
 =====================================================================
 
 Packaging notes for a locally built executable
@@ -30,11 +30,25 @@ Reading controls
   Mouse wheel        Zoom at the cursor (in Scroll/Flow view: scroll the text)
   Ctrl + wheel/pinch Zoom at the pointer. In Scroll view the passage stays put;
                      in Flow the same laid-out text magnifies with no reflow.
-  Drag               Pan. Scroll and single-column Flow move both axes when
-                     magnified. Paged Flow pans only its current row.
+  Drag               Select text in PDF/EPUB (the default). On comics, photos
+                     and image-only pages it moves the picture/page instead.
+  Ctrl + Drag        Temporarily pan the page while in Select mode.
+  Pan (P)            Toolbar toggle (also P): primary drag moves the page in
+                     every mode. A fresh launch starts in Select mode again.
+  Ctrl + C           Copy the selected text. Selection alone never touches the
+                     clipboard. Copies keep logical reading order, single
+                     spaces between words and one newline between paragraphs.
+  H / Highlighter    Open a compact highlighter palette: six preset inks plus
+                     a custom colour square/mixer. Pick an ink to highlight
+                     the selection; chosen colours are saved with the mark.
+  Right-click        Copy/highlight a selection, or recolour/remove an existing
+                     highlight under the pointer.
+  Esc                Close dialogs/palettes or clear the selection.
   Shift + wheel      Pan sideways when magnified in Flow
-  Double-click       Reset to fit. In Scroll view it keeps your place; in Flow
-                     it returns to the fitted scale around your passage.
+  Double-click       Reset to fit on the reading surface. In Scroll view it
+                     keeps your place; in Flow it returns to the fitted scale
+                     around your passage. Toolbar/edge Next and Prev buttons
+                     never trigger double-click zoom.
   Zoom field         Click the percentage, type a number (e.g. 137), press Enter
   + / -              Zoom in / out       0 or R: reset     1: 100%
   F / W              Fit page / fit width
@@ -54,17 +68,19 @@ Reading controls
                      wheel or edge buttons. Zoom only magnifies: line breaks,
                      glyph look, line spacing and paragraph spacing never
                      change with zoom; only Text settings reflow them. Zoom
-                     touches neither the layout nor its tile cache. When
-                     magnified, wheel/drag first pans inside the active row
-                     to its edge, then turns. EPUB books only, crisp
-                     Q16.16/pixel-snapped rendering.
+                     touches neither the layout nor its tile cache. Default
+                     drag selects text; Ctrl+drag, Pan mode or Shift+wheel
+                     moves the page. EPUB books only, crisp pixel-snapped
+                     rendering. Changing font family, size or spacing keeps
+                     the passage at your reading focus in place.
   Text settings      Compact window near Settings: font, size, line spacing,
-                     letter spacing, paragraph spacing, Flow padding and Fade
+                     letter spacing, paragraph spacing, Flow width and Fade
                      window (10-100%; low = almost invisible see-through).
-                     Flow padding applies to every Flow column count and all
-                     outer sides: 100% default, lower widens columns and thins
-                     margins, 0% removes all outer padding so text spans the
-                     entire screen edge-to-edge (internal gutters stay fixed).
+                     Flow width runs 0% (default, classic comfortable layout)
+                     to 100%: raising it thins margins/gutters and trades
+                     parallel columns for longer lines until 100% is one
+                     edge-to-edge full-page column for every column dial.
+                     Old 1.4 Flow padding settings migrate automatically.
                      Clicking outside closes it. The
                      family menu shows the generic choices and all seven
                      optional reading fonts without scrolling; downloaded
@@ -95,6 +111,34 @@ Reading controls
   Settings button    Theme, custom colours, whole-window dimmer, text contrast,
                      scroll speed, typography, optional downloaded/imported fonts,
                      library, performance profile
+  Help (?)           Themed Shortcuts & Help card with grouped key/mouse/button
+                     chips; two columns on desktop and a scrollable compact
+                     card on the smallest windows.
+
+Select, highlights, PDF zoom and right-to-left reading
+------------------------------------------------------
+  * PDF zoom memory: the first single-page open of a PDF is actual 100%, with
+    a tall page aligned to its top so the opening lines are visible. Zooming
+    saves that book's percentage (in view_state.json, no library required);
+    reopening restores it. Resizing the window never refits the page. The
+    Contents/Search/Notes jumps keep your fixed zoom. Scroll and multi-page
+    grid keep their own fit rules.
+  * Persistent highlighter: custom-colour marks work in Single, Scroll,
+    multi-page and Flow views. EPUB marks are anchored to canonical source
+    words, so they survive font family, size, spacing, pagination, zoom and
+    mode changes; PDF marks are normalized page rectangles. Marks save
+    immediately in annotations.json and return after restart. Repeating the
+    same range recolours it; partially overlapping marks layer in creation
+    order.
+  * Right-to-left EPUB: true Unicode Bidirectional Algorithm and OpenType
+    shaping using rustybuzz, giving joined Arabic/Persian letters, lam-alef
+    ligatures, harakat, tatweel, ZWNJ, Persian digits, mirrored punctuation
+    and mixed Persian/English/RTL lines in fixed pages and Flow. Paragraphs
+    align to the right for RTL; copy/search/highlights stay in logical order.
+    Selected Latin-only fonts fall back to an installed Arabic-capable system
+    font (Segoe UI/Tahoma/Arial etc.); no font is embedded in ketab.exe.
+    PDF pages keep their producer's layout; selectable PDF text needs a text
+    layer (no OCR).
 
 EPUB, themes and typography
 ---------------------------
@@ -109,16 +153,17 @@ EPUB, themes and typography
     themes for crisper, easier reading. Paper colour, sepia warmth, coloured
     artwork and photos stay untouched. Changing contrast refreshes the tiles
     without reflowing or moving the page.
-  * Flow padding (Text settings) now works in every Flow mode: 1-8 columns,
-    left/right/top/bottom outer margins. Lower it for wider columns and thinner
-    margins; 0% gives edge-to-edge full-screen Flow text. Only the outer padding
-    is removed - the fixed gutters between parallel columns remain.
+  * Flow width (Text settings) is your line-length freedom: 0% keeps the
+    classic layout unchanged (1.15x fit zoom for one column, 0.8x multi).
+    Higher values shrink outer margins, narrow gutters/row gaps, relax the
+    readable width cap and merge parallel columns; 100% gives one full-page
+    edge-to-edge column for every dial count. Zoom remains pure magnification.
   * EPUB font family (Serif, Sans Serif, Monospace, seven optional downloadable
     reading fonts, or your own imported fonts), font size, line spacing, letter
     spacing and paragraph spacing are editable in Settings and in the
     dedicated Text settings popup. Changes reflow the current book live after
     a short pause and keep the exact passage under your eyes in Single,
-    Scroll and Flow.
+    Scroll and Flow — even after Ctrl+wheel/pinch zooming.
   * Zooming in/out in Scroll view keeps the same passage and page under the
     viewport centre - you never lose your place when zooming out. In Flow the
     layout is frozen under zoom, so text looks and spaces identically at every
@@ -142,7 +187,8 @@ EPUB, themes and typography
     3.8 MB to your data folder and nothing to the executable. Automatic
     download uses Windows WinHTTP/Schannel (Windows only); you can still add
     .ttf/.otf fonts manually in Settings on any platform.
-  * PDFs keep their original embedded layout.
+  * PDFs keep their original embedded layout. Arabic/Persian PDFs display as
+    authored; selection/copy uses extracted Unicode text.
 
 Optional library
 ----------------
@@ -153,13 +199,16 @@ Optional library
   search by title or author; favorites, read status, progress, soft delete and
   restore. A book is added to Read only when you right-click it and choose
   "Add to Read"; opening it or finishing it never does that automatically.
+  Adding books while inside one of your categories files them into that
+  category and All at once.
   Import/Export uses a portable .ketablib.json file. Removing a book
   from the library never deletes the book file. Everything stays on this PC.
 
 Where your data lives
 ---------------------
   %APPDATA%\Ketab\settings.json      preferences
-  %APPDATA%\Ketab\annotations.json   notes and page bookmarks
+  %APPDATA%\Ketab\annotations.json   notes, page bookmarks and colour highlights
+  %APPDATA%\Ketab\view_state.json    remembered zoom percentage per PDF
   %APPDATA%\Ketab\library.json       optional library catalogue
   %APPDATA%\Ketab\covers\            cover thumbnails
   %APPDATA%\Ketab\fonts\             imported .ttf/.otf fonts
@@ -186,8 +235,9 @@ Notes
     .pbm, plus folders of images. Anything else Windows has a codec for
     (AVIF, HEIC, JXL, raw camera files...) goes through Windows Imaging
     Component without extra DLLs.
-  * Search needs a text layer: EPUB and PDF text are searchable; scanned
-    image PDFs and comics are not (no OCR).
+  * Search/selection need a text layer: EPUB and PDF text are searchable and
+    selectable; scanned image PDFs and comics are not (no OCR). PDF selection
+    is within one page at a time.
   * Typography settings apply to reflowable EPUB books; PDFs stay fixed.
     Text contrast applies to neutral rendered text and graphics in both.
   * The Ketab icon is embedded in ketab.exe for Explorer, shortcuts and the
