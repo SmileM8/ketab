@@ -51,7 +51,12 @@ const MESSAGE_SECONDS: u64 = 6;
 /// smaller default so each parallel column remains a readable measure.
 const FLOW_DEFAULT_ZOOM_SINGLE: f32 = 1.15;
 const FLOW_DEFAULT_ZOOM_MULTI: f32 = 0.8;
-const FLOW_MIN_ZOOM: f32 = 0.15;
+/// Absolute lower bound for the fitted Flow baseline. It is tiny on purpose:
+/// in a very narrow viewer (for example the minimum window with the document
+/// sidebar open) five to eight parallel columns must still fit the viewport
+/// instead of clipping the rightmost columns. Normal windows use the much
+/// larger comfortable fit defaults and readable-width cap.
+const FLOW_MIN_ZOOM: f32 = 0.01;
 const FLOW_SIDE_PAD: f32 = 26.0;
 const FLOW_TOP_PAD: f32 = 20.0;
 const FLOW_GUTTER: f32 = 28.0;
@@ -480,7 +485,7 @@ impl Selection {
 #[derive(Clone, Debug)]
 enum SelectionDrag {
     Pdf { page: usize, anchor_word: usize, pane: PagePane },
-    Epub { anchor_word: u32, pane: PagePane },
+    Epub { anchor_word: u32 },
 }
 
 /// Nearest PDF word to a screen point, measured against its painted glyph
@@ -2674,7 +2679,7 @@ impl Ketab {
         let n = columns.clamp(1, 8) as f32;
         let pad = self.flow_side_pad_for();
         let gutter = flow_gutter_for(self.settings.flow_width);
-        let avail = (view.width() - 2.0 * pad - (n - 1.0) * gutter).max(120.0);
+        let avail = (view.width() - 2.0 * pad - (n - 1.0) * gutter).max(1.0);
         (avail / (n * FLOW_MIN_COL_W)).clamp(FLOW_MIN_ZOOM, MAX_ZOOM)
     }
 
@@ -2983,7 +2988,7 @@ impl Ketab {
         let side_pad_screen = self.flow_side_pad_for();
         let top_pad_screen = self.flow_top_pad_for();
         let gutter = flow_gutter_for(flow_width);
-        let avail = (view.width() - 2.0 * side_pad_screen - (columns.saturating_sub(1)) as f32 * gutter).max(100.0);
+        let avail = (view.width() - 2.0 * side_pad_screen - (columns.saturating_sub(1)) as f32 * gutter).max(1.0);
         let col_w = (avail / (columns as f32 * fit_zoom)).clamp(FLOW_MIN_COL_W, self.flow_max_col_w_for(view, columns));
         let col_h = ((view.height() - 2.0 * top_pad_screen) / fit_zoom).clamp(100.0, 40_000.0);
         let Some(layout) = doc.make_flow_layout(col_w, col_h, columns).map(Arc::new) else {
@@ -4062,6 +4067,72 @@ impl Ketab {
         screen.contains(pos).then_some(PagePane { page: self.page, screen, clip: view, zoom: self.zoom, selected: false })
     }
 
+    /// All painted page/column panes currently visible, in screen order. Used
+    /// to extend an EPUB selection smoothly across Flow columns, Flow rows,
+    /// adjacent Scroll pages and multi-page grid cells.
+    fn visible_reader_panes(&self, view: egui::Rect, ppp: f32) -> Vec<PagePane> {
+        let Some(doc) = self.doc.as_ref() else { return Vec::new() };
+        if self.is_flow() {
+            return self.flow_visible_panes(view, ppp);
+        }
+        if self.is_multi() {
+            let Some(grid) = self.last_grid.as_ref() else { return Vec::new() };
+            let mut out = Vec::new();
+            for idx in 0..grid.cells.len().min(8) {
+                let page = grid.batch_start + idx;
+                if page >= doc.page_count() {
+                    break;
+                }
+                let (pw, ph) = doc.page_size(page);
+                let zoom = self.pane_effective_zoom(idx);
+                let cell = grid.cells[idx];
+                let center = if self.pane_center[idx] == egui::Vec2::ZERO { egui::vec2(pw * 0.5, ph * 0.5) } else { self.pane_center[idx] };
+                let screen = egui::Rect::from_min_size(
+                    egui::pos2(cell.center().x - center.x * zoom, cell.center().y - center.y * zoom),
+                    egui::vec2(pw * zoom, ph * zoom),
+                );
+                out.push(PagePane { page, screen, clip: cell, zoom, selected: page == self.page });
+            }
+            return out;
+        }
+        if self.is_scroll() {
+            return self
+                .visible_pages(view, ppp)
+                .into_iter()
+                .map(|(page, screen)| PagePane { page, screen, clip: view, zoom: self.zoom, selected: false })
+                .collect();
+        }
+        vec![PagePane { page: self.page, screen: self.page_screen_rect(view, ppp), clip: view, zoom: self.zoom, selected: false }]
+    }
+
+    /// Canonical EPUB word under (or nearest to) a drag pointer. The pane under
+    /// the pointer is searched first; in gutters/outside the page the nearest
+    /// visible word across all panes wins, so dragging across a column, row,
+    /// grid cell or page boundary extends the selection with a canonical range.
+    fn epub_focus_for_pointer(&self, doc: &Document, view: egui::Rect, pos: egui::Pos2, ppp: f32) -> Option<u32> {
+        if let Some(pane) = self.pane_for_screen_point(view, pos, ppp) {
+            let boxes = doc.epub_text_boxes(pane.page);
+            let (cw, ch) = doc.page_size(pane.page);
+            if let Some((canon, _)) = epub_word_near(&boxes, &pane, cw, ch, pos) {
+                return Some(canon);
+            }
+        }
+        let mut best: Option<(u32, f32)> = None;
+        for pane in self.visible_reader_panes(view, ppp) {
+            if pane.screen.width() <= 0.0 || pane.screen.height() <= 0.0 {
+                continue;
+            }
+            let boxes = doc.epub_text_boxes(pane.page);
+            let (cw, ch) = doc.page_size(pane.page);
+            if let Some((canon, d2)) = epub_word_near(&boxes, &pane, cw, ch, pos) {
+                if best.map_or(true, |(_, bd)| d2 < bd) {
+                    best = Some((canon, d2));
+                }
+            }
+        }
+        best.map(|(canon, _)| canon)
+    }
+
     fn make_pdf_selection(
         words: &[crate::pdf::PdfWord],
         pane: &PagePane,
@@ -4116,7 +4187,7 @@ impl Ketab {
                     return None;
                 }
                 self.selection = Some(Selection::Epub(EpubSelection { start_word: anchor_word, end_word: anchor_word, text }));
-                Some(SelectionDrag::Epub { anchor_word, pane })
+                Some(SelectionDrag::Epub { anchor_word })
             }
             _ => None,
         }
@@ -4158,14 +4229,18 @@ impl Ketab {
                     }
                 }
             }
-            SelectionDrag::Epub { anchor_word, pane } => {
+            SelectionDrag::Epub { anchor_word } => {
                 let Some(doc) = self.doc.clone() else { return };
                 if doc.kind != crate::book::Kind::Epub {
                     return;
                 }
-                let boxes = doc.epub_text_boxes(pane.page);
-                let (cw, ch) = doc.page_size(pane.page);
-                let Some((focus_word, _)) = epub_word_near(&boxes, &pane, cw, ch, pos) else { return };
+                // Resolve the live pane under the pointer on every move so a
+                // drag can begin in one Flow column / grid cell / Scroll page
+                // and finish in another. The stored anchor is canonical, so
+                // the result is one logical range across all panes in between.
+                let view = self.view_rect;
+                let ppp = ctx.pixels_per_point().max(0.1);
+                let Some(focus_word) = self.epub_focus_for_pointer(&doc, view, pos, ppp) else { return };
                 let start_word = anchor_word.min(focus_word);
                 let end_word = anchor_word.max(focus_word);
                 let text = doc.epub_copy_text(start_word, end_word);
@@ -11461,6 +11536,150 @@ mod tests {
         let restore = ctx.memory(|m| m.area_rect(egui::Id::new("ketab-restore-toolbar"))).expect("restore pill laid out");
         assert!(palette_collapsed.top() >= restore.bottom() + 4.0, "palette clears restore control: palette {palette_collapsed:?}, restore {restore:?}");
         assert!(palette_collapsed.bottom() <= screen.bottom(), "collapsed palette fits window: {palette_collapsed:?}");
+        let _ = std::fs::remove_dir_all(&app.data_dir);
+    }
+
+    #[test]
+    fn epub_drag_selection_crosses_flow_columns_and_multi_page_cells() {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(1.0);
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 803.0));
+        let mut t = 1.0;
+
+        // Two Flow columns in one fitted spread: press in the left column and
+        // release over a word in the right column.
+        let mut app = app_with(Some(rtl_book_path()), "rtl-epub-cross-flow");
+        app.fit_window = false;
+        app.settings.flow_columns = 2;
+        for _ in 0..5 {
+            let _ = headless_frame_in(&ctx, &mut app, view, vec![], t);
+            t += 0.05;
+        }
+        app.enter_flow(&ctx);
+        for _ in 0..5 {
+            let _ = headless_frame_in(&ctx, &mut app, view, vec![], t);
+            t += 0.05;
+        }
+        assert!(app.is_flow() && app.flow_state.as_ref().is_some_and(|st| st.layout.columns == 2));
+        let doc = app.doc.clone().unwrap();
+        let panes = app.flow_visible_panes(app.view_rect, 1.0);
+        assert!(panes.len() >= 2, "both Flow columns visible: {}", panes.len());
+        let visible_in = |pane: &PagePane| -> Vec<u32> {
+            let boxes = doc.epub_text_boxes(pane.page);
+            let (cw, ch) = doc.page_size(pane.page);
+            boxes
+                .iter()
+                .filter(|b| {
+                    let c = pane.screen.min + egui::vec2((b.rect[0] + b.rect[2]) * 0.5 / cw * pane.screen.width(), (b.rect[1] + b.rect[3]) * 0.5 / ch * pane.screen.height());
+                    app.view_rect.shrink(4.0).contains(c)
+                })
+                .map(|b| b.canon)
+                .collect()
+        };
+        let first = visible_in(&panes[0]);
+        let second = visible_in(&panes[1]);
+        assert!(first.len() >= 3 && second.len() >= 3, "words visible in both columns: {} / {}", first.len(), second.len());
+        let a = first[1];
+        let b = second[1];
+        assert_ne!(panes[0].page, panes[1].page);
+        assert!(b > a, "second column holds later logical words: {a} then {b}");
+        let expected = doc.epub_copy_text(a, b);
+        let from = epub_canon_center(&app, &panes[0], a);
+        let to = epub_canon_center(&app, &panes[1], b);
+        assert!(app.view_rect.contains(from) && app.view_rect.contains(to));
+        let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        match app.selection.clone().expect("cross-column Flow drag selects one semantic range") {
+            Selection::Epub(e) => {
+                assert_eq!((e.start_word, e.end_word), (a, b), "drag from Flow column 1 into column 2 spans both columns");
+                assert_eq!(e.text, expected);
+                assert!(e.text.chars().count() > 40 && e.text.contains('\n'), "passage covers the end of column one and start of column two");
+            }
+            other => panic!("expected EPUB selection, got {other:?}"),
+        }
+        let frame = headless_frame_mods(&ctx, &mut app, vec![], next, Default::default());
+        let selected_color = highlighter::selection_color(&app.active_colors());
+        let painted = frame
+            .shapes
+            .iter()
+            .filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == selected_color))
+            .count();
+        assert!(painted >= 2, "selection paints on both Flow columns: {painted} rects");
+        drop(app);
+
+        // Multi-page grid: press on the left page and release on the right page.
+        let mut grid = app_with(Some(rtl_book_path()), "rtl-epub-cross-grid");
+        grid.fit_window = false;
+        let mut tg = next + 0.1;
+        for _ in 0..5 {
+            let _ = headless_frame_in(&ctx, &mut grid, view, vec![], tg);
+            tg += 0.05;
+        }
+        grid.set_pages_per_view(2, &ctx);
+        for _ in 0..5 {
+            let _ = headless_frame_in(&ctx, &mut grid, view, vec![], tg);
+            tg += 0.05;
+        }
+        assert!(grid.is_multi() && grid.last_grid.as_ref().is_some_and(|g| g.cells.len() == 2));
+        let doc = grid.doc.clone().unwrap();
+        let pane0 = grid_pane(&grid, 0);
+        let pane1 = grid_pane(&grid, 1);
+        let visible_in_cell = |pane: &PagePane| -> Vec<u32> {
+            let boxes = doc.epub_text_boxes(pane.page);
+            let (cw, ch) = doc.page_size(pane.page);
+            boxes
+                .iter()
+                .filter(|b| {
+                    let c = pane.screen.min + egui::vec2((b.rect[0] + b.rect[2]) * 0.5 / cw * pane.screen.width(), (b.rect[1] + b.rect[3]) * 0.5 / ch * pane.screen.height());
+                    pane.clip.shrink(2.0).contains(c)
+                })
+                .map(|b| b.canon)
+                .collect()
+        };
+        let first = visible_in_cell(&pane0);
+        let second = visible_in_cell(&pane1);
+        assert!(first.len() >= 2 && second.len() >= 2, "words visible in both grid cells: {} / {}", first.len(), second.len());
+        let a = first[1];
+        let b = second[second.len() / 2];
+        assert!(b > a, "second page holds later logical words: {a} then {b}");
+        let expected = doc.epub_copy_text(a, b);
+        let from = epub_canon_center(&grid, &pane0, a);
+        let to = epub_canon_center(&grid, &pane1, b);
+        let _ = headless_drag_outputs(&ctx, &mut grid, from, to, egui::Modifiers::default(), tg);
+        match grid.selection.clone().expect("cross-cell grid drag selects one semantic range") {
+            Selection::Epub(e) => {
+                assert_eq!((e.start_word, e.end_word), (a, b));
+                assert_eq!(e.text, expected);
+            }
+            other => panic!("expected EPUB selection, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&grid.data_dir);
+    }
+
+    #[test]
+    fn narrow_flow_fit_keeps_five_to_eight_columns_inside_the_viewport() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(Some(book_path()), "flow-narrow-fit");
+        let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(268.0, 500.0));
+        app.view_rect = view;
+        app.settings.flow_columns = 8;
+        app.settings.flow_width = 0;
+        app.enter_flow(&ctx);
+        app.flow_update(view, &ctx, Instant::now());
+        let (columns, column_count, fit_zoom, col_w) = {
+            let st = app.flow_state.as_ref().expect("Flow layout built");
+            (st.layout.columns, st.layout.column_count, st.fit_zoom, st.layout.col_w)
+        };
+        assert_eq!(columns, 8);
+        assert!((1..=8).contains(&column_count), "the short fixture needs at least one column: {column_count}");
+        assert!(fit_zoom < 0.15, "a 268 pt viewer needs a smaller fit than the old 15% floor: {fit_zoom}");
+        let total = 8.0 * col_w * fit_zoom + 7.0 * flow_gutter_for(0) + 2.0 * app.flow_side_pad_for();
+        assert!(total <= view.width() + 0.05, "fitted eight-column grid must not overflow narrow viewer: {total} vs {}", view.width());
+        let panes = app.flow_visible_panes(view, 1.0);
+        assert_eq!(panes.len(), column_count, "every non-empty column is visible at fit");
+        assert!(panes.iter().all(|p| p.screen.min.x >= view.min.x - 0.01 && p.screen.max.x <= view.max.x + 0.01), "no rightmost column clipped: {:?}", panes.iter().map(|p| p.screen).collect::<Vec<_>>());
+        // Reset/home uses the same fitted camera and stays in bounds.
+        app.flow_reset_default_zoom(view, &ctx);
+        assert!((app.zoom - fit_zoom).abs() < 1e-6);
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
