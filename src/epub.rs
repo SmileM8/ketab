@@ -1532,6 +1532,23 @@ fn paragraph_dir_attr(attrs: &[(String, String)]) -> Option<Option<bool>> {
     None
 }
 
+/// Elements that never have a closing tag and therefore never push a
+/// direction/formatting scope.
+fn is_void_tag(name: &str) -> bool {
+    matches!(
+        name,
+        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "image" | "input" | "link" | "meta" | "param" | "source" | "track" | "wbr"
+    )
+}
+
+/// Direction attributes establish the base direction of a block, heading or
+/// document. Inline formatting tags inherit their enclosing block's direction;
+/// treating a span as a new paragraph would break the flow of its parent, so
+/// those are handled by Unicode bidi controls inside the paragraph text.
+fn scopes_direction(name: &str) -> bool {
+    matches!(name, "html" | "body" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "svg") || is_block_tag(name)
+}
+
 /// Parse a numeric image dimension (`width`/`height` attribute). Percentages
 /// and other relative units are ignored (return `None`).
 fn attr_length(attrs: &[(String, String)], name: &str) -> Option<f32> {
@@ -1606,7 +1623,12 @@ fn layout_chapter(
     // `direction` attribute: `Some(true)` = RTL, `Some(false)` = LTR, `None`
     // = automatic (first strong character, UAX #9 P2/P3).
     let mut forced_dir: Option<bool> = None;
-    let mut dir_stack: Vec<(String, Option<bool>)> = Vec::new();
+    // One scope per open element: (tag, previous direction, changed direction).
+    // Tracking every element (not just those with a `dir` attribute) keeps
+    // valid nested markup from popping an ancestor's direction when a plain
+    // child closes. An explicit direction change first flushes any pending
+    // parent text under the old direction.
+    let mut dir_stack: Vec<(String, Option<bool>, bool)> = Vec::new();
 
     let max_w = PAGE_W - 2.0 * MARGIN_X;
     let image_gap = fonts.image_gap();
@@ -1639,11 +1661,18 @@ fn layout_chapter(
                 if is_skip_tag(&name) {
                     continue;
                 }
-                if !self_close {
-                    if let Some(dir) = paragraph_dir_attr(&attrs) {
-                        dir_stack.push((name.clone(), forced_dir));
-                        forced_dir = dir;
-                    }
+                let opens_scope = !self_close && !is_void_tag(&name);
+                let dir_change = if opens_scope && scopes_direction(&name) { paragraph_dir_attr(&attrs) } else { None };
+                if dir_change.is_some() {
+                    // Pending words belong to the enclosing block; flush them
+                    // before this child establishes its own base direction.
+                    flush_words(&mut words, &mut items, max_w, fonts, forced_dir);
+                }
+                if opens_scope {
+                    dir_stack.push((name.clone(), forced_dir, dir_change.is_some()));
+                }
+                if let Some(dir) = dir_change {
+                    forced_dir = dir;
                 }
                 match name.as_str() {
                     "b" | "strong" => {
@@ -1710,8 +1739,14 @@ fn layout_chapter(
                     _ => {}
                 }
                 // Now leave the `dir` scope this closing tag opened, if any.
-                if let Some(pos) = dir_stack.iter().rposition(|(tag, _)| *tag == name) {
-                    let (_, previous) = dir_stack.remove(pos);
+                if let Some(pos) = dir_stack.iter().rposition(|(tag, _, _)| *tag == name) {
+                    // A document/body-level direction change can still own
+                    // pending words; shape them under this scope before its
+                    // parent direction is restored.
+                    if dir_stack[pos].2 {
+                        flush_words(&mut words, &mut items, max_w, fonts, forced_dir);
+                    }
+                    let (_, previous, _) = dir_stack.remove(pos);
                     dir_stack.truncate(pos);
                     forced_dir = previous;
                 }
@@ -4720,6 +4755,49 @@ mod tests {
             assert!(r[0] >= 0.0 && r[2] <= 420.0, "Flow boxes are column-local: {r:?}");
         }
         assert_eq!(reflowed.canonical_text(2, 5), "سلام دنیا؛ چطور هستید؟", "Flow never mutates logical copy");
+    }
+
+    #[test]
+    fn nested_direction_scopes_flush_parents_and_keep_inherited_direction() {
+        let opf = r#"<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+ <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>Nested Direction</dc:title></metadata>
+ <manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+ <spine><itemref idref="c1"/></spine>
+</package>"#;
+        let ch1 = r#"<?xml version="1.0" encoding="utf-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" dir="rtl"><body>
+<div dir="rtl">متن قبل<div dir="ltr">Hello world</div>متن بعد</div>
+<div dir="rtl"><div>داخل</div><div>۱۲۳</div><div dir="ltr"><span>123</span></div></div>
+</body></html>"#;
+        let book = write_temp_epub(
+            "nested-dir-scope",
+            &[
+                ("mimetype", b"application/epub+zip".to_vec()),
+                ("META-INF/container.xml", CONTAINER_XML.as_bytes().to_vec()),
+                ("OEBPS/content.opf", opf.as_bytes().to_vec()),
+                ("OEBPS/ch1.xhtml", ch1.as_bytes().to_vec()),
+            ],
+        );
+        let epub = Epub::open(&book.path).expect("nested direction book opens");
+        let lines = chapter_lines(&epub);
+        let texts: Vec<String> = lines
+            .iter()
+            .map(|l| l.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(texts, ["متن قبل", "Hello world", "متن بعد", "داخل", "۱۲۳", "123"]);
+        let bases: Vec<bool> = lines.iter().map(|l| l.visual.base_rtl).collect();
+        assert_eq!(
+            bases,
+            [true, false, true, true, true, false],
+            "parent text keeps RTL before a nested LTR block; inner non-dir blocks inherit the outer RTL for digit-only lines; LTR span remains LTR"
+        );
+        // The inherited RTL line with only Persian digits is right-aligned: its
+        // ink box hugs the right margin instead of starting at the left margin.
+        let (right0, right1) = lines[4].visual.word_box(0).expect("digit word box");
+        assert!(right0 > 850.0 && right1 > 880.0 && right1 <= PAGE_W, "inherited RTL digit line is right-aligned: {right0}..{right1}");
+        let (ltr0, _) = lines[5].visual.word_box(0).expect("LTR digit box");
+        assert!(ltr0 < 120.0, "explicit LTR span's digits start at the left margin: {ltr0}");
     }
 
 }
