@@ -13,6 +13,10 @@ pub struct TocEntry {
 
 impl TocEntry {
     pub fn new(title: impl Into<String>, page: usize, depth: usize) -> Self {
-        Self { title: title.into(), page, depth }
+        Self {
+            title: title.into(),
+            page,
+            depth,
+        }
     }
 }

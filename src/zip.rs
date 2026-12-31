@@ -64,7 +64,8 @@ impl Archive {
             return Err("not a zip archive (too small)".into());
         }
         let tail_len = size.min(1 << 20) as usize;
-        file.seek(SeekFrom::End(-(tail_len as i64))).map_err(|e| e.to_string())?;
+        file.seek(SeekFrom::End(-(tail_len as i64)))
+            .map_err(|e| e.to_string())?;
         let mut tail = vec![0u8; tail_len];
         file.read_exact(&mut tail).map_err(|e| e.to_string())?;
         let tail_base = size - tail_len as u64;
@@ -168,7 +169,10 @@ impl Archive {
         if entries.is_empty() {
             return Err("archive contains no entries".into());
         }
-        Ok(Self { file: Mutex::new(file), entries })
+        Ok(Self {
+            file: Mutex::new(file),
+            entries,
+        })
     }
 
     fn read_entry(&self, index: usize) -> Result<Vec<u8>, String> {
@@ -227,7 +231,10 @@ impl Archive {
                 // A bounded prefix of compressed bytes is enough for every
                 // image header we can sniff, and keeps opening a 500 page
                 // archive to a few megabytes of reads.
-                let raw_len = e.comp_size.min((max.saturating_mul(8).saturating_add(4096) as u64).min(4 << 20)) as usize;
+                let raw_len = e
+                    .comp_size
+                    .min((max.saturating_mul(8).saturating_add(4096) as u64).min(4 << 20))
+                    as usize;
                 let raw = read_at(&mut file, data_off, raw_len)?;
                 let want = (max as u64).min(e.uncomp_size.max(1)) as usize;
                 let mut out = Vec::with_capacity(want);
@@ -241,9 +248,11 @@ impl Archive {
 }
 
 fn read_at(file: &mut File, offset: u64, len: usize) -> Result<Vec<u8>, String> {
-    file.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|e| e.to_string())?;
     let mut buf = vec![0u8; len];
-    file.read_exact(&mut buf).map_err(|e| format!("short read: {e}"))?;
+    file.read_exact(&mut buf)
+        .map_err(|e| format!("short read: {e}"))?;
     Ok(buf)
 }
 

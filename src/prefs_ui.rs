@@ -5,7 +5,10 @@
 //! files; the caller owns those side effects.
 
 use crate::font_download::{DownloadProgress, FontDownloads};
-use crate::fonts::{builtin_label, format_size, is_builtin_key, is_installed, optional, OPTIONAL_FONTS, GENERIC_FONTS};
+use crate::fonts::{
+    builtin_label, format_size, is_builtin_key, is_installed, optional, GENERIC_FONTS,
+    OPTIONAL_FONTS,
+};
 use crate::settings::{AppSettings, CustomFont, PerformanceMode};
 use crate::theme::{mix_rgb, ThemeColors, ThemePreset};
 use eframe::egui;
@@ -58,7 +61,9 @@ impl Default for PrefsUi {
 
 impl PrefsUi {
     pub fn new() -> Self {
-        Self { confirm_reset: false }
+        Self {
+            confirm_reset: false,
+        }
     }
 
     /// Shows the "Settings" window when `*open` is true. `font_label` is the
@@ -110,7 +115,9 @@ impl PrefsUi {
                         ui.spacing_mut().button_padding = egui::vec2(9.0, 4.0);
                         ui.set_width(ui.available_width());
                         self.appearance_section(ui, settings, colors, &mut out);
-                        self.reading_section(ui, settings, colors, font_label, data_dir, downloads, &mut out);
+                        self.reading_section(
+                            ui, settings, colors, font_label, data_dir, downloads, &mut out,
+                        );
                         library_section(ui, settings, colors, data_dir, &mut out);
                         performance_section(ui, settings, colors, &mut out);
                         self.data_section(ui, colors, data_dir, &mut out);
@@ -122,13 +129,25 @@ impl PrefsUi {
         out
     }
 
-    fn appearance_section(&mut self, ui: &mut egui::Ui, settings: &mut AppSettings, colors: &ThemeColors, out: &mut PrefsOutcome) {
+    fn appearance_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        settings: &mut AppSettings,
+        colors: &ThemeColors,
+        out: &mut PrefsOutcome,
+    ) {
         section_card(ui, colors, |ui| {
             section_title(ui, colors, "Appearance");
-            caption(ui, colors, "Pick a look for Ketab. Changes apply immediately.");
+            caption(
+                ui,
+                colors,
+                "Pick a look for Ketab. Changes apply immediately.",
+            );
             ui.add_space(2.0);
 
-            let card_w = ((ui.available_width() - THEME_GAP * 4.0) / 5.0).floor().max(56.0);
+            let card_w = ((ui.available_width() - THEME_GAP * 4.0) / 5.0)
+                .floor()
+                .max(56.0);
             let mut chosen: Option<ThemePreset> = None;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = THEME_GAP;
@@ -136,9 +155,15 @@ impl PrefsUi {
                     // Custom previews the palette Custom would use right now:
                     // the active custom palette, or the current preset it
                     // would be seeded from.
-                    let swatch = if preset == ThemePreset::Custom { settings.colors() } else { ThemeColors::preset(preset) };
+                    let swatch = if preset == ThemePreset::Custom {
+                        settings.colors()
+                    } else {
+                        ThemeColors::preset(preset)
+                    };
                     let selected = settings.theme == preset;
-                    if theme_card(ui, card_w, THEME_CARD_H, preset, selected, swatch, colors).clicked() {
+                    if theme_card(ui, card_w, THEME_CARD_H, preset, selected, swatch, colors)
+                        .clicked()
+                    {
                         chosen = Some(preset);
                     }
                 }
@@ -151,7 +176,11 @@ impl PrefsUi {
 
             ui.add_space(4.0);
             let dimmer = slider_row(ui, colors, "Window dimmer", |ui| {
-                ui.add(egui::Slider::new(&mut settings.dim_percent, 0..=75).suffix("%").fixed_decimals(0))
+                ui.add(
+                    egui::Slider::new(&mut settings.dim_percent, 0..=75)
+                        .suffix("%")
+                        .fixed_decimals(0),
+                )
             });
             if dimmer {
                 out.changed = true;
@@ -161,9 +190,12 @@ impl PrefsUi {
             ui.add_space(2.0);
             let contrast = slider_row(ui, colors, "Text contrast", |ui| {
                 ui.add(
-                    egui::Slider::new(&mut settings.text_contrast, crate::settings::MIN_TEXT_CONTRAST..=crate::settings::MAX_TEXT_CONTRAST)
-                        .suffix("%")
-                        .fixed_decimals(0),
+                    egui::Slider::new(
+                        &mut settings.text_contrast,
+                        crate::settings::MIN_TEXT_CONTRAST..=crate::settings::MAX_TEXT_CONTRAST,
+                    )
+                    .suffix("%")
+                    .fixed_decimals(0),
                 )
             });
             if contrast {
@@ -172,8 +204,17 @@ impl PrefsUi {
             caption(ui, colors, "Strengthens neutral book text against its paper so letters look crisper and easier to read. 0% keeps the original look; coloured artwork, photos and the interface stay unchanged.");
 
             divider(ui, colors);
-            ui.label(egui::RichText::new("Custom colours").color(rgb(colors.text)).strong().size(14.0));
-            caption(ui, colors, "Fine-tune every surface. Editing any colour switches to the Custom theme.");
+            ui.label(
+                egui::RichText::new("Custom colours")
+                    .color(rgb(colors.text))
+                    .strong()
+                    .size(14.0),
+            );
+            caption(
+                ui,
+                colors,
+                "Fine-tune every surface. Editing any colour switches to the Custom theme.",
+            );
             ui.add_space(2.0);
 
             let original = settings.colors();
@@ -185,27 +226,42 @@ impl PrefsUi {
             // [muted text, accent], [paper, ink].
             let rows: [[(&str, &str, fn(&mut ThemeColors) -> &mut [u8; 3]); 2]; 4] = [
                 [
-                    ("Background", "App background — the space behind the pages", |p| &mut p.app_bg),
+                    (
+                        "Background",
+                        "App background — the space behind the pages",
+                        |p| &mut p.app_bg,
+                    ),
                     ("Panels", "Toolbar and panel backgrounds", |p| &mut p.chrome),
                 ],
                 [
                     ("Cards", "Cards, inputs and raised fields", |p| &mut p.card),
-                    ("Chrome text", "Primary text on toolbars and panels", |p| &mut p.text),
+                    ("Chrome text", "Primary text on toolbars and panels", |p| {
+                        &mut p.text
+                    }),
                 ],
                 [
-                    ("Muted text", "Secondary text and captions", |p| &mut p.muted),
-                    ("Accent", "Selection, links and focus rings", |p| &mut p.accent),
+                    ("Muted text", "Secondary text and captions", |p| {
+                        &mut p.muted
+                    }),
+                    ("Accent", "Selection, links and focus rings", |p| {
+                        &mut p.accent
+                    }),
                 ],
                 [
-                    ("Page paper", "Paper colour of rendered pages", |p| &mut p.paper),
-                    ("Page ink", "Default text colour on rendered pages", |p| &mut p.ink),
+                    ("Page paper", "Paper colour of rendered pages", |p| {
+                        &mut p.paper
+                    }),
+                    ("Page ink", "Default text colour on rendered pages", |p| {
+                        &mut p.ink
+                    }),
                 ],
             ];
             for row in rows {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = gap;
                     for (label, tip, field) in row {
-                        edited |= color_control(ui, colors, label, tip, field(&mut palette), cell_w);
+                        edited |=
+                            color_control(ui, colors, label, tip, field(&mut palette), cell_w);
                     }
                 });
             }
@@ -214,7 +270,9 @@ impl PrefsUi {
             ui.add_space(4.0);
             let reset = ui
                 .add(egui::Button::new("Reset custom colours to Day"))
-                .on_hover_text("Replace the custom palette with the Day palette and switch to Custom.");
+                .on_hover_text(
+                    "Replace the custom palette with the Day palette and switch to Custom.",
+                );
             if reset.clicked() && reset_custom_to_day(settings) {
                 out.changed = true;
             }
@@ -250,10 +308,17 @@ impl PrefsUi {
             if speed {
                 out.changed = true;
             }
-            caption(ui, colors, "1.8× default — faster than the original; drag or type to change.");
+            caption(
+                ui,
+                colors,
+                "1.8× default — faster than the original; drag or type to change.",
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let reset = ui
-                    .add_enabled((settings.scroll_speed - DEFAULT_SCROLL_SPEED).abs() > 1e-4, egui::Button::new("Reset to 1.8×"))
+                    .add_enabled(
+                        (settings.scroll_speed - DEFAULT_SCROLL_SPEED).abs() > 1e-4,
+                        egui::Button::new("Reset to 1.8×"),
+                    )
                     .on_hover_text("Restore the default scroll speed")
                     .on_disabled_hover_text("Already at the default speed");
                 if reset.clicked() {
@@ -263,12 +328,21 @@ impl PrefsUi {
             });
 
             divider(ui, colors);
-            ui.label(egui::RichText::new("Document text (EPUB)").color(rgb(colors.text)).strong().size(14.0));
+            ui.label(
+                egui::RichText::new("Document text (EPUB)")
+                    .color(rgb(colors.text))
+                    .strong()
+                    .size(14.0),
+            );
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 caption(ui, colors, "Current font:");
-                let label = egui::Label::new(egui::RichText::new(elide(font_label, 40)).color(rgb(colors.accent)).size(12.0))
-                    .wrap_mode(egui::TextWrapMode::Extend);
+                let label = egui::Label::new(
+                    egui::RichText::new(elide(font_label, 40))
+                        .color(rgb(colors.accent))
+                        .size(12.0),
+                )
+                .wrap_mode(egui::TextWrapMode::Extend);
                 let _ = ui.add(label).on_hover_text(font_label);
             });
             ui.add_space(2.0);
@@ -351,11 +425,22 @@ impl PrefsUi {
                 } else {
                     "Not downloaded yet — choose it in the font list to download."
                 };
-                caption(ui, colors, &format!("{} · {}. {status}", entry.category, entry.blurb));
+                caption(
+                    ui,
+                    colors,
+                    &format!("{} · {}. {status}", entry.category, entry.blurb),
+                );
             }
             if let Some(entry) = selected_custom(&settings.font.family, &settings.font.custom) {
                 let id = entry.id.clone();
-                let name = elide(if entry.name.trim().is_empty() { "Custom font" } else { entry.name.trim() }, 26);
+                let name = elide(
+                    if entry.name.trim().is_empty() {
+                        "Custom font"
+                    } else {
+                        entry.name.trim()
+                    },
+                    26,
+                );
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let _ = ui.add(
@@ -370,22 +455,42 @@ impl PrefsUi {
                     }
                 });
             } else if !settings.font.custom.is_empty() {
-                caption(ui, colors, "Tip: select a custom font in the list to remove it.");
+                caption(
+                    ui,
+                    colors,
+                    "Tip: select a custom font in the list to remove it.",
+                );
             }
 
             ui.add_space(2.0);
             let mut typography = false;
             typography |= slider_row(ui, colors, "Font size", |ui| {
-                ui.add(egui::Slider::new(&mut settings.font.size, 16.0..=64.0).suffix(" pt").fixed_decimals(0))
+                ui.add(
+                    egui::Slider::new(&mut settings.font.size, 16.0..=64.0)
+                        .suffix(" pt")
+                        .fixed_decimals(0),
+                )
             });
             typography |= slider_row(ui, colors, "Line spacing", |ui| {
-                ui.add(egui::Slider::new(&mut settings.font.line_spacing, 1.0..=2.6).suffix("×").fixed_decimals(2))
+                ui.add(
+                    egui::Slider::new(&mut settings.font.line_spacing, 1.0..=2.6)
+                        .suffix("×")
+                        .fixed_decimals(2),
+                )
             });
             typography |= slider_row(ui, colors, "Letter spacing", |ui| {
-                ui.add(egui::Slider::new(&mut settings.font.letter_spacing, -1.0..=4.0).suffix(" px").fixed_decimals(2))
+                ui.add(
+                    egui::Slider::new(&mut settings.font.letter_spacing, -1.0..=4.0)
+                        .suffix(" px")
+                        .fixed_decimals(2),
+                )
             });
             typography |= slider_row(ui, colors, "Paragraph spacing", |ui| {
-                ui.add(egui::Slider::new(&mut settings.font.paragraph_spacing, 0.0..=32.0).suffix(" px").fixed_decimals(0))
+                ui.add(
+                    egui::Slider::new(&mut settings.font.paragraph_spacing, 0.0..=32.0)
+                        .suffix(" px")
+                        .fixed_decimals(0),
+                )
             });
             if typography {
                 out.typography_changed = true;
@@ -395,7 +500,12 @@ impl PrefsUi {
             caption(ui, colors, "PDFs keep their original page layout. Typography changes reflow EPUB books automatically.");
 
             divider(ui, colors);
-            ui.label(egui::RichText::new("Optional reading fonts").color(rgb(colors.text)).strong().size(14.0));
+            ui.label(
+                egui::RichText::new("Optional reading fonts")
+                    .color(rgb(colors.text))
+                    .strong()
+                    .size(14.0),
+            );
             caption(
                 ui,
                 colors,
@@ -406,23 +516,45 @@ impl PrefsUi {
             );
             ui.add_space(2.0);
             for entry in &OPTIONAL_FONTS {
-                optional_font_row(ui, colors, entry, &settings.font.family, data_dir, downloads, out);
+                optional_font_row(
+                    ui,
+                    colors,
+                    entry,
+                    &settings.font.family,
+                    data_dir,
+                    downloads,
+                    out,
+                );
             }
         });
     }
 
-    fn data_section(&mut self, ui: &mut egui::Ui, colors: &ThemeColors, data_dir: &Path, out: &mut PrefsOutcome) {
+    fn data_section(
+        &mut self,
+        ui: &mut egui::Ui,
+        colors: &ThemeColors,
+        data_dir: &Path,
+        out: &mut PrefsOutcome,
+    ) {
         section_card(ui, colors, |ui| {
             section_title(ui, colors, "Data & storage");
-            caption(ui, colors, "Ketab keeps your settings, fonts and library on this computer.");
+            caption(
+                ui,
+                colors,
+                "Ketab keeps your settings, fonts and library on this computer.",
+            );
             ui.add_space(2.0);
-            ui.label(egui::RichText::new("Settings file").color(rgb(colors.muted)).size(12.0));
+            ui.label(
+                egui::RichText::new("Settings file")
+                    .color(rgb(colors.muted))
+                    .size(12.0),
+            );
             path_label(ui, colors, &data_dir.join("settings.json"));
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                let open_folder = ui
-                    .add(egui::Button::new("Open data folder"))
-                    .on_hover_text("Open the folder that contains settings, fonts and library data.");
+                let open_folder = ui.add(egui::Button::new("Open data folder")).on_hover_text(
+                    "Open the folder that contains settings, fonts and library data.",
+                );
                 if open_folder.clicked() {
                     queue_action(out, PrefsAction::OpenDataFolder);
                 }
@@ -471,10 +603,21 @@ impl PrefsUi {
     }
 }
 
-fn library_section(ui: &mut egui::Ui, settings: &mut AppSettings, colors: &ThemeColors, data_dir: &Path, out: &mut PrefsOutcome) {
+fn library_section(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    colors: &ThemeColors,
+    data_dir: &Path,
+    out: &mut PrefsOutcome,
+) {
     section_card(ui, colors, |ui| {
         section_title(ui, colors, "Library");
-        let enable = ui.checkbox(&mut settings.library_enabled, egui::RichText::new("Enable library").color(rgb(colors.text)).strong());
+        let enable = ui.checkbox(
+            &mut settings.library_enabled,
+            egui::RichText::new("Enable library")
+                .color(rgb(colors.text))
+                .strong(),
+        );
         if enable.changed() {
             out.changed = true;
             out.library_toggled = Some(settings.library_enabled);
@@ -488,26 +631,43 @@ fn library_section(ui: &mut egui::Ui, settings: &mut AppSettings, colors: &Theme
         ui.add_space(4.0);
         let enabled = settings.library_enabled;
         ui.horizontal_wrapped(|ui| {
-            let import = ui.add_enabled(enabled, egui::Button::new("Import library…")).on_disabled_hover_text("Enable library first");
+            let import = ui
+                .add_enabled(enabled, egui::Button::new("Import library…"))
+                .on_disabled_hover_text("Enable library first");
             if import.clicked() {
                 queue_action(out, PrefsAction::ImportLibrary);
             }
-            let export = ui.add_enabled(enabled, egui::Button::new("Export library…")).on_disabled_hover_text("Enable library first");
+            let export = ui
+                .add_enabled(enabled, egui::Button::new("Export library…"))
+                .on_disabled_hover_text("Enable library first");
             if export.clicked() {
                 queue_action(out, PrefsAction::ExportLibrary);
             }
         });
         ui.add_space(4.0);
-        ui.label(egui::RichText::new("Library file").color(rgb(colors.muted)).size(12.0));
+        ui.label(
+            egui::RichText::new("Library file")
+                .color(rgb(colors.muted))
+                .size(12.0),
+        );
         path_label(ui, colors, &data_dir.join("library.json"));
         caption(ui, colors, "Settings and library are saved automatically. Turning the library off does not delete saved library data.");
     });
 }
 
-fn performance_section(ui: &mut egui::Ui, settings: &mut AppSettings, colors: &ThemeColors, out: &mut PrefsOutcome) {
+fn performance_section(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    colors: &ThemeColors,
+    out: &mut PrefsOutcome,
+) {
     section_card(ui, colors, |ui| {
         section_title(ui, colors, "Performance");
-        caption(ui, colors, "Choose how much memory and processing power Ketab may use.");
+        caption(
+            ui,
+            colors,
+            "Choose how much memory and processing power Ketab may use.",
+        );
         ui.add_space(2.0);
         let mut changed = false;
         for (mode, title, description) in [
@@ -553,7 +713,11 @@ fn select_theme(settings: &mut AppSettings, preset: ThemePreset) -> bool {
 }
 
 /// Commits an edited custom palette: any real change switches to Custom.
-fn commit_custom_palette(settings: &mut AppSettings, original: &ThemeColors, edited: &ThemeColors) -> bool {
+fn commit_custom_palette(
+    settings: &mut AppSettings,
+    original: &ThemeColors,
+    edited: &ThemeColors,
+) -> bool {
     if edited == original {
         return false;
     }
@@ -605,7 +769,11 @@ fn family_display_name<'a>(family: &'a str, custom: &'a [CustomFont]) -> &'a str
 }
 
 /// Text and hover description for an optional family in a font drop-down.
-fn optional_menu_entry(entry: &crate::fonts::OptionalFont, progress: Option<DownloadProgress>, installed: bool) -> (String, String) {
+fn optional_menu_entry(
+    entry: &crate::fonts::OptionalFont,
+    progress: Option<DownloadProgress>,
+    installed: bool,
+) -> (String, String) {
     if let Some(progress) = progress {
         (
             format!("{} — downloading… {}%", entry.label, progress.percent()),
@@ -619,7 +787,13 @@ fn optional_menu_entry(entry: &crate::fonts::OptionalFont, progress: Option<Down
             ),
         )
     } else if installed {
-        (entry.label.to_string(), format!("{} — {}. Downloaded; works offline.", entry.label, entry.blurb))
+        (
+            entry.label.to_string(),
+            format!(
+                "{} — {}. Downloaded; works offline.",
+                entry.label, entry.blurb
+            ),
+        )
     } else {
         (
             format!("{} — download", entry.label),
@@ -702,7 +876,8 @@ fn optional_font_row(
 
 /// Non-interactive group heading inside the font drop-down.
 fn menu_heading(ui: &mut egui::Ui, text: &str) {
-    let _ = ui.add(egui::Label::new(egui::RichText::new(text).size(11.0).strong()).selectable(false));
+    let _ =
+        ui.add(egui::Label::new(egui::RichText::new(text).size(11.0).strong()).selectable(false));
 }
 
 fn elide(text: &str, max_chars: usize) -> String {
@@ -735,7 +910,10 @@ fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> egui::Color32 {
 fn section_card(ui: &mut egui::Ui, colors: &ThemeColors, add_contents: impl FnOnce(&mut egui::Ui)) {
     let _ = egui::Frame::new()
         .fill(rgb(colors.card))
-        .stroke(egui::Stroke::new(1.0_f32, mix(colors.card, colors.text, 0.12)))
+        .stroke(egui::Stroke::new(
+            1.0_f32,
+            mix(colors.card, colors.text, 0.12),
+        ))
         .corner_radius(egui::CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {
@@ -748,10 +926,16 @@ fn section_title(ui: &mut egui::Ui, colors: &ThemeColors, title: &str) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (bar, _) = ui.allocate_exact_size(egui::vec2(4.0, 17.0), egui::Sense::hover());
-        ui.painter().rect_filled(bar, egui::CornerRadius::same(2), rgb(colors.accent));
+        ui.painter()
+            .rect_filled(bar, egui::CornerRadius::same(2), rgb(colors.accent));
         let _ = ui.add(
-            egui::Label::new(egui::RichText::new(title).color(rgb(colors.text)).size(16.0).strong())
-                .wrap_mode(egui::TextWrapMode::Extend),
+            egui::Label::new(
+                egui::RichText::new(title)
+                    .color(rgb(colors.text))
+                    .size(16.0)
+                    .strong(),
+            )
+            .wrap_mode(egui::TextWrapMode::Extend),
         );
     });
     ui.add_space(1.0);
@@ -759,25 +943,43 @@ fn section_title(ui: &mut egui::Ui, colors: &ThemeColors, title: &str) {
 
 fn caption(ui: &mut egui::Ui, colors: &ThemeColors, text: &str) {
     let _ = ui.add(
-        egui::Label::new(egui::RichText::new(text).color(rgb(colors.muted)).size(12.0)).wrap_mode(egui::TextWrapMode::Wrap),
+        egui::Label::new(
+            egui::RichText::new(text)
+                .color(rgb(colors.muted))
+                .size(12.0),
+        )
+        .wrap_mode(egui::TextWrapMode::Wrap),
     );
 }
 
 fn divider(ui: &mut egui::Ui, colors: &ThemeColors) {
     ui.add_space(4.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, egui::CornerRadius::same(0), mix(colors.card, colors.text, 0.10));
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(
+        rect,
+        egui::CornerRadius::same(0),
+        mix(colors.card, colors.text, 0.10),
+    );
     ui.add_space(4.0);
 }
 
 fn path_label(ui: &mut egui::Ui, colors: &ThemeColors, path: &Path) {
-    let test = egui::RichText::new(path.display().to_string()).color(rgb(colors.muted)).monospace().size(11.5);
+    let test = egui::RichText::new(path.display().to_string())
+        .color(rgb(colors.muted))
+        .monospace()
+        .size(11.5);
     let _ = ui.add(egui::Label::new(test).wrap_mode(egui::TextWrapMode::Wrap));
 }
 
 /// A compact label + slider row. The slider stretches to the card width and
 /// keeps room for its editable numeric value.
-fn slider_row(ui: &mut egui::Ui, colors: &ThemeColors, label: &str, add_control: impl FnOnce(&mut egui::Ui) -> egui::Response) -> bool {
+fn slider_row(
+    ui: &mut egui::Ui,
+    colors: &ThemeColors,
+    label: &str,
+    add_control: impl FnOnce(&mut egui::Ui) -> egui::Response,
+) -> bool {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let _ = ui.allocate_ui_with_layout(
@@ -785,8 +987,12 @@ fn slider_row(ui: &mut egui::Ui, colors: &ThemeColors, label: &str, add_control:
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 let _ = ui.add(
-                    egui::Label::new(egui::RichText::new(label).color(rgb(colors.text)).size(13.5))
-                        .wrap_mode(egui::TextWrapMode::Extend),
+                    egui::Label::new(
+                        egui::RichText::new(label)
+                            .color(rgb(colors.text))
+                            .size(13.5),
+                    )
+                    .wrap_mode(egui::TextWrapMode::Extend),
                 );
             },
         );
@@ -797,7 +1003,14 @@ fn slider_row(ui: &mut egui::Ui, colors: &ThemeColors, label: &str, add_control:
     .changed()
 }
 
-fn color_control(ui: &mut egui::Ui, colors: &ThemeColors, label: &str, tip: &str, value: &mut [u8; 3], cell_w: f32) -> bool {
+fn color_control(
+    ui: &mut egui::Ui,
+    colors: &ThemeColors,
+    label: &str,
+    tip: &str,
+    value: &mut [u8; 3],
+    cell_w: f32,
+) -> bool {
     let hex = format!("#{:02X}{:02X}{:02X}", value[0], value[1], value[2]);
     let mut changed = false;
     ui.allocate_ui_with_layout(
@@ -811,15 +1024,25 @@ fn color_control(ui: &mut egui::Ui, colors: &ThemeColors, label: &str, tip: &str
                 egui::vec2(label_w, 24.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
-                    let text = egui::Label::new(egui::RichText::new(label).color(rgb(colors.text)).size(13.0)).truncate();
+                    let text = egui::Label::new(
+                        egui::RichText::new(label)
+                            .color(rgb(colors.text))
+                            .size(13.0),
+                    )
+                    .truncate();
                     let _ = ui.add(text).on_hover_text(tip);
                 },
             );
             let button = egui::color_picker::color_edit_button_srgb(ui, value)
                 .on_hover_text(format!("{tip}\n{hex} · click to edit"));
             changed = button.changed();
-            let hex_text = egui::Label::new(egui::RichText::new(hex).color(rgb(colors.muted)).monospace().size(11.0))
-                .wrap_mode(egui::TextWrapMode::Extend);
+            let hex_text = egui::Label::new(
+                egui::RichText::new(hex)
+                    .color(rgb(colors.muted))
+                    .monospace()
+                    .size(11.0),
+            )
+            .wrap_mode(egui::TextWrapMode::Extend);
             let _ = ui.add(hex_text);
         },
     );
@@ -838,7 +1061,14 @@ fn theme_card(
     colors: &ThemeColors,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, selected, preset.label()));
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::RadioButton,
+            true,
+            selected,
+            preset.label(),
+        )
+    });
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if !ui.is_rect_visible(rect) {
         return response;
@@ -861,11 +1091,19 @@ fn theme_card(
     };
     let radius = egui::CornerRadius::same(9);
     painter.rect_filled(rect, radius, fill);
-    painter.rect_stroke(rect, radius, egui::Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 }, border), egui::StrokeKind::Inside);
+    painter.rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 }, border),
+        egui::StrokeKind::Inside,
+    );
 
     let pad = 8.0;
     let thumb_w = (width - pad * 2.0).max(16.0);
-    let thumb = egui::Rect::from_min_size(egui::pos2(rect.left() + pad, rect.top() + pad), egui::vec2(thumb_w, 42.0));
+    let thumb = egui::Rect::from_min_size(
+        egui::pos2(rect.left() + pad, rect.top() + pad),
+        egui::vec2(thumb_w, 42.0),
+    );
     painter.rect_filled(thumb, egui::CornerRadius::same(5), rgb(palette.chrome));
     painter.rect_stroke(
         thumb,
@@ -891,8 +1129,12 @@ fn theme_card(
     let ink = rgb(palette.ink);
     let line_h = (page.height() * 0.065).clamp(1.5, 2.2);
     for (index, fraction) in [1.0_f32, 0.82, 0.56].into_iter().enumerate() {
-        let origin = egui::pos2(page.left() + page.width() * 0.18, page.top() + page.height() * (0.24 + 0.20 * index as f32));
-        let line = egui::Rect::from_min_size(origin, egui::vec2(page.width() * 0.64 * fraction, line_h));
+        let origin = egui::pos2(
+            page.left() + page.width() * 0.18,
+            page.top() + page.height() * (0.24 + 0.20 * index as f32),
+        );
+        let line =
+            egui::Rect::from_min_size(origin, egui::vec2(page.width() * 0.64 * fraction, line_h));
         painter.rect_filled(line, egui::CornerRadius::same(1), ink);
     }
     let accent_w = (inner_w - page_w - 4.0).clamp(7.0, 18.0);
@@ -904,8 +1146,15 @@ fn theme_card(
     let muted = rgb(palette.muted);
     for index in 0..2 {
         let line_w = accent_w * if index == 0 { 1.0 } else { 0.68 };
-        let origin = egui::pos2(thumb.right() - inset - line_w, accent.bottom() + 5.0 + index as f32 * 5.0);
-        painter.rect_filled(egui::Rect::from_min_size(origin, egui::vec2(line_w, 1.6)), egui::CornerRadius::same(1), muted);
+        let origin = egui::pos2(
+            thumb.right() - inset - line_w,
+            accent.bottom() + 5.0 + index as f32 * 5.0,
+        );
+        painter.rect_filled(
+            egui::Rect::from_min_size(origin, egui::vec2(line_w, 1.6)),
+            egui::CornerRadius::same(1),
+            muted,
+        );
     }
 
     let label_color = if selected || hovered {
@@ -914,7 +1163,10 @@ fn theme_card(
         mix(colors.text, colors.muted, 0.35)
     };
     painter.text(
-        egui::pos2(rect.center().x, thumb.bottom() + (rect.bottom() - thumb.bottom()) * 0.5),
+        egui::pos2(
+            rect.center().x,
+            thumb.bottom() + (rect.bottom() - thumb.bottom()) * 0.5,
+        ),
         egui::Align2::CENTER_CENTER,
         preset.label(),
         egui::FontId::proportional(12.0),
@@ -956,7 +1208,10 @@ fn palette_preview(ui: &mut egui::Ui, palette: &ThemeColors) {
 fn status_banner(ui: &mut egui::Ui, colors: &ThemeColors, text: &str) {
     let _ = egui::Frame::new()
         .fill(mix(colors.card, colors.accent, 0.14))
-        .stroke(egui::Stroke::new(1.0_f32, mix(colors.card, colors.accent, 0.45)))
+        .stroke(egui::Stroke::new(
+            1.0_f32,
+            mix(colors.card, colors.accent, 0.45),
+        ))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
@@ -964,8 +1219,11 @@ fn status_banner(ui: &mut egui::Ui, colors: &ThemeColors, text: &str) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let (bar, _) = ui.allocate_exact_size(egui::vec2(3.0, 17.0), egui::Sense::hover());
-                ui.painter().rect_filled(bar, egui::CornerRadius::same(2), rgb(colors.accent));
-                let notice = egui::Label::new(egui::RichText::new(text).color(rgb(colors.text)).size(12.5)).wrap_mode(egui::TextWrapMode::Wrap);
+                ui.painter()
+                    .rect_filled(bar, egui::CornerRadius::same(2), rgb(colors.accent));
+                let notice =
+                    egui::Label::new(egui::RichText::new(text).color(rgb(colors.text)).size(12.5))
+                        .wrap_mode(egui::TextWrapMode::Wrap);
                 let _ = ui.add(notice);
             });
         });
@@ -983,7 +1241,8 @@ mod tests {
     impl TestDir {
         fn new(tag: &str) -> Self {
             let n = NEXT_TEST_DIR.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("ketab-prefs-{tag}-{}-{n}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("ketab-prefs-{tag}-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
@@ -1003,7 +1262,8 @@ mod tests {
         let assets: Vec<Vec<u8>> = crate::fonts::FACE_ROLES
             .iter()
             .map(|role| {
-                let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("assets/fonts/{key}/{role}.deflate"));
+                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("assets/fonts/{key}/{role}.deflate"));
                 std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
             })
             .collect();
@@ -1011,11 +1271,18 @@ mod tests {
     }
 
     fn test_font(id: &str, name: &str) -> CustomFont {
-        CustomFont { id: id.to_owned(), name: name.to_owned(), file: format!("{id}.ttf") }
+        CustomFont {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            file: format!("{id}.ttf"),
+        }
     }
 
     fn frame(ctx: &egui::Context, screen: egui::Rect, mut run: impl FnMut(&egui::Context)) {
-        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
         let _ = ctx.run(input, |ctx| run(ctx));
     }
 
@@ -1027,7 +1294,9 @@ mod tests {
                         out.push(egui::Rect::from_min_size(text.pos, text.galley.size()));
                     }
                 }
-                egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, wanted, out)),
+                egui::epaint::Shape::Vec(shapes) => {
+                    shapes.iter().for_each(|shape| walk(shape, wanted, out))
+                }
                 _ => {}
             }
         }
@@ -1045,7 +1314,9 @@ mod tests {
                     out.push_str(text.galley.text());
                     out.push('\n');
                 }
-                egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
+                egui::epaint::Shape::Vec(shapes) => {
+                    shapes.iter().for_each(|shape| walk(shape, out))
+                }
                 _ => {}
             }
         }
@@ -1073,9 +1344,24 @@ mod tests {
         let colors = s.colors();
         let mut outcome = PrefsOutcome::default();
         let output = ctx.run(
-            egui::RawInput { screen_rect: Some(screen), time: Some(*time), predicted_dt: 1.0 / 60.0, events, ..Default::default() },
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(*time),
+                predicted_dt: 1.0 / 60.0,
+                events,
+                ..Default::default()
+            },
             |ctx| {
-                outcome = prefs.show(ctx, open, s, &colors, "Preview label", data_dir, downloads, None);
+                outcome = prefs.show(
+                    ctx,
+                    open,
+                    s,
+                    &colors,
+                    "Preview label",
+                    data_dir,
+                    downloads,
+                    None,
+                );
             },
         );
         (outcome, output)
@@ -1092,11 +1378,51 @@ mod tests {
         downloads: &FontDownloads,
         pos: egui::Pos2,
     ) -> (PrefsOutcome, egui::FullOutput) {
-        let _ = settings_frame(ctx, screen, time, prefs, s, open, data_dir, downloads, vec![egui::Event::PointerMoved(pos)]);
-        let press = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::default() };
-        let _ = settings_frame(ctx, screen, time, prefs, s, open, data_dir, downloads, vec![press.clone()]);
-        let release = egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::default() };
-        settings_frame(ctx, screen, time, prefs, s, open, data_dir, downloads, vec![release])
+        let _ = settings_frame(
+            ctx,
+            screen,
+            time,
+            prefs,
+            s,
+            open,
+            data_dir,
+            downloads,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        let press = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = settings_frame(
+            ctx,
+            screen,
+            time,
+            prefs,
+            s,
+            open,
+            data_dir,
+            downloads,
+            vec![press.clone()],
+        );
+        let release = egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        settings_frame(
+            ctx,
+            screen,
+            time,
+            prefs,
+            s,
+            open,
+            data_dir,
+            downloads,
+            vec![release],
+        )
     }
 
     #[test]
@@ -1106,7 +1432,10 @@ mod tests {
         assert!(!out.typography_changed);
         assert_eq!(out.library_toggled, None);
         assert_eq!(out.action, None);
-        assert_eq!(PrefsAction::RemoveFont("vazir".into()), PrefsAction::RemoveFont("vazir".into()));
+        assert_eq!(
+            PrefsAction::RemoveFont("vazir".into()),
+            PrefsAction::RemoveFont("vazir".into())
+        );
         assert_ne!(PrefsAction::ImportFont, PrefsAction::ExportLibrary);
     }
 
@@ -1136,14 +1465,28 @@ mod tests {
 
     #[test]
     fn every_non_custom_preset_can_seed_custom() {
-        for preset in [ThemePreset::Day, ThemePreset::Night, ThemePreset::LightSepia, ThemePreset::DarkSepia] {
+        for preset in [
+            ThemePreset::Day,
+            ThemePreset::Night,
+            ThemePreset::LightSepia,
+            ThemePreset::DarkSepia,
+        ] {
             let mut s = AppSettings::default();
             s.theme = preset;
             s.custom_theme = ThemeColors::preset(ThemePreset::Night);
             s.custom_theme.accent = [9, 9, 9];
             let stored = s.custom_theme;
-            assert!(select_theme(&mut s, ThemePreset::Custom), "{} -> Custom should change", preset.label());
-            assert_eq!(s.custom_theme, ThemeColors::preset(preset), "seed for {}", preset.label());
+            assert!(
+                select_theme(&mut s, ThemePreset::Custom),
+                "{} -> Custom should change",
+                preset.label()
+            );
+            assert_eq!(
+                s.custom_theme,
+                ThemeColors::preset(preset),
+                "seed for {}",
+                preset.label()
+            );
             assert_ne!(stored.accent, s.custom_theme.accent);
         }
     }
@@ -1165,7 +1508,10 @@ mod tests {
         assert_eq!(s.custom_theme, edited);
         assert_eq!(s.colors(), edited);
         // Every non-edited field still matches the Dark sepia starting point.
-        assert_eq!(s.custom_theme.paper, ThemeColors::preset(ThemePreset::DarkSepia).paper);
+        assert_eq!(
+            s.custom_theme.paper,
+            ThemeColors::preset(ThemePreset::DarkSepia).paper
+        );
         // A second edit on the now-active custom palette also sticks.
         let before = s.colors();
         edited.paper = [250, 240, 220];
@@ -1219,21 +1565,37 @@ mod tests {
 
     #[test]
     fn font_family_keys_and_removal_ids() {
-        let custom = vec![test_font("vazir_1234", "Vazirmatn"), test_font("book", "Bookerly"), test_font("lora", "My Imported Lora")];
+        let custom = vec![
+            test_font("vazir_1234", "Vazirmatn"),
+            test_font("book", "Bookerly"),
+            test_font("lora", "My Imported Lora"),
+        ];
         for (key, label) in crate::fonts::BUILTIN_FONTS {
             assert!(family_matches(key, key));
             assert_eq!(family_display_name(key, &custom), label);
             assert!(selected_custom(key, &custom).is_none());
             assert!(!family_matches(key, "custom:vazir_1234"));
             for entry in &custom {
-                assert!(!family_matches(key, &format!("custom:{}", entry.id)), "{key} is a built-in, never a custom id");
+                assert!(
+                    !family_matches(key, &format!("custom:{}", entry.id)),
+                    "{key} is a built-in, never a custom id"
+                );
             }
         }
         // Optional families appear with their catalogue labels in catalogue order.
-        let optional_pairs: Vec<(&str, &str)> = OPTIONAL_FONTS.iter().map(|entry| (entry.key, entry.label)).collect();
-        assert_eq!(crate::fonts::BUILTIN_FONTS[GENERIC_FONTS.len()..], optional_pairs[..]);
+        let optional_pairs: Vec<(&str, &str)> = OPTIONAL_FONTS
+            .iter()
+            .map(|entry| (entry.key, entry.label))
+            .collect();
+        assert_eq!(
+            crate::fonts::BUILTIN_FONTS[GENERIC_FONTS.len()..],
+            optional_pairs[..]
+        );
         assert_eq!(family_display_name("lora", &custom), "Lora");
-        assert_eq!(family_display_name("custom:lora", &custom), "My Imported Lora");
+        assert_eq!(
+            family_display_name("custom:lora", &custom),
+            "My Imported Lora"
+        );
         // A legacy bare custom id that now names an optional family resolves to
         // the built-in and is not offered as a removable custom selection.
         assert!(!family_matches("lora", "custom:lora"));
@@ -1242,16 +1604,28 @@ mod tests {
         assert!(selected_custom("lora", &custom).is_none());
         let key = "custom:vazir_1234";
         assert!(family_matches(key, key));
-        assert!(family_matches("vazir_1234", key), "bare ids saved by older versions match");
+        assert!(
+            family_matches("vazir_1234", key),
+            "bare ids saved by older versions match"
+        );
         assert_eq!(family_display_name(key, &custom), "Vazirmatn");
         assert_eq!(family_display_name("vazir_1234", &custom), "Vazirmatn");
-        assert_eq!(selected_custom(key, &custom).map(|f| f.id.as_str()), Some("vazir_1234"));
-        assert_eq!(selected_custom("vazir_1234", &custom).map(|f| f.id.as_str()), Some("vazir_1234"));
+        assert_eq!(
+            selected_custom(key, &custom).map(|f| f.id.as_str()),
+            Some("vazir_1234")
+        );
+        assert_eq!(
+            selected_custom("vazir_1234", &custom).map(|f| f.id.as_str()),
+            Some("vazir_1234")
+        );
         assert!(!family_matches("custom:book", key));
         assert!(!family_matches("custom:book", "custom:vazir_1234"));
         // Dangling references show a readable fallback and are not removable.
         assert!(selected_custom("custom:gone", &custom).is_none());
-        assert_eq!(family_display_name("custom:gone", &custom), "Unavailable font");
+        assert_eq!(
+            family_display_name("custom:gone", &custom),
+            "Unavailable font"
+        );
         assert_eq!(family_display_name("custom:", &custom), "Unavailable font");
         // A custom entry with a blank name still displays.
         let unnamed = vec![test_font("x", "   ")];
@@ -1267,7 +1641,10 @@ mod tests {
         let short = elide(&long, 10);
         assert!(short.ends_with('…'));
         assert_eq!(short.chars().count(), 10);
-        assert_eq!(short, format!("{}…", long.chars().take(9).collect::<String>()));
+        assert_eq!(
+            short,
+            format!("{}…", long.chars().take(9).collect::<String>())
+        );
     }
 
     #[test]
@@ -1293,7 +1670,9 @@ mod tests {
             if preset == ThemePreset::Custom {
                 s.custom_theme = ThemeColors::preset(ThemePreset::DarkSepia);
                 s.custom_theme.accent = [206, 96, 148];
-                s.font.custom.push(test_font("vazirmatn_12345678", "Vazirmatn"));
+                s.font
+                    .custom
+                    .push(test_font("vazirmatn_12345678", "Vazirmatn"));
                 s.font.family = "custom:vazirmatn_12345678".into();
             }
             for pass in 0..2 {
@@ -1308,20 +1687,54 @@ mod tests {
                 };
                 let mut outcome = PrefsOutcome::default();
                 frame(&ctx, screen, |ctx| {
-                    outcome = prefs.show(ctx, &mut open, &mut s, &colors, "Vazirmatn", Path::new(r"C:\Users\Example\AppData\Roaming\Ketab"), &downloads, status);
+                    outcome = prefs.show(
+                        ctx,
+                        &mut open,
+                        &mut s,
+                        &colors,
+                        "Vazirmatn",
+                        Path::new(r"C:\Users\Example\AppData\Roaming\Ketab"),
+                        &downloads,
+                        status,
+                    );
                 });
                 assert!(open, "{} closed the window", preset.label());
-                assert!(!outcome.changed, "{}: rendering changed settings", preset.label());
-                assert!(!outcome.typography_changed, "{}: rendering flagged typography", preset.label());
-                assert!(outcome.library_toggled.is_none(), "{}: unexpected library toggle", preset.label());
-                assert!(outcome.action.is_none(), "{}: unexpected action {:?}", preset.label(), outcome.action);
+                assert!(
+                    !outcome.changed,
+                    "{}: rendering changed settings",
+                    preset.label()
+                );
+                assert!(
+                    !outcome.typography_changed,
+                    "{}: rendering flagged typography",
+                    preset.label()
+                );
+                assert!(
+                    outcome.library_toggled.is_none(),
+                    "{}: unexpected library toggle",
+                    preset.label()
+                );
+                assert!(
+                    outcome.action.is_none(),
+                    "{}: unexpected action {:?}",
+                    preset.label(),
+                    outcome.action
+                );
                 assert_eq!(s, before, "{}: rendering mutated settings", preset.label());
             }
         }
-        let rect = ctx.memory(|m| m.area_rect(egui::Id::new("Settings"))).expect("Settings window remembered");
+        let rect = ctx
+            .memory(|m| m.area_rect(egui::Id::new("Settings")))
+            .expect("Settings window remembered");
         eprintln!("900x800 window rect: {rect:?}");
-        assert!(rect.width() >= 430.0 && rect.width() <= 560.0, "unexpected window width: {rect:?}");
-        assert!(rect.height() <= 800.0, "window taller than screen: {rect:?}");
+        assert!(
+            rect.width() >= 430.0 && rect.width() <= 560.0,
+            "unexpected window width: {rect:?}"
+        );
+        assert!(
+            rect.height() <= 800.0,
+            "window taller than screen: {rect:?}"
+        );
     }
 
     #[test]
@@ -1330,7 +1743,11 @@ mod tests {
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(560.0, 420.0));
         let mut prefs = PrefsUi::new();
         let downloads = FontDownloads::new();
-        let mut s = AppSettings { library_enabled: true, performance: PerformanceMode::LowMemory, ..Default::default() };
+        let mut s = AppSettings {
+            library_enabled: true,
+            performance: PerformanceMode::LowMemory,
+            ..Default::default()
+        };
         s.font.custom.push(test_font("vazir_1234", "Vazirmatn"));
         s.font.family = "sans".into();
         let before = s.clone();
@@ -1356,12 +1773,26 @@ mod tests {
             assert!(outcome.action.is_none());
         }
         assert_eq!(s, before);
-        let rect = ctx.memory(|m| m.area_rect(egui::Id::new("Settings"))).expect("Settings window remembered");
+        let rect = ctx
+            .memory(|m| m.area_rect(egui::Id::new("Settings")))
+            .expect("Settings window remembered");
         eprintln!("560x420 window rect: {rect:?}");
-        assert!(rect.width() >= 430.0, "window narrower than its minimum: {rect:?}");
-        assert!(rect.width() <= screen.width(), "window wider than the screen: {rect:?}");
-        assert!(rect.height() <= screen.height(), "window is taller than the 420 px screen: {rect:?}");
-        assert!(rect.top() >= 0.0 && rect.bottom() <= screen.height(), "window is off screen vertically: {rect:?}");
+        assert!(
+            rect.width() >= 430.0,
+            "window narrower than its minimum: {rect:?}"
+        );
+        assert!(
+            rect.width() <= screen.width(),
+            "window wider than the screen: {rect:?}"
+        );
+        assert!(
+            rect.height() <= screen.height(),
+            "window is taller than the 420 px screen: {rect:?}"
+        );
+        assert!(
+            rect.top() >= 0.0 && rect.bottom() <= screen.height(),
+            "window is off screen vertically: {rect:?}"
+        );
     }
 
     #[test]
@@ -1377,73 +1808,229 @@ mod tests {
         let downloads = FontDownloads::new();
         install_fixture(dir.path(), "lora");
         for _ in 0..6 {
-            let (outcome, _) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
+            let (outcome, _) = settings_frame(
+                &ctx,
+                screen,
+                &mut time,
+                &mut prefs,
+                &mut s,
+                &mut open,
+                dir.path(),
+                &downloads,
+                vec![],
+            );
             assert!(open);
-            assert_eq!(outcome, PrefsOutcome::default(), "drawing Settings must not edit anything");
+            assert_eq!(
+                outcome,
+                PrefsOutcome::default(),
+                "drawing Settings must not edit anything"
+            );
         }
         let before = s.clone();
         // Scroll the Settings contents down to the Reading section.
         let pointer = screen.center();
-        let _ = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![egui::Event::PointerMoved(pointer)]);
+        let _ = settings_frame(
+            &ctx,
+            screen,
+            &mut time,
+            &mut prefs,
+            &mut s,
+            &mut open,
+            dir.path(),
+            &downloads,
+            vec![egui::Event::PointerMoved(pointer)],
+        );
         for _ in 0..3 {
-            let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -160.0), modifiers: egui::Modifiers::default() };
-            let _ = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![wheel]);
+            let wheel = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -160.0),
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = settings_frame(
+                &ctx,
+                screen,
+                &mut time,
+                &mut prefs,
+                &mut s,
+                &mut open,
+                dir.path(),
+                &downloads,
+                vec![wheel],
+            );
         }
         // Let egui's smooth-scroll animation finish so rows stay put between click frames.
         let mut settled = None;
         for _ in 0..50 {
-            let (outcome, output) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
+            let (outcome, output) = settings_frame(
+                &ctx,
+                screen,
+                &mut time,
+                &mut prefs,
+                &mut s,
+                &mut open,
+                dir.path(),
+                &downloads,
+                vec![],
+            );
             assert_eq!(outcome, PrefsOutcome::default());
             settled = Some(output);
         }
         let settled = settled.unwrap();
         // Open the font-family drop-down from the selected generic family.
-        let combo = text_rects(&settled, "Serif").first().expect("selected family painted in the combo").center();
-        let (outcome, _) = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, combo);
+        let combo = text_rects(&settled, "Serif")
+            .first()
+            .expect("selected family painted in the combo")
+            .center();
+        let (outcome, _) = click_settings(
+            &ctx,
+            screen,
+            &mut time,
+            &mut prefs,
+            &mut s,
+            &mut open,
+            dir.path(),
+            &downloads,
+            combo,
+        );
         assert!(open && outcome == PrefsOutcome::default());
-        let (_, menu) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
+        let (_, menu) = settings_frame(
+            &ctx,
+            screen,
+            &mut time,
+            &mut prefs,
+            &mut s,
+            &mut open,
+            dir.path(),
+            &downloads,
+            vec![],
+        );
         let painted = painted_text(&menu);
         for wanted in [
-            "Sans Serif", "Monospace", "Optional reading fonts", "Lora", "Literata — download", "EB Garamond — download",
-            "Merriweather — download", "Inter — download", "Open Sans — download", "Atkinson Hyperlegible — download",
+            "Sans Serif",
+            "Monospace",
+            "Optional reading fonts",
+            "Lora",
+            "Literata — download",
+            "EB Garamond — download",
+            "Merriweather — download",
+            "Inter — download",
+            "Open Sans — download",
+            "Atkinson Hyperlegible — download",
         ] {
-            assert!(text_rects(&menu, wanted).len() >= 1, "{wanted:?} should be painted in the Settings font menu:\n{painted}");
+            assert!(
+                text_rects(&menu, wanted).len() >= 1,
+                "{wanted:?} should be painted in the Settings font menu:\n{painted}"
+            );
         }
         // Installed Lora works like any other family and is selected immediately.
         // The catalogue behind the popup can also paint the word "Lora"; the
         // foreground drop-down is painted last, so take the last match.
         let lora = *text_rects(&menu, "Lora").last().expect("Lora menu item");
         let lora = lora.center();
-        let (outcome, _) = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, lora);
+        let (outcome, _) = click_settings(
+            &ctx,
+            screen,
+            &mut time,
+            &mut prefs,
+            &mut s,
+            &mut open,
+            dir.path(),
+            &downloads,
+            lora,
+        );
         assert!(open, "Settings stays open after choosing a downloaded font");
         assert!(outcome.changed && outcome.typography_changed);
         assert_eq!(outcome.action, None);
         assert_eq!(s.font.family, "lora");
-        assert_eq!(s.font.custom, before.font.custom, "choosing an optional font never touches imported fonts");
+        assert_eq!(
+            s.font.custom, before.font.custom,
+            "choosing an optional font never touches imported fonts"
+        );
         let mut after = None;
         for _ in 0..4 {
-            let (outcome, output) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
+            let (outcome, output) = settings_frame(
+                &ctx,
+                screen,
+                &mut time,
+                &mut prefs,
+                &mut s,
+                &mut open,
+                dir.path(),
+                &downloads,
+                vec![],
+            );
             assert_eq!(outcome, PrefsOutcome::default());
             after = Some(output);
         }
         let after = after.unwrap();
-        assert!(!ctx.memory(|memory| memory.any_popup_open()), "the font drop-down closes after choosing Lora");
-        assert!(text_rects(&after, "Lora").len() >= 1, "the combo shows the chosen optional family");
+        assert!(
+            !ctx.memory(|memory| memory.any_popup_open()),
+            "the font drop-down closes after choosing Lora"
+        );
+        assert!(
+            text_rects(&after, "Lora").len() >= 1,
+            "the combo shows the chosen optional family"
+        );
         let painted = painted_text(&after);
-        assert!(painted.contains("Downloaded to your Ketab data folder; works offline."), "caption should explain local offline availability:\n{painted}");
+        assert!(
+            painted.contains("Downloaded to your Ketab data folder; works offline."),
+            "caption should explain local offline availability:\n{painted}"
+        );
         assert!(painted.contains("Contemporary serif with calligraphic warmth"));
 
         // Choosing an uninstalled family from the drop-down never changes the
         // current font by itself; it asks the app to download and select it later.
         let before_request = s.clone();
-        let combo = text_rects(&after, "Lora").first().expect("combo shows Lora").center();
-        let _ = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, combo);
-        let (_, menu) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
-        let literata = text_rects(&menu, "Literata — download").first().expect("Literata download row").center();
-        let (outcome, _) = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, literata);
+        let combo = text_rects(&after, "Lora")
+            .first()
+            .expect("combo shows Lora")
+            .center();
+        let _ = click_settings(
+            &ctx,
+            screen,
+            &mut time,
+            &mut prefs,
+            &mut s,
+            &mut open,
+            dir.path(),
+            &downloads,
+            combo,
+        );
+        let (_, menu) = settings_frame(
+            &ctx,
+            screen,
+            &mut time,
+            &mut prefs,
+            &mut s,
+            &mut open,
+            dir.path(),
+            &downloads,
+            vec![],
+        );
+        let literata = text_rects(&menu, "Literata — download")
+            .first()
+            .expect("Literata download row")
+            .center();
+        let (outcome, _) = click_settings(
+            &ctx,
+            screen,
+            &mut time,
+            &mut prefs,
+            &mut s,
+            &mut open,
+            dir.path(),
+            &downloads,
+            literata,
+        );
         assert!(open);
-        assert!(!outcome.changed && !outcome.typography_changed, "requesting a download is not a typography edit");
-        assert_eq!(outcome.action, Some(PrefsAction::SelectOptionalFont("literata".into())));
+        assert!(
+            !outcome.changed && !outcome.typography_changed,
+            "requesting a download is not a typography edit"
+        );
+        assert_eq!(
+            outcome.action,
+            Some(PrefsAction::SelectOptionalFont("literata".into()))
+        );
         assert_eq!(s.font.family, before_request.font.family);
         assert_eq!(s, before_request);
     }
@@ -1454,60 +2041,190 @@ mod tests {
         ctx.set_pixels_per_point(1.0);
         let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1100.0, 1000.0));
         let mut prefs = PrefsUi::new();
-        let mut s = AppSettings { font: crate::settings::FontSettings { family: "lora".into(), ..Default::default() }, ..Default::default() };
+        let mut s = AppSettings {
+            font: crate::settings::FontSettings {
+                family: "lora".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         let mut open = true;
         let mut time = 10.0;
         let dir = TestDir::new("catalogue");
         let mut downloads = FontDownloads::new();
         install_fixture(dir.path(), "lora");
         let literata = crate::fonts::optional("literata").unwrap();
-        downloads.debug_set_progress("literata", literata.download_bytes as u64 / 2, literata.download_bytes as u64);
+        downloads.debug_set_progress(
+            "literata",
+            literata.download_bytes as u64 / 2,
+            literata.download_bytes as u64,
+        );
         for _ in 0..4 {
-            let _ = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
+            let _ = settings_frame(
+                &ctx,
+                screen,
+                &mut time,
+                &mut prefs,
+                &mut s,
+                &mut open,
+                dir.path(),
+                &downloads,
+                vec![],
+            );
         }
         // Scroll down into the optional-font catalogue at the end of Reading.
         let pointer = screen.center();
-        let _ = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![egui::Event::PointerMoved(pointer)]);
+        let _ = settings_frame(
+            &ctx,
+            screen,
+            &mut time,
+            &mut prefs,
+            &mut s,
+            &mut open,
+            dir.path(),
+            &downloads,
+            vec![egui::Event::PointerMoved(pointer)],
+        );
         for _ in 0..6 {
-            let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -150.0), modifiers: egui::Modifiers::default() };
-            let _ = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![wheel]);
+            let wheel = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -150.0),
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = settings_frame(
+                &ctx,
+                screen,
+                &mut time,
+                &mut prefs,
+                &mut s,
+                &mut open,
+                dir.path(),
+                &downloads,
+                vec![wheel],
+            );
         }
         let mut settled = None;
         for _ in 0..60 {
-            let (outcome, output) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
+            let (outcome, output) = settings_frame(
+                &ctx,
+                screen,
+                &mut time,
+                &mut prefs,
+                &mut s,
+                &mut open,
+                dir.path(),
+                &downloads,
+                vec![],
+            );
             assert!(open && outcome == PrefsOutcome::default());
             settled = Some(output);
         }
         let settled = settled.unwrap();
         let painted = painted_text(&settled);
         for wanted in [
-            "Optional reading fonts", "Downloading… 50%", "Literata", "Installed", "Not downloaded", "Download", "Remove",
+            "Optional reading fonts",
+            "Downloading… 50%",
+            "Literata",
+            "Installed",
+            "Not downloaded",
+            "Download",
+            "Remove",
         ] {
-            assert!(text_rects(&settled, wanted).len() >= 1, "{wanted:?} should be painted in the optional-font catalogue:\n{painted}");
+            assert!(
+                text_rects(&settled, wanted).len() >= 1,
+                "{wanted:?} should be painted in the optional-font catalogue:\n{painted}"
+            );
         }
         for text in [
             "Free, open-source reading fonts you can download once and then use offline.",
-            "Serif · 402 KB · in use", "Serif · 565 KB", "1.2 MB", "Graceful old-style Garamond revival",
-            "Sturdy screen serif with a generous x-height", "High-clarity sans built for low-vision readers",
+            "Serif · 402 KB · in use",
+            "Serif · 565 KB",
+            "1.2 MB",
+            "Graceful old-style Garamond revival",
+            "Sturdy screen serif with a generous x-height",
+            "High-clarity sans built for low-vision readers",
         ] {
-            assert!(painted.contains(text), "catalogue should show {text:?}:\n{painted}");
+            assert!(
+                painted.contains(text),
+                "catalogue should show {text:?}:\n{painted}"
+            );
         }
         let not_downloaded = text_rects(&settled, "Not downloaded").len();
-        assert_eq!(not_downloaded, 5, "Lora installed, Literata downloading, five other families not downloaded");
+        assert_eq!(
+            not_downloaded, 5,
+            "Lora installed, Literata downloading, five other families not downloaded"
+        );
         // The app receives actions instead of the UI mutating files or settings.
         let before = s.clone();
-        let remove = text_rects(&settled, "Remove").first().expect("Remove button").center();
-        let (outcome, _) = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, remove);
-        assert_eq!(outcome.action, Some(PrefsAction::RemoveOptionalFont("lora".into())));
-        assert_eq!(outcome, PrefsOutcome { action: Some(PrefsAction::RemoveOptionalFont("lora".into())), ..Default::default() });
+        let remove = text_rects(&settled, "Remove")
+            .first()
+            .expect("Remove button")
+            .center();
+        let (outcome, _) = click_settings(
+            &ctx,
+            screen,
+            &mut time,
+            &mut prefs,
+            &mut s,
+            &mut open,
+            dir.path(),
+            &downloads,
+            remove,
+        );
+        assert_eq!(
+            outcome.action,
+            Some(PrefsAction::RemoveOptionalFont("lora".into()))
+        );
+        assert_eq!(
+            outcome,
+            PrefsOutcome {
+                action: Some(PrefsAction::RemoveOptionalFont("lora".into())),
+                ..Default::default()
+            }
+        );
         assert_eq!(s, before, "clicking Remove must not edit settings directly");
-        let (_, again) = settings_frame(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, vec![]);
+        let (_, again) = settings_frame(
+            &ctx,
+            screen,
+            &mut time,
+            &mut prefs,
+            &mut s,
+            &mut open,
+            dir.path(),
+            &downloads,
+            vec![],
+        );
         // Lora is installed (Remove), Literata is downloading (no button), so
         // the first Download button belongs to EB Garamond.
-        let download = text_rects(&again, "Download").first().expect("Download button").center();
-        let (outcome, _) = click_settings(&ctx, screen, &mut time, &mut prefs, &mut s, &mut open, dir.path(), &downloads, download);
-        assert_eq!(outcome.action, Some(PrefsAction::DownloadOptionalFont("eb-garamond".into())));
-        assert_eq!(outcome, PrefsOutcome { action: Some(PrefsAction::DownloadOptionalFont("eb-garamond".into())), ..Default::default() });
-        assert_eq!(s, before, "clicking Download must not edit settings directly");
+        let download = text_rects(&again, "Download")
+            .first()
+            .expect("Download button")
+            .center();
+        let (outcome, _) = click_settings(
+            &ctx,
+            screen,
+            &mut time,
+            &mut prefs,
+            &mut s,
+            &mut open,
+            dir.path(),
+            &downloads,
+            download,
+        );
+        assert_eq!(
+            outcome.action,
+            Some(PrefsAction::DownloadOptionalFont("eb-garamond".into()))
+        );
+        assert_eq!(
+            outcome,
+            PrefsOutcome {
+                action: Some(PrefsAction::DownloadOptionalFont("eb-garamond".into())),
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            s, before,
+            "clicking Download must not edit settings directly"
+        );
     }
 }

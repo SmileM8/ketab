@@ -64,7 +64,11 @@ pub struct PdfHighlightRect {
 
 impl PdfHighlightRect {
     fn sanitize(&mut self) -> bool {
-        if !(self.x0.is_finite() && self.y0.is_finite() && self.x1.is_finite() && self.y1.is_finite()) {
+        if !(self.x0.is_finite()
+            && self.y0.is_finite()
+            && self.x1.is_finite()
+            && self.y1.is_finite())
+        {
             return false;
         }
         // Coordinates are normalized to the page. A finite rectangle outside
@@ -111,7 +115,12 @@ impl StoredHighlights {
             .filter_map(|entry| entry.as_object()?.get("id")?.as_u64())
             .max()
             .unwrap_or(0);
-        self.known.iter().map(|h| h.id).max().unwrap_or(0).max(unknown_max)
+        self.known
+            .iter()
+            .map(|h| h.id)
+            .max()
+            .unwrap_or(0)
+            .max(unknown_max)
     }
 
     fn next_id(&self) -> u64 {
@@ -121,7 +130,10 @@ impl StoredHighlights {
 
 impl From<Vec<Highlight>> for StoredHighlights {
     fn from(known: Vec<Highlight>) -> Self {
-        Self { known, unknown: Vec::new() }
+        Self {
+            known,
+            unknown: Vec::new(),
+        }
     }
 }
 
@@ -265,7 +277,13 @@ pub struct SavedTypography {
 impl Default for SavedTypography {
     fn default() -> Self {
         // Keep these in step with `FontSettings::default()` in settings.rs.
-        Self { family: "serif".into(), size: 30.0, line_spacing: 1.42, letter_spacing: 0.0, paragraph_spacing: 4.0 }
+        Self {
+            family: "serif".into(),
+            size: 30.0,
+            line_spacing: 1.42,
+            letter_spacing: 0.0,
+            paragraph_spacing: 4.0,
+        }
     }
 }
 
@@ -340,10 +358,18 @@ impl MarkContext {
     /// typography snapshot that could not be restored (blank family or
     /// non-finite numbers) is dropped instead of poisoning the JSON file.
     fn sanitize(&mut self) {
-        if self.anchor.as_deref().is_some_and(|anchor| anchor.trim().is_empty()) {
+        if self
+            .anchor
+            .as_deref()
+            .is_some_and(|anchor| anchor.trim().is_empty())
+        {
             self.anchor = None;
         }
-        if self.typography.as_ref().is_some_and(|typography| !typography.is_valid()) {
+        if self
+            .typography
+            .as_ref()
+            .is_some_and(|typography| !typography.is_valid())
+        {
             self.typography = None;
         }
     }
@@ -364,7 +390,11 @@ pub struct AnnotationStore {
 
 impl Default for AnnotationStore {
     fn default() -> Self {
-        Self { version: STORE_VERSION, documents: BTreeMap::new(), path: annotations_path() }
+        Self {
+            version: STORE_VERSION,
+            documents: BTreeMap::new(),
+            path: annotations_path(),
+        }
     }
 }
 
@@ -421,7 +451,10 @@ impl AnnotationStore {
     /// [`AnnotationStore::save`] writes back there even if the file did not
     /// exist yet.
     pub fn load_from(path: &Path) -> Self {
-        let store = Self { path: path.to_path_buf(), ..Self::default() };
+        let store = Self {
+            path: path.to_path_buf(),
+            ..Self::default()
+        };
         let Ok(meta) = std::fs::metadata(path) else {
             return store;
         };
@@ -461,7 +494,8 @@ impl AnnotationStore {
         let mut clean = self.clone();
         clean.path = path.to_path_buf();
         clean.sanitize();
-        let mut bytes = serde_json::to_vec_pretty(&clean).map_err(|e| format!("cannot encode annotations: {e}"))?;
+        let mut bytes = serde_json::to_vec_pretty(&clean)
+            .map_err(|e| format!("cannot encode annotations: {e}"))?;
         bytes.push(b'\n');
         crate::settings::atomic_write(path, &bytes)
     }
@@ -473,18 +507,26 @@ impl AnnotationStore {
 
     /// Note stored for `page`, or an empty string if the page has no note.
     pub fn note(&self, key: &str, page: usize) -> String {
-        self.documents.get(key).and_then(|doc| doc.notes.get(&page)).cloned().unwrap_or_default()
+        self.documents
+            .get(key)
+            .and_then(|doc| doc.notes.get(&page))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Saved context (typography + semantic anchor) of the note on `page`, if
     /// that note has one. Notes created without context return `None`.
     pub fn note_context(&self, key: &str, page: usize) -> Option<&MarkContext> {
-        self.documents.get(key).and_then(|doc| doc.note_contexts.get(&page))
+        self.documents
+            .get(key)
+            .and_then(|doc| doc.note_contexts.get(&page))
     }
 
     /// Saved context of the bookmark on `page`, if that bookmark has one.
     pub fn bookmark_context(&self, key: &str, page: usize) -> Option<&MarkContext> {
-        self.documents.get(key).and_then(|doc| doc.bookmark_contexts.get(&page))
+        self.documents
+            .get(key)
+            .and_then(|doc| doc.bookmark_contexts.get(&page))
     }
 
     /// Store `text` as the note for `page`.
@@ -496,14 +538,22 @@ impl AnnotationStore {
     /// [`Self::set_note_with_context`] to attach or refresh a context in the
     /// same step. Returns `true` only when the stored value actually changed.
     pub fn set_note(&mut self, key: &str, page: usize, text: &str) -> bool {
-        let existing = self.documents.get(key).and_then(|doc| doc.notes.get(&page)).map(String::as_str);
+        let existing = self
+            .documents
+            .get(key)
+            .and_then(|doc| doc.notes.get(&page))
+            .map(String::as_str);
         if text.trim().is_empty() {
             self.remove_note_entry(key, page)
         } else {
             if existing == Some(text) {
                 return false;
             }
-            self.documents.entry(key.to_owned()).or_default().notes.insert(page, text.to_owned());
+            self.documents
+                .entry(key.to_owned())
+                .or_default()
+                .notes
+                .insert(page, text.to_owned());
             true
         }
     }
@@ -518,7 +568,13 @@ impl AnnotationStore {
     /// Returns `true` when either the note text or the saved context changed
     /// (so callers know the store is dirty). A non-blank note is never left
     /// without its text, and a context is never stored without a note.
-    pub fn set_note_with_context(&mut self, key: &str, page: usize, text: &str, context: &MarkContext) -> bool {
+    pub fn set_note_with_context(
+        &mut self,
+        key: &str,
+        page: usize,
+        text: &str,
+        context: &MarkContext,
+    ) -> bool {
         if text.trim().is_empty() {
             return self.remove_note_entry(key, page);
         }
@@ -539,12 +595,17 @@ impl AnnotationStore {
     /// clears the saved context. Returns `true` only when the context changed.
     #[allow(dead_code)]
     pub fn set_note_context(&mut self, key: &str, page: usize, context: &MarkContext) -> bool {
-        let has_note =
-            self.documents.get(key).is_some_and(|doc| doc.notes.get(&page).is_some_and(|text| !text.trim().is_empty()));
+        let has_note = self.documents.get(key).is_some_and(|doc| {
+            doc.notes
+                .get(&page)
+                .is_some_and(|text| !text.trim().is_empty())
+        });
         if !has_note {
             return false;
         }
-        let Some(doc) = self.documents.get_mut(key) else { return false };
+        let Some(doc) = self.documents.get_mut(key) else {
+            return false;
+        };
         store_context(&mut doc.note_contexts, page, context)
     }
 
@@ -567,12 +628,19 @@ impl AnnotationStore {
     pub fn note_count(&self, key: &str) -> usize {
         self.documents
             .get(key)
-            .map(|doc| doc.notes.values().filter(|text| !text.trim().is_empty()).count())
+            .map(|doc| {
+                doc.notes
+                    .values()
+                    .filter(|text| !text.trim().is_empty())
+                    .count()
+            })
             .unwrap_or(0)
     }
 
     pub fn is_bookmarked(&self, key: &str, page: usize) -> bool {
-        self.documents.get(key).is_some_and(|doc| doc.bookmarks.contains(&page))
+        self.documents
+            .get(key)
+            .is_some_and(|doc| doc.bookmarks.contains(&page))
     }
 
     /// Toggle the bookmark on `page` and return its new state (`true` =
@@ -587,7 +655,12 @@ impl AnnotationStore {
     /// Toggle the bookmark on `page` and return its new state (`true` =
     /// bookmarked). When the bookmark is added it is stored together with
     /// `context`; when it is removed its saved context is removed too.
-    pub fn toggle_bookmark_with_context(&mut self, key: &str, page: usize, context: &MarkContext) -> bool {
+    pub fn toggle_bookmark_with_context(
+        &mut self,
+        key: &str,
+        page: usize,
+        context: &MarkContext,
+    ) -> bool {
         if self.is_bookmarked(key, page) {
             self.set_bookmark(key, page, false);
             false
@@ -605,7 +678,11 @@ impl AnnotationStore {
     /// Removing a bookmark also removes its saved context.
     pub fn set_bookmark(&mut self, key: &str, page: usize, on: bool) {
         if on {
-            self.documents.entry(key.to_owned()).or_default().bookmarks.insert(page);
+            self.documents
+                .entry(key.to_owned())
+                .or_default()
+                .bookmarks
+                .insert(page);
         } else {
             self.remove_bookmark_entry(key, page);
         }
@@ -616,7 +693,12 @@ impl AnnotationStore {
     /// If the page is already bookmarked only its context is refreshed (an
     /// empty context clears it). Returns `true` when the bookmark was newly
     /// added or the saved context changed.
-    pub fn add_bookmark_with_context(&mut self, key: &str, page: usize, context: &MarkContext) -> bool {
+    pub fn add_bookmark_with_context(
+        &mut self,
+        key: &str,
+        page: usize,
+        context: &MarkContext,
+    ) -> bool {
         let doc = self.documents.entry(key.to_owned()).or_default();
         let added = doc.bookmarks.insert(page);
         let context_changed = store_context(&mut doc.bookmark_contexts, page, context);
@@ -634,19 +716,27 @@ impl AnnotationStore {
         if !self.is_bookmarked(key, page) {
             return false;
         }
-        let Some(doc) = self.documents.get_mut(key) else { return false };
+        let Some(doc) = self.documents.get_mut(key) else {
+            return false;
+        };
         store_context(&mut doc.bookmark_contexts, page, context)
     }
 
     /// All bookmarked pages for `key`, sorted ascending.
     pub fn bookmarks(&self, key: &str) -> Vec<usize> {
-        self.documents.get(key).map(|doc| doc.bookmarks.iter().copied().collect()).unwrap_or_default()
+        self.documents
+            .get(key)
+            .map(|doc| doc.bookmarks.iter().copied().collect())
+            .unwrap_or_default()
     }
 
     /// All persistent colour highlights for `key`, in creation order.
     /// Later highlights paint on top of earlier ones.
     pub fn highlights(&self, key: &str) -> &[Highlight] {
-        self.documents.get(key).map(|doc| doc.highlights.as_slice()).unwrap_or(&[])
+        self.documents
+            .get(key)
+            .map(|doc| doc.highlights.as_slice())
+            .unwrap_or(&[])
     }
 
     /// Highlight the anchored text in `color` (RGB).
@@ -656,7 +746,12 @@ impl AnnotationStore {
     /// remain separate so each can be recoloured or removed on its own.
     /// Returns `(id, changed)`. Invalid anchors are ignored and return
     /// `(0, false)`.
-    pub fn add_highlight(&mut self, key: &str, anchor: HighlightAnchor, color: [u8; 3]) -> (u64, bool) {
+    pub fn add_highlight(
+        &mut self,
+        key: &str,
+        anchor: HighlightAnchor,
+        color: [u8; 3],
+    ) -> (u64, bool) {
         let mut anchor = anchor;
         if !anchor.sanitize() {
             return (0, false);
@@ -670,13 +765,21 @@ impl AnnotationStore {
             return (existing.id, true);
         }
         let next = doc.highlights.next_id();
-        doc.highlights.push(Highlight { id: next, color, anchor });
+        doc.highlights.push(Highlight {
+            id: next,
+            color,
+            anchor,
+        });
         (next, true)
     }
 
     /// Recolour one highlight. Returns `true` only when the colour changed.
     pub fn recolor_highlight(&mut self, key: &str, id: u64, color: [u8; 3]) -> bool {
-        let Some(highlight) = self.documents.get_mut(key).and_then(|d| d.highlights.iter_mut().find(|h| h.id == id)) else {
+        let Some(highlight) = self
+            .documents
+            .get_mut(key)
+            .and_then(|d| d.highlights.iter_mut().find(|h| h.id == id))
+        else {
             return false;
         };
         if highlight.color == color {
@@ -689,7 +792,9 @@ impl AnnotationStore {
     /// Remove one highlight. Returns `true` when it existed. The document
     /// entry is dropped once it has neither notes, bookmarks nor highlights.
     pub fn remove_highlight(&mut self, key: &str, id: u64) -> bool {
-        let Some(doc) = self.documents.get_mut(key) else { return false };
+        let Some(doc) = self.documents.get_mut(key) else {
+            return false;
+        };
         let before = doc.highlights.len();
         doc.highlights.retain(|h| h.id != id);
         if doc.highlights.len() == before {
@@ -704,7 +809,9 @@ impl AnnotationStore {
     /// Remove the note on `page` and its saved context. Returns `true` when
     /// anything was removed; drops the document entry once nothing is left.
     fn remove_note_entry(&mut self, key: &str, page: usize) -> bool {
-        let Some(doc) = self.documents.get_mut(key) else { return false };
+        let Some(doc) = self.documents.get_mut(key) else {
+            return false;
+        };
         let removed_note = doc.notes.remove(&page).is_some();
         let removed_context = doc.note_contexts.remove(&page).is_some();
         if !removed_note && !removed_context {
@@ -720,7 +827,9 @@ impl AnnotationStore {
     /// when anything was removed; drops the document entry once nothing is
     /// left.
     fn remove_bookmark_entry(&mut self, key: &str, page: usize) -> bool {
-        let Some(doc) = self.documents.get_mut(key) else { return false };
+        let Some(doc) = self.documents.get_mut(key) else {
+            return false;
+        };
         let removed_bookmark = doc.bookmarks.remove(&page);
         let removed_context = doc.bookmark_contexts.remove(&page).is_some();
         if !removed_bookmark && !removed_context {
@@ -742,13 +851,23 @@ impl AnnotationStore {
             self.version = STORE_VERSION;
         }
         for doc in self.documents.values_mut() {
-            let DocAnnotations { notes, bookmarks, note_contexts, bookmark_contexts, highlights } = doc;
+            let DocAnnotations {
+                notes,
+                bookmarks,
+                note_contexts,
+                bookmark_contexts,
+                highlights,
+            } = doc;
             notes.retain(|_, text| !text.trim().is_empty());
-            for context in note_contexts.values_mut().chain(bookmark_contexts.values_mut()) {
+            for context in note_contexts
+                .values_mut()
+                .chain(bookmark_contexts.values_mut())
+            {
                 context.sanitize();
             }
             note_contexts.retain(|page, context| notes.contains_key(page) && !context.is_empty());
-            bookmark_contexts.retain(|page, context| bookmarks.contains(page) && !context.is_empty());
+            bookmark_contexts
+                .retain(|page, context| bookmarks.contains(page) && !context.is_empty());
             highlights.retain_mut(|h| h.anchor.sanitize());
             // Ids identify a highlight for recolouring/removal. Repair zero or
             // duplicate ids from hand-edited files while preserving order.
@@ -780,7 +899,11 @@ impl AnnotationStore {
 /// An empty context is represented by the absence of an entry, and incoming
 /// data is normalized exactly like loaded data. Returns `true` when the
 /// stored context changed.
-fn store_context(map: &mut BTreeMap<usize, MarkContext>, page: usize, context: &MarkContext) -> bool {
+fn store_context(
+    map: &mut BTreeMap<usize, MarkContext>,
+    page: usize,
+    context: &MarkContext,
+) -> bool {
     let mut clean = context.clone();
     clean.sanitize();
     if clean.is_empty() {
@@ -811,8 +934,14 @@ mod tests {
     impl TempDir {
         fn new(tag: &str) -> Self {
             let unique = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-            let path = std::env::temp_dir().join(format!("ketab-annotations-{tag}-{}-{unique}-{nanos}", std::process::id()));
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let path = std::env::temp_dir().join(format!(
+                "ketab-annotations-{tag}-{}-{unique}-{nanos}",
+                std::process::id()
+            ));
             fs::create_dir_all(&path).expect("create temp dir");
             Self { path }
         }
@@ -835,7 +964,12 @@ mod tests {
         assert_eq!(store.version, 1);
         assert!(store.documents.is_empty());
         assert_eq!(store.path, annotations_path());
-        assert_eq!(store, AnnotationStore::load_from(&std::env::temp_dir().join("ketab-annotations-definitely-missing.json")));
+        assert_eq!(
+            store,
+            AnnotationStore::load_from(
+                &std::env::temp_dir().join("ketab-annotations-definitely-missing.json")
+            )
+        );
     }
 
     #[test]
@@ -845,7 +979,10 @@ mod tests {
         assert_eq!(store.note_count("book"), 0);
 
         assert!(store.set_note("book", 0, "Hello"));
-        assert!(!store.set_note("book", 0, "Hello"), "same text is not a change");
+        assert!(
+            !store.set_note("book", 0, "Hello"),
+            "same text is not a change"
+        );
         assert_eq!(store.note("book", 0), "Hello");
 
         // Exact user text is kept, including edge whitespace and line breaks.
@@ -859,8 +996,14 @@ mod tests {
 
         // Whitespace-only removes the note and reports the change once.
         assert!(store.set_note("book", 0, "  \n\t  "));
-        assert!(!store.set_note("book", 0, "   "), "removing a missing note is not a change");
-        assert!(!store.set_note("book", 7, "   "), "never stored, so nothing changed");
+        assert!(
+            !store.set_note("book", 0, "   "),
+            "removing a missing note is not a change"
+        );
+        assert!(
+            !store.set_note("book", 7, "   "),
+            "never stored, so nothing changed"
+        );
         assert_eq!(store.note("book", 0), "");
         assert_eq!(store.note_count("book"), 1);
 
@@ -884,7 +1027,12 @@ mod tests {
             assert!(store.set_note("sorted", page, text));
         }
         // Externally inserted whitespace-only notes must not surface either.
-        store.documents.get_mut("sorted").unwrap().notes.insert(3, "   \n".into());
+        store
+            .documents
+            .get_mut("sorted")
+            .unwrap()
+            .notes
+            .insert(3, "   \n".into());
         let notes = store.notes("sorted");
         assert_eq!(
             notes,
@@ -904,13 +1052,19 @@ mod tests {
     fn bookmarks_are_sorted_unique_and_toggle_returns_new_state() {
         let mut store = AnnotationStore::default();
         assert!(!store.is_bookmarked("book", 4));
-        assert!(store.toggle_bookmark("book", 4), "toggle on an unbookmarked page adds it and returns the new state");
+        assert!(
+            store.toggle_bookmark("book", 4),
+            "toggle on an unbookmarked page adds it and returns the new state"
+        );
         assert!(store.is_bookmarked("book", 4));
         assert!(store.toggle_bookmark("book", 1));
         assert!(store.toggle_bookmark("book", 9));
         assert_eq!(store.bookmarks("book"), vec![1, 4, 9]);
 
-        assert!(!store.toggle_bookmark("book", 4), "toggling an existing bookmark removes it");
+        assert!(
+            !store.toggle_bookmark("book", 4),
+            "toggling an existing bookmark removes it"
+        );
         assert!(!store.is_bookmarked("book", 4));
         assert_eq!(store.bookmarks("book"), vec![1, 9]);
 
@@ -961,20 +1115,30 @@ mod tests {
         assert!(store.toggle_bookmark("doc/a", 1));
         assert!(store.toggle_bookmark("doc/b", 0));
 
-        store.save().expect("save() writes the path supplied to load_from");
-        assert!(path_a.is_file(), "load_from must set the path save() writes to");
+        store
+            .save()
+            .expect("save() writes the path supplied to load_from");
+        assert!(
+            path_a.is_file(),
+            "load_from must set the path save() writes to"
+        );
         assert!(!path_b.exists());
 
         let loaded = AnnotationStore::load_from(&path_a);
         assert_eq!(loaded, store);
         assert_eq!(loaded.version, 1);
         assert_eq!(loaded.note("doc/a", 12), exact);
-        assert_eq!(loaded.notes("doc/a"), vec![(3, "Early page".to_string()), (12, exact.to_string())]);
+        assert_eq!(
+            loaded.notes("doc/a"),
+            vec![(3, "Early page".to_string()), (12, exact.to_string())]
+        );
         assert_eq!(loaded.bookmarks("doc/a"), vec![1, 8]);
         assert_eq!(loaded.note("doc/b", 0), "Other document");
 
         // save_to writes the requested path; loading from there retargets save().
-        store.save_to(&path_b).expect("save_to creates missing parent folders");
+        store
+            .save_to(&path_b)
+            .expect("save_to creates missing parent folders");
         assert!(path_b.is_file());
         let mut retargeted = AnnotationStore::load_from(&path_b);
         assert_eq!(retargeted, store);
@@ -982,7 +1146,10 @@ mod tests {
         retargeted.save().expect("save() follows the second path");
         let reread_b = AnnotationStore::load_from(&path_b);
         assert_eq!(reread_b.note("doc/a", 3), "Edited on the second path");
-        assert_eq!(AnnotationStore::load_from(&path_a).note("doc/a", 3), "Early page");
+        assert_eq!(
+            AnnotationStore::load_from(&path_a).note("doc/a", 3),
+            "Early page"
+        );
         assert_eq!(retargeted, reread_b);
 
         // Equality ignores the path, so stores at different locations compare equal.
@@ -1013,26 +1180,39 @@ mod tests {
         ] {
             fs::write(&path, junk).unwrap();
             let store = AnnotationStore::load_from(&path);
-            assert_eq!(store, AnnotationStore::default(), "corrupt input must load empty: {:?}", String::from_utf8_lossy(junk));
+            assert_eq!(
+                store,
+                AnnotationStore::default(),
+                "corrupt input must load empty: {:?}",
+                String::from_utf8_lossy(junk)
+            );
             assert_eq!(store.version, 1);
             // Even after corruption, the path is remembered for the next save.
             fs::remove_file(&path).unwrap();
             let mut recovered = AnnotationStore::load_from(&path);
             assert!(recovered.set_note("k", 0, "fresh"));
-            recovered.save().expect("save() after loading a missing file writes there");
+            recovered
+                .save()
+                .expect("save() after loading a missing file writes there");
             assert_eq!(AnnotationStore::load_from(&path).note("k", 0), "fresh");
         }
 
         // Oversized files are rejected without parsing.
         let oversized = vec![b' '; MAX_STORE_BYTES as usize + 1];
         fs::write(&path, &oversized).unwrap();
-        assert_eq!(AnnotationStore::load_from(&path), AnnotationStore::default());
+        assert_eq!(
+            AnnotationStore::load_from(&path),
+            AnnotationStore::default()
+        );
         fs::remove_file(&path).unwrap();
 
         // A directory at the target path is not a readable file.
         let directory = dir.file("a-directory");
         fs::create_dir_all(&directory).unwrap();
-        assert_eq!(AnnotationStore::load_from(&directory), AnnotationStore::default());
+        assert_eq!(
+            AnnotationStore::load_from(&directory),
+            AnnotationStore::default()
+        );
     }
 
     #[test]
@@ -1054,14 +1234,23 @@ mod tests {
         }"#;
         fs::write(&path, json).unwrap();
         let store = AnnotationStore::load_from(&path);
-        assert_eq!(store.version, 1, "zero version is repaired to the current version");
+        assert_eq!(
+            store.version, 1,
+            "zero version is repaired to the current version"
+        );
         assert_eq!(store.documents.len(), 2);
         assert!(store.doc("only-blank-notes").is_none());
         let keep = store.doc("keep").expect("document with content survives");
         assert_eq!(keep.notes.len(), 2);
-        assert_eq!(keep.notes.get(&2).map(String::as_str), Some("  padded text  "));
+        assert_eq!(
+            keep.notes.get(&2).map(String::as_str),
+            Some("  padded text  ")
+        );
         assert_eq!(keep.notes.get(&6).map(String::as_str), Some("line\nbreak"));
-        assert_eq!(keep.bookmarks.iter().copied().collect::<Vec<_>>(), vec![1, 9]);
+        assert_eq!(
+            keep.bookmarks.iter().copied().collect::<Vec<_>>(),
+            vec![1, 9]
+        );
         assert_eq!(store.bookmarks("only-bookmarks"), vec![3]);
 
         // A file with no fields at all uses defaults.
@@ -1081,7 +1270,9 @@ mod tests {
                 ..DocAnnotations::default()
             },
         );
-        dirty.documents.insert("blank".into(), DocAnnotations::default());
+        dirty
+            .documents
+            .insert("blank".into(), DocAnnotations::default());
         dirty.save().expect("save");
         let reread = AnnotationStore::load_from(&path);
         assert_eq!(reread.version, 1);
@@ -1096,9 +1287,14 @@ mod tests {
         // path can be formed without touching process environment variables.
         let cwd = std::env::current_dir().expect("current dir");
         let unique = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let dir_name = format!("ketab-doc-key-test-{}-{unique}-{nanos}", std::process::id());
-        let rel_dir = PathBuf::from("target").join("annotation-test-tmp").join(&dir_name);
+        let rel_dir = PathBuf::from("target")
+            .join("annotation-test-tmp")
+            .join(&dir_name);
         let abs_dir = cwd.join(&rel_dir);
         fs::create_dir_all(&abs_dir).expect("create key test dir");
 
@@ -1110,12 +1306,26 @@ mod tests {
 
         let rel_key = doc_key(&rel_file);
         let abs_key = doc_key(&abs_file);
-        assert_eq!(rel_key, abs_key, "relative and absolute paths to the same file share one key");
-        assert_ne!(abs_key, doc_key(&other_file), "different files get different keys");
+        assert_eq!(
+            rel_key, abs_key,
+            "relative and absolute paths to the same file share one key"
+        );
+        assert_ne!(
+            abs_key,
+            doc_key(&other_file),
+            "different files get different keys"
+        );
         assert!(!abs_key.is_empty());
-        assert!(!abs_key.contains('\\'), "keys prefer forward slashes: {abs_key}");
+        assert!(
+            !abs_key.contains('\\'),
+            "keys prefer forward slashes: {abs_key}"
+        );
         #[cfg(windows)]
-        assert_eq!(abs_key, abs_key.to_lowercase(), "Windows keys are lowercase");
+        assert_eq!(
+            abs_key,
+            abs_key.to_lowercase(),
+            "Windows keys are lowercase"
+        );
         assert_eq!(doc_key(&abs_file), abs_key, "keys are stable");
 
         // A path with a detour through `..` canonicalizes to the same key.
@@ -1130,16 +1340,30 @@ mod tests {
 
         let _ = fs::remove_dir_all(&abs_dir);
         // Best-effort cleanup of the empty parents we created.
-        let _ = fs::remove_dir(abs_dir.parent().map(|p| p.to_path_buf()).unwrap_or_default());
+        let _ = fs::remove_dir(
+            abs_dir
+                .parent()
+                .map(|p| p.to_path_buf())
+                .unwrap_or_default(),
+        );
         let _ = fs::remove_dir(cwd.join("target").join("annotation-test-tmp"));
     }
 
     fn sans_typography() -> SavedTypography {
-        SavedTypography { family: "sans".into(), size: 38.0, line_spacing: 1.8, letter_spacing: 0.6, paragraph_spacing: 10.0 }
+        SavedTypography {
+            family: "sans".into(),
+            size: 38.0,
+            line_spacing: 1.8,
+            letter_spacing: 0.6,
+            paragraph_spacing: 10.0,
+        }
     }
 
     fn full_context() -> MarkContext {
-        MarkContext::new(Some(sans_typography()), Some("epub:flow:v1:para=12:word=345:y=0.250".into()))
+        MarkContext::new(
+            Some(sans_typography()),
+            Some("epub:flow:v1:para=12:word=345:y=0.250".into()),
+        )
     }
 
     #[test]
@@ -1147,23 +1371,53 @@ mod tests {
         let defaults = SavedTypography::default();
         assert_eq!(
             defaults,
-            SavedTypography { family: "serif".into(), size: 30.0, line_spacing: 1.42, letter_spacing: 0.0, paragraph_spacing: 4.0 }
+            SavedTypography {
+                family: "serif".into(),
+                size: 30.0,
+                line_spacing: 1.42,
+                letter_spacing: 0.0,
+                paragraph_spacing: 4.0
+            }
         );
         // The snapshot defaults must match the application's typography defaults.
         let app_defaults = FontSettings::default();
         assert_eq!(SavedTypography::from_font_settings(&app_defaults), defaults);
         assert_eq!(
             SavedTypography::from_font_settings(&FontSettings::default()),
-            SavedTypography { family: "serif".into(), size: 30.0, line_spacing: 1.42, letter_spacing: 0.0, paragraph_spacing: 4.0 }
+            SavedTypography {
+                family: "serif".into(),
+                size: 30.0,
+                line_spacing: 1.42,
+                letter_spacing: 0.0,
+                paragraph_spacing: 4.0
+            }
         );
 
         // Missing typography fields in JSON fall back to those defaults; unknown
         // fields are ignored.
-        let partial: SavedTypography =
-            serde_json::from_str(r#"{"family":"mono","size":22.0,"future_setting":{"ignored":true}}"#).expect("partial typography");
-        assert_eq!(partial, SavedTypography { family: "mono".into(), size: 22.0, ..SavedTypography::default() });
-        assert_eq!(serde_json::from_str::<SavedTypography>("{}").unwrap(), defaults);
-        assert_eq!(serde_json::from_str::<SavedTypography>(r#"{"size":42}"#).unwrap(), SavedTypography { size: 42.0, ..defaults.clone() });
+        let partial: SavedTypography = serde_json::from_str(
+            r#"{"family":"mono","size":22.0,"future_setting":{"ignored":true}}"#,
+        )
+        .expect("partial typography");
+        assert_eq!(
+            partial,
+            SavedTypography {
+                family: "mono".into(),
+                size: 22.0,
+                ..SavedTypography::default()
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<SavedTypography>("{}").unwrap(),
+            defaults
+        );
+        assert_eq!(
+            serde_json::from_str::<SavedTypography>(r#"{"size":42}"#).unwrap(),
+            SavedTypography {
+                size: 42.0,
+                ..defaults.clone()
+            }
+        );
 
         // Snapshot -> JSON -> snapshot is lossless.
         let saved = SavedTypography::from_font_settings(&FontSettings {
@@ -1176,12 +1430,19 @@ mod tests {
         });
         assert_eq!(saved.family, "custom:vazir");
         let json = serde_json::to_string(&saved).unwrap();
-        assert_eq!(serde_json::from_str::<SavedTypography>(&json).unwrap(), saved);
+        assert_eq!(
+            serde_json::from_str::<SavedTypography>(&json).unwrap(),
+            saved
+        );
     }
 
     #[test]
     fn saved_typography_apply_to_restores_clamps_and_keeps_custom_fonts() {
-        let custom = vec![CustomFont { id: "vazir".into(), name: "Vazirmatn".into(), file: "vazir.ttf".into() }];
+        let custom = vec![CustomFont {
+            id: "vazir".into(),
+            name: "Vazirmatn".into(),
+            file: "vazir.ttf".into(),
+        }];
         let original = FontSettings {
             family: "custom:vazir".into(),
             size: 42.0,
@@ -1193,12 +1454,25 @@ mod tests {
         let saved = SavedTypography::from_font_settings(&original);
         assert_eq!(
             saved,
-            SavedTypography { family: "custom:vazir".into(), size: 42.0, line_spacing: 1.9, letter_spacing: 0.8, paragraph_spacing: 12.0 }
+            SavedTypography {
+                family: "custom:vazir".into(),
+                size: 42.0,
+                line_spacing: 1.9,
+                letter_spacing: 0.8,
+                paragraph_spacing: 12.0
+            }
         );
 
         // Restoring into different settings reproduces the saved appearance and
         // never touches the installed custom-font definitions.
-        let mut target = FontSettings { family: "sans".into(), size: 18.0, line_spacing: 1.0, letter_spacing: -1.0, paragraph_spacing: 0.0, custom: custom.clone() };
+        let mut target = FontSettings {
+            family: "sans".into(),
+            size: 18.0,
+            line_spacing: 1.0,
+            letter_spacing: -1.0,
+            paragraph_spacing: 0.0,
+            custom: custom.clone(),
+        };
         saved.apply_to(&mut target);
         assert_eq!(SavedTypography::from_font_settings(&target), saved);
         assert_eq!(target.custom, custom);
@@ -1208,24 +1482,67 @@ mod tests {
         let mut missing = FontSettings::default();
         saved.apply_to(&mut missing);
         assert_eq!(missing.family, "serif");
-        assert_eq!((missing.size, missing.line_spacing, missing.letter_spacing, missing.paragraph_spacing), (42.0, 1.9, 0.8, 12.0));
+        assert_eq!(
+            (
+                missing.size,
+                missing.line_spacing,
+                missing.letter_spacing,
+                missing.paragraph_spacing
+            ),
+            (42.0, 1.9, 0.8, 12.0)
+        );
 
         // Out-of-range and non-finite values are clamped like the settings UI does.
-        let wild = SavedTypography { family: "sans".into(), size: 999.0, line_spacing: 9.0, letter_spacing: -5.0, paragraph_spacing: 99.0 };
+        let wild = SavedTypography {
+            family: "sans".into(),
+            size: 999.0,
+            line_spacing: 9.0,
+            letter_spacing: -5.0,
+            paragraph_spacing: 99.0,
+        };
         let mut target = FontSettings::default();
         wild.apply_to(&mut target);
         assert_eq!(target.family, "sans");
-        assert_eq!((target.size, target.line_spacing, target.letter_spacing, target.paragraph_spacing), (64.0, 2.6, -1.0, 32.0));
+        assert_eq!(
+            (
+                target.size,
+                target.line_spacing,
+                target.letter_spacing,
+                target.paragraph_spacing
+            ),
+            (64.0, 2.6, -1.0, 32.0)
+        );
 
-        let broken = SavedTypography { family: "mono".into(), size: f32::NAN, line_spacing: f32::INFINITY, letter_spacing: 1.0, paragraph_spacing: 8.0 };
+        let broken = SavedTypography {
+            family: "mono".into(),
+            size: f32::NAN,
+            line_spacing: f32::INFINITY,
+            letter_spacing: 1.0,
+            paragraph_spacing: 8.0,
+        };
         let mut target = FontSettings::default();
         broken.apply_to(&mut target);
         assert_eq!(target.family, "mono");
-        assert_eq!((target.size, target.line_spacing, target.letter_spacing, target.paragraph_spacing), (30.0, 1.42, 1.0, 8.0));
+        assert_eq!(
+            (
+                target.size,
+                target.line_spacing,
+                target.letter_spacing,
+                target.paragraph_spacing
+            ),
+            (30.0, 1.42, 1.0, 8.0)
+        );
 
         // A blank saved family restores as the default family.
-        let mut target = FontSettings { family: "mono".into(), ..FontSettings::default() };
-        SavedTypography { family: "  ".into(), ..SavedTypography::default() }.apply_to(&mut target);
+        let mut target = FontSettings {
+            family: "mono".into(),
+            ..FontSettings::default()
+        };
+        SavedTypography {
+            family: "  ".into(),
+            ..SavedTypography::default()
+        }
+        .apply_to(&mut target);
         assert_eq!(target.family, "serif");
     }
 
@@ -1245,11 +1562,16 @@ mod tests {
             assert_eq!(saved.family, entry.key);
             // Mark contexts (the payload stored with every note/bookmark) are
             // plain JSON; the optional family key and numbers survive the trip.
-            let context = MarkContext::new(Some(saved.clone()), Some("epub:flow:v1:para=3:word=9:y=0.125".into()));
+            let context = MarkContext::new(
+                Some(saved.clone()),
+                Some("epub:flow:v1:para=3:word=9:y=0.125".into()),
+            );
             let json = serde_json::to_string(&context).unwrap();
             let reloaded: MarkContext = serde_json::from_str(&json).unwrap();
             assert_eq!(reloaded, context);
-            let restored = reloaded.typography.expect("optional typography survives JSON");
+            let restored = reloaded
+                .typography
+                .expect("optional typography survives JSON");
             assert_eq!(restored, saved);
 
             // Returning to the note/bookmark restores the optional family and
@@ -1267,14 +1589,29 @@ mod tests {
 
             // A bare optional key always restores the built-in, even when a
             // custom entry happens to carry the same id.
-            let colliding = vec![CustomFont { id: entry.key.into(), name: "Imported".into(), file: "imported.ttf".into() }];
-            let mut with_collision = FontSettings { family: "sans".into(), custom: colliding, ..Default::default() };
+            let colliding = vec![CustomFont {
+                id: entry.key.into(),
+                name: "Imported".into(),
+                file: "imported.ttf".into(),
+            }];
+            let mut with_collision = FontSettings {
+                family: "sans".into(),
+                custom: colliding,
+                ..Default::default()
+            };
             restored.apply_to(&mut with_collision);
             assert_eq!(with_collision.family, entry.key);
             // The explicit custom:<id> spelling stays distinct: it restores the
             // imported font when installed and falls back to serif when absent.
-            let custom_saved = SavedTypography { family: format!("custom:{}", entry.key), ..SavedTypography::default() };
-            let mut custom_installed = FontSettings { family: "serif".into(), custom: with_collision.custom.clone(), ..Default::default() };
+            let custom_saved = SavedTypography {
+                family: format!("custom:{}", entry.key),
+                ..SavedTypography::default()
+            };
+            let mut custom_installed = FontSettings {
+                family: "serif".into(),
+                custom: with_collision.custom.clone(),
+                ..Default::default()
+            };
             custom_saved.apply_to(&mut custom_installed);
             assert_eq!(custom_installed.family, format!("custom:{}", entry.key));
             let mut custom_missing = FontSettings::default();
@@ -1301,14 +1638,23 @@ mod tests {
         assert_eq!(store.note("old/book.epub", 2), "Legacy note");
         assert_eq!(
             store.notes("old/book.epub"),
-            vec![(2, "Legacy note".to_string()), (7, "Another legacy note".to_string())]
+            vec![
+                (2, "Legacy note".to_string()),
+                (7, "Another legacy note".to_string())
+            ]
         );
         assert_eq!(store.bookmarks("old/book.epub"), vec![0, 2, 7]);
         for page in [2, 7] {
-            assert!(store.note_context("old/book.epub", page).is_none(), "old notes load without context");
+            assert!(
+                store.note_context("old/book.epub", page).is_none(),
+                "old notes load without context"
+            );
         }
         for page in [0, 2, 7] {
-            assert!(store.bookmark_context("old/book.epub", page).is_none(), "old bookmarks load without context");
+            assert!(
+                store.bookmark_context("old/book.epub", page).is_none(),
+                "old bookmarks load without context"
+            );
         }
         let doc = store.doc("old/book.epub").unwrap();
         assert!(doc.note_contexts.is_empty());
@@ -1319,8 +1665,14 @@ mod tests {
         store.save_to(&path).expect("save legacy-shaped store");
         let raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let saved_doc = &raw["documents"]["old/book.epub"];
-        assert!(saved_doc.get("note_contexts").is_none(), "no note_contexts key when empty: {saved_doc}");
-        assert!(saved_doc.get("bookmark_contexts").is_none(), "no bookmark_contexts key when empty: {saved_doc}");
+        assert!(
+            saved_doc.get("note_contexts").is_none(),
+            "no note_contexts key when empty: {saved_doc}"
+        );
+        assert!(
+            saved_doc.get("bookmark_contexts").is_none(),
+            "no bookmark_contexts key when empty: {saved_doc}"
+        );
         assert_eq!(saved_doc["notes"]["2"], "Legacy note");
         assert_eq!(saved_doc["bookmarks"], serde_json::json!([0, 2, 7]));
         assert_eq!(AnnotationStore::load_from(&path), store);
@@ -1338,7 +1690,10 @@ mod tests {
         let dir = TempDir::new("contexts-roundtrip");
         let path = dir.file("annotations.json");
         let mut store = AnnotationStore::load_from(&path);
-        let note_ctx = MarkContext::new(Some(sans_typography()), Some("epub-anchor:note:کتاب 12/345".into()));
+        let note_ctx = MarkContext::new(
+            Some(sans_typography()),
+            Some("epub-anchor:note:کتاب 12/345".into()),
+        );
         let typography_only = MarkContext::new(Some(SavedTypography::default()), None);
         let anchor_only = MarkContext::new(None, Some("epub-anchor:only".into()));
 
@@ -1365,17 +1720,32 @@ mod tests {
         let typography_only = &doc["note_contexts"]["9"];
         assert_eq!(typography_only["typography"]["family"], "serif");
         assert_eq!(typography_only["typography"]["size"].as_f64(), Some(30.0));
-        assert_eq!(typography_only["typography"]["line_spacing"].as_f64(), Some(1.42));
-        assert_eq!(typography_only["typography"]["letter_spacing"].as_f64(), Some(0.0));
-        assert_eq!(typography_only["typography"]["paragraph_spacing"].as_f64(), Some(4.0));
+        assert_eq!(
+            typography_only["typography"]["line_spacing"].as_f64(),
+            Some(1.42)
+        );
+        assert_eq!(
+            typography_only["typography"]["letter_spacing"].as_f64(),
+            Some(0.0)
+        );
+        assert_eq!(
+            typography_only["typography"]["paragraph_spacing"].as_f64(),
+            Some(4.0)
+        );
         assert!(typography_only.get("anchor").is_none());
         assert!(doc["note_contexts"].get("2").is_none());
 
         let anchor_only = &doc["bookmark_contexts"]["4"];
         assert_eq!(anchor_only["anchor"], "epub-anchor:only");
         assert!(anchor_only.get("typography").is_none());
-        assert_eq!(doc["bookmark_contexts"]["1"]["typography"]["family"], "sans");
-        assert_eq!(doc["bookmark_contexts"]["1"]["anchor"], "epub-anchor:note:کتاب 12/345");
+        assert_eq!(
+            doc["bookmark_contexts"]["1"]["typography"]["family"],
+            "sans"
+        );
+        assert_eq!(
+            doc["bookmark_contexts"]["1"]["anchor"],
+            "epub-anchor:note:کتاب 12/345"
+        );
         assert!(doc["bookmark_contexts"].get("8").is_none());
         assert_eq!(doc["bookmarks"], serde_json::json!([1, 4, 8]));
         assert_eq!(doc["notes"]["2"], "Legacy note without context");
@@ -1384,9 +1754,15 @@ mod tests {
         let loaded = AnnotationStore::load_from(&path);
         assert_eq!(loaded, store);
         assert_eq!(loaded.note_context("doc/a", 4), Some(&note_ctx));
-        assert_eq!(loaded.note_context("doc/a", 9), Some(&MarkContext::new(Some(SavedTypography::default()), None)));
+        assert_eq!(
+            loaded.note_context("doc/a", 9),
+            Some(&MarkContext::new(Some(SavedTypography::default()), None))
+        );
         assert!(loaded.note_context("doc/a", 2).is_none());
-        assert_eq!(loaded.bookmark_context("doc/a", 4), Some(&MarkContext::new(None, Some("epub-anchor:only".into()))));
+        assert_eq!(
+            loaded.bookmark_context("doc/a", 4),
+            Some(&MarkContext::new(None, Some("epub-anchor:only".into())))
+        );
         assert_eq!(loaded.bookmark_context("doc/a", 1), Some(&note_ctx));
         assert!(loaded.bookmark_context("doc/a", 8).is_none());
         assert_eq!(loaded.notes("doc/a"), store.notes("doc/a"));
@@ -1407,23 +1783,48 @@ mod tests {
 
     #[test]
     fn partial_context_objects_in_json_default_their_missing_fields() {
-        let ctx: MarkContext = serde_json::from_str(r#"{"typography":{"family":"mono","size":22.0},"future":true}"#).unwrap();
+        let ctx: MarkContext =
+            serde_json::from_str(r#"{"typography":{"family":"mono","size":22.0},"future":true}"#)
+                .unwrap();
         assert_eq!(
             ctx,
-            MarkContext::new(Some(SavedTypography { family: "mono".into(), size: 22.0, ..SavedTypography::default() }), None)
+            MarkContext::new(
+                Some(SavedTypography {
+                    family: "mono".into(),
+                    size: 22.0,
+                    ..SavedTypography::default()
+                }),
+                None
+            )
         );
-        let anchor_only: MarkContext = serde_json::from_str(r#"{"anchor":"opaque token with spaces and / punctuation"}"#).unwrap();
-        assert_eq!(anchor_only, MarkContext::new(None, Some("opaque token with spaces and / punctuation".into())));
+        let anchor_only: MarkContext =
+            serde_json::from_str(r#"{"anchor":"opaque token with spaces and / punctuation"}"#)
+                .unwrap();
+        assert_eq!(
+            anchor_only,
+            MarkContext::new(
+                None,
+                Some("opaque token with spaces and / punctuation".into())
+            )
+        );
         let typography_only: MarkContext =
             serde_json::from_str(r#"{"typography":{"family":"sans","size":40.0,"line_spacing":2.0,"letter_spacing":1.0,"paragraph_spacing":8.0}}"#).unwrap();
         assert_eq!(
             typography_only,
             MarkContext::new(
-                Some(SavedTypography { family: "sans".into(), size: 40.0, line_spacing: 2.0, letter_spacing: 1.0, paragraph_spacing: 8.0 }),
+                Some(SavedTypography {
+                    family: "sans".into(),
+                    size: 40.0,
+                    line_spacing: 2.0,
+                    letter_spacing: 1.0,
+                    paragraph_spacing: 8.0
+                }),
                 None
             )
         );
-        assert!(serde_json::from_str::<MarkContext>("{}").unwrap().is_empty());
+        assert!(serde_json::from_str::<MarkContext>("{}")
+            .unwrap()
+            .is_empty());
         assert_eq!(MarkContext::default(), MarkContext::new(None, None));
     }
 
@@ -1493,8 +1894,14 @@ mod tests {
         assert!(store.set_note_with_context("book", 3, "   \n\t", &ctx_a));
         assert_eq!(store.note("book", 3), "");
         assert!(store.note_context("book", 3).is_none());
-        assert!(!store.set_note_with_context("book", 3, "   ", &ctx_a), "nothing left to remove");
-        assert!(store.note_context("book", 3).is_none(), "a whitespace edit never creates a note or context");
+        assert!(
+            !store.set_note_with_context("book", 3, "   ", &ctx_a),
+            "nothing left to remove"
+        );
+        assert!(
+            store.note_context("book", 3).is_none(),
+            "a whitespace edit never creates a note or context"
+        );
         // Removing through the plain API clears the context too.
         assert!(store.set_note("book", 5, "Now with a context"));
         assert!(store.set_note_context("book", 5, &ctx_a));
@@ -1575,7 +1982,10 @@ mod tests {
         assert!(store.add_bookmark_with_context("book", 3, &ctx_a));
         store.set_bookmark("book", 3, false);
         assert!(store.bookmark_context("book", 3).is_none());
-        assert!(store.doc("book").is_some(), "note/bookmark on other pages keeps the document");
+        assert!(
+            store.doc("book").is_some(),
+            "note/bookmark on other pages keeps the document"
+        );
 
         // A note and a bookmark on the same page keep independent contexts,
         // and removing one never touches the other.
@@ -1588,7 +1998,10 @@ mod tests {
         assert!(store.bookmark_context("book", 1).is_none());
         assert_eq!(store.note("book", 1), "Note on a bookmarked page");
         assert_eq!(store.note_context("book", 1), Some(&ctx_b));
-        assert!(store.note_context("book", 2).is_none(), "a bookmark's context is not a note context");
+        assert!(
+            store.note_context("book", 2).is_none(),
+            "a bookmark's context is not a note context"
+        );
         assert!(store.set_note("book", 1, ""));
         assert!(store.note_context("book", 1).is_none());
 
@@ -1640,27 +2053,70 @@ mod tests {
         fs::write(&path, json).unwrap();
         let store = AnnotationStore::load_from(&path);
         assert_eq!(store.version, 1, "zero version is repaired");
-        assert!(store.doc("only-orphan-contexts").is_none(), "a document with only orphan contexts is dropped");
-        let doc = store.doc("keep").expect("document with real marks survives");
-        assert_eq!(doc.notes.keys().copied().collect::<Vec<_>>(), vec![1, 3, 4], "only the whitespace-only note on page 2 is dropped");
-        assert_eq!(doc.bookmarks.iter().copied().collect::<Vec<_>>(), vec![1, 5]);
-        assert_eq!(doc.note_contexts.len(), 2, "only notes 1 and 4 keep a context: {:?}", doc.note_contexts);
-        assert_eq!(doc.bookmark_contexts.len(), 1, "only bookmark 1 keeps a context: {:?}", doc.bookmark_contexts);
+        assert!(
+            store.doc("only-orphan-contexts").is_none(),
+            "a document with only orphan contexts is dropped"
+        );
+        let doc = store
+            .doc("keep")
+            .expect("document with real marks survives");
+        assert_eq!(
+            doc.notes.keys().copied().collect::<Vec<_>>(),
+            vec![1, 3, 4],
+            "only the whitespace-only note on page 2 is dropped"
+        );
+        assert_eq!(
+            doc.bookmarks.iter().copied().collect::<Vec<_>>(),
+            vec![1, 5]
+        );
+        assert_eq!(
+            doc.note_contexts.len(),
+            2,
+            "only notes 1 and 4 keep a context: {:?}",
+            doc.note_contexts
+        );
+        assert_eq!(
+            doc.bookmark_contexts.len(),
+            1,
+            "only bookmark 1 keeps a context: {:?}",
+            doc.bookmark_contexts
+        );
         assert_eq!(store.note("keep", 1), "Keep me", "note text stays exact");
         assert_eq!(store.note("keep", 3), "Valid note with bad typography");
         assert_eq!(store.note_context("keep", 1), Some(&good));
-        assert!(store.note_context("keep", 2).is_none(), "context of a whitespace-only note is dropped");
-        assert!(store.note_context("keep", 3).is_none(), "blank family makes typography unusable; the note stays");
+        assert!(
+            store.note_context("keep", 2).is_none(),
+            "context of a whitespace-only note is dropped"
+        );
+        assert!(
+            store.note_context("keep", 3).is_none(),
+            "blank family makes typography unusable; the note stays"
+        );
         assert_eq!(
             store.note_context("keep", 4),
             Some(&MarkContext::new(Some(SavedTypography::default()), None)),
             "a blank anchor is dropped while valid typography survives"
         );
-        assert!(store.note_context("keep", 6).is_none(), "orphan note context is dropped");
-        assert!(store.note_context("keep", 7).is_none(), "empty note context is dropped");
-        assert_eq!(store.bookmark_context("keep", 1), Some(&MarkContext::new(None, Some("anchor:good".into()))));
-        assert!(store.bookmark_context("keep", 5).is_none(), "empty bookmark context is dropped");
-        assert!(store.bookmark_context("keep", 9).is_none(), "orphan bookmark context is dropped");
+        assert!(
+            store.note_context("keep", 6).is_none(),
+            "orphan note context is dropped"
+        );
+        assert!(
+            store.note_context("keep", 7).is_none(),
+            "empty note context is dropped"
+        );
+        assert_eq!(
+            store.bookmark_context("keep", 1),
+            Some(&MarkContext::new(None, Some("anchor:good".into())))
+        );
+        assert!(
+            store.bookmark_context("keep", 5).is_none(),
+            "empty bookmark context is dropped"
+        );
+        assert!(
+            store.bookmark_context("keep", 9).is_none(),
+            "orphan bookmark context is dropped"
+        );
 
         // What reaches disk is the repaired shape.
         store.save_to(&path).expect("save sanitized store");
@@ -1673,7 +2129,10 @@ mod tests {
         assert!(saved_doc["note_contexts"].get("6").is_none());
         assert!(saved_doc["note_contexts"].get("7").is_none());
         assert!(saved_doc["note_contexts"]["1"]["typography"].is_object());
-        assert_eq!(saved_doc["note_contexts"]["4"]["typography"]["family"], "serif");
+        assert_eq!(
+            saved_doc["note_contexts"]["4"]["typography"]["family"],
+            "serif"
+        );
         assert!(saved_doc["note_contexts"]["4"].get("anchor").is_none());
         assert!(saved_doc["bookmark_contexts"].get("5").is_none());
         assert!(saved_doc["bookmark_contexts"].get("9").is_none());
@@ -1686,7 +2145,13 @@ mod tests {
             "raw",
             0,
             "NaN typography is dropped but the anchor stays",
-            &MarkContext::new(Some(SavedTypography { size: f32::NAN, ..SavedTypography::default() }), Some("anchor:nan".into()))
+            &MarkContext::new(
+                Some(SavedTypography {
+                    size: f32::NAN,
+                    ..SavedTypography::default()
+                }),
+                Some("anchor:nan".into())
+            )
         ));
         assert_eq!(
             dirty.note_context("raw", 0),
@@ -1696,26 +2161,61 @@ mod tests {
         assert!(dirty.add_bookmark_with_context(
             "raw",
             0,
-            &MarkContext::new(Some(SavedTypography { line_spacing: f32::INFINITY, ..SavedTypography::default() }), None)
+            &MarkContext::new(
+                Some(SavedTypography {
+                    line_spacing: f32::INFINITY,
+                    ..SavedTypography::default()
+                }),
+                None
+            )
         ));
         assert!(dirty.bookmark_context("raw", 0).is_none());
 
         let raw_doc = dirty.documents.get_mut("raw").unwrap();
-        raw_doc.note_contexts.insert(0, MarkContext::new(Some(SavedTypography { size: f32::NAN, ..SavedTypography::default() }), Some("hand".into())));
+        raw_doc.note_contexts.insert(
+            0,
+            MarkContext::new(
+                Some(SavedTypography {
+                    size: f32::NAN,
+                    ..SavedTypography::default()
+                }),
+                Some("hand".into()),
+            ),
+        );
         raw_doc.note_contexts.insert(5, good.clone());
-        raw_doc.bookmark_contexts.insert(0, MarkContext::new(Some(SavedTypography { family: "  ".into(), ..SavedTypography::default() }), None));
+        raw_doc.bookmark_contexts.insert(
+            0,
+            MarkContext::new(
+                Some(SavedTypography {
+                    family: "  ".into(),
+                    ..SavedTypography::default()
+                }),
+                None,
+            ),
+        );
         dirty.save().expect("save hand-mutated store");
         let reread = AnnotationStore::load_from(&path);
         assert_eq!(reread.note("keep", 1), "Keep me");
-        assert_eq!(reread.note("raw", 0), "NaN typography is dropped but the anchor stays");
-        assert_eq!(reread.note_context("raw", 0), Some(&MarkContext::new(None, Some("hand".into()))));
+        assert_eq!(
+            reread.note("raw", 0),
+            "NaN typography is dropped but the anchor stays"
+        );
+        assert_eq!(
+            reread.note_context("raw", 0),
+            Some(&MarkContext::new(None, Some("hand".into())))
+        );
         assert!(reread.note_context("raw", 5).is_none());
         assert!(reread.bookmark_context("raw", 0).is_none());
         assert_eq!(reread.bookmarks("raw"), vec![0]);
     }
 
     fn epub_highlight(start: u32, end: u32) -> HighlightAnchor {
-        HighlightAnchor::Epub(EpubHighlightRange { start_word: start, start_offset: 0, end_word: end, end_offset: 1 })
+        HighlightAnchor::Epub(EpubHighlightRange {
+            start_word: start,
+            start_offset: 0,
+            end_word: end,
+            end_offset: 1,
+        })
     }
 
     #[test]
@@ -1758,8 +2258,14 @@ mod tests {
         assert!(loaded.is_bookmarked("book", 2));
         assert_eq!(loaded.highlights("book").len(), 3);
         let raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(raw["documents"]["book"]["highlights"][0]["anchor"]["kind"], "epub");
-        assert_eq!(raw["documents"]["book"]["highlights"][0]["color"], serde_json::json!([255, 120, 190]));
+        assert_eq!(
+            raw["documents"]["book"]["highlights"][0]["anchor"]["kind"],
+            "epub"
+        );
+        assert_eq!(
+            raw["documents"]["book"]["highlights"][0]["color"],
+            serde_json::json!([255, 120, 190])
+        );
 
         assert!(store.remove_highlight("book", overlap_id));
         assert!(!store.remove_highlight("book", overlap_id));
@@ -1775,7 +2281,10 @@ mod tests {
         let (solo, _) = store.add_highlight("only-highlight", epub_highlight(0, 1), [1, 2, 3]);
         assert!(store.doc("only-highlight").is_some());
         assert!(store.remove_highlight("only-highlight", solo));
-        assert!(store.doc("only-highlight").is_none(), "last mark removes the empty document entry");
+        assert!(
+            store.doc("only-highlight").is_none(),
+            "last mark removes the empty document entry"
+        );
     }
 
     #[test]
@@ -1783,7 +2292,11 @@ mod tests {
         let dir = TempDir::new("highlight-sanitize");
         let path = dir.file("annotations.json");
         // A legacy file has no `highlights`; old notes remain intact.
-        fs::write(&path, r#"{"version":1,"documents":{"old":{"notes":{"0":"Still here"}}}}"#).unwrap();
+        fs::write(
+            &path,
+            r#"{"version":1,"documents":{"old":{"notes":{"0":"Still here"}}}}"#,
+        )
+        .unwrap();
         let legacy = AnnotationStore::load_from(&path);
         assert_eq!(legacy.note("old", 0), "Still here");
         assert!(legacy.highlights("old").is_empty());
@@ -1791,19 +2304,58 @@ mod tests {
         let mut store = AnnotationStore::default();
         let pdf_anchor = HighlightAnchor::Pdf {
             rects: vec![
-                PdfHighlightRect { page: 0, x0: 0.1, y0: 0.2, x1: 0.5, y1: 0.25 },
-                PdfHighlightRect { page: 1, x0: 0.15, y0: 0.4, x1: 0.85, y1: 0.45 },
+                PdfHighlightRect {
+                    page: 0,
+                    x0: 0.1,
+                    y0: 0.2,
+                    x1: 0.5,
+                    y1: 0.25,
+                },
+                PdfHighlightRect {
+                    page: 1,
+                    x0: 0.15,
+                    y0: 0.4,
+                    x1: 0.85,
+                    y1: 0.45,
+                },
             ],
         };
         let (id, changed) = store.add_highlight("pdf", pdf_anchor.clone(), [255, 230, 80]);
         assert!(changed && id >= 1);
         // Non-finite or wrong-scale rectangles and empty ranges are rejected.
-        let bad = HighlightAnchor::Pdf { rects: vec![PdfHighlightRect { page: 0, x0: f32::NAN, y0: 0.0, x1: 1.0, y1: 1.0 }] };
+        let bad = HighlightAnchor::Pdf {
+            rects: vec![PdfHighlightRect {
+                page: 0,
+                x0: f32::NAN,
+                y0: 0.0,
+                x1: 1.0,
+                y1: 1.0,
+            }],
+        };
         assert_eq!(store.add_highlight("pdf", bad, [255, 255, 255]), (0, false));
-        let wrong_scale = HighlightAnchor::Pdf { rects: vec![PdfHighlightRect { page: 0, x0: 72.0, y0: 80.0, x1: 300.0, y1: 96.0 }] };
-        assert_eq!(store.add_highlight("pdf", wrong_scale, [255, 255, 255]), (0, false));
-        let empty_range = HighlightAnchor::Epub(EpubHighlightRange { start_word: 5, start_offset: 2, end_word: 5, end_offset: 2 });
-        assert_eq!(store.add_highlight("pdf", empty_range, [255, 255, 255]), (0, false));
+        let wrong_scale = HighlightAnchor::Pdf {
+            rects: vec![PdfHighlightRect {
+                page: 0,
+                x0: 72.0,
+                y0: 80.0,
+                x1: 300.0,
+                y1: 96.0,
+            }],
+        };
+        assert_eq!(
+            store.add_highlight("pdf", wrong_scale, [255, 255, 255]),
+            (0, false)
+        );
+        let empty_range = HighlightAnchor::Epub(EpubHighlightRange {
+            start_word: 5,
+            start_offset: 2,
+            end_word: 5,
+            end_offset: 2,
+        });
+        assert_eq!(
+            store.add_highlight("pdf", empty_range, [255, 255, 255]),
+            (0, false)
+        );
         let mut hand = AnnotationStore::default();
         hand.documents.insert(
             "pdf".into(),
@@ -1814,16 +2366,37 @@ mod tests {
                         color: [10, 20, 30],
                         anchor: HighlightAnchor::Pdf {
                             rects: vec![
-                                PdfHighlightRect { page: 0, x0: -0.2, y0: 0.2, x1: 1.3, y1: 0.4 },
-                                PdfHighlightRect { page: 0, x0: 0.5, y0: 0.3, x1: 0.5, y1: 0.4 },
+                                PdfHighlightRect {
+                                    page: 0,
+                                    x0: -0.2,
+                                    y0: 0.2,
+                                    x1: 1.3,
+                                    y1: 0.4,
+                                },
+                                PdfHighlightRect {
+                                    page: 0,
+                                    x0: 0.5,
+                                    y0: 0.3,
+                                    x1: 0.5,
+                                    y1: 0.4,
+                                },
                             ],
                         },
                     },
-                    Highlight { id: 0, color: [1, 2, 3], anchor: epub_highlight(1, 2) },
+                    Highlight {
+                        id: 0,
+                        color: [1, 2, 3],
+                        anchor: epub_highlight(1, 2),
+                    },
                     Highlight {
                         id: 0,
                         color: [4, 5, 6],
-                        anchor: HighlightAnchor::Epub(EpubHighlightRange { start_word: 2, start_offset: 1, end_word: 2, end_offset: 1 }),
+                        anchor: HighlightAnchor::Epub(EpubHighlightRange {
+                            start_word: 2,
+                            start_offset: 1,
+                            end_word: 2,
+                            end_offset: 1,
+                        }),
                     },
                 ]
                 .into(),
@@ -1834,10 +2407,21 @@ mod tests {
         fs::write(&path, encoded).unwrap();
         let repaired = AnnotationStore::load_from(&path);
         let hs = repaired.highlights("pdf");
-        assert_eq!(hs.len(), 1, "zero-length range and out-of-bounds/degenerate PDF anchors dropped");
+        assert_eq!(
+            hs.len(),
+            1,
+            "zero-length range and out-of-bounds/degenerate PDF anchors dropped"
+        );
         assert_eq!(hs[0].id, 1, "zero/duplicate ids repaired uniquely");
         assert_eq!(hs[0].anchor, epub_highlight(1, 2));
-        assert_eq!(store.highlights("pdf"), &[Highlight { id, color: [255, 230, 80], anchor: pdf_anchor }]);
+        assert_eq!(
+            store.highlights("pdf"),
+            &[Highlight {
+                id,
+                color: [255, 230, 80],
+                anchor: pdf_anchor
+            }]
+        );
         // Save/load is stable and an empty highlights list leaves no clutter in JSON.
         let dump = serde_json::to_value(DocAnnotations::default()).unwrap();
         assert!(dump.get("highlights").is_none());
@@ -1879,10 +2463,24 @@ mod tests {
         assert!(store.set_note("book", 1, "A new note from an older build"));
         store.save_to(&path).unwrap();
         let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        let raw_highlights = saved["documents"]["book"]["highlights"].as_array().expect("highlights remain an array");
-        assert_eq!(raw_highlights.len(), 5, "2 known + 3 unknown entries round-tripped");
-        assert!(raw_highlights.iter().any(|h| h["anchor"]["kind"] == "handwriting" && h["id"] == 7), "future handwriting highlight preserved verbatim");
-        assert!(raw_highlights.iter().any(|h| h["color"] == "pink"), "malformed entry from another writer is not silently deleted");
+        let raw_highlights = saved["documents"]["book"]["highlights"]
+            .as_array()
+            .expect("highlights remain an array");
+        assert_eq!(
+            raw_highlights.len(),
+            5,
+            "2 known + 3 unknown entries round-tripped"
+        );
+        assert!(
+            raw_highlights
+                .iter()
+                .any(|h| h["anchor"]["kind"] == "handwriting" && h["id"] == 7),
+            "future handwriting highlight preserved verbatim"
+        );
+        assert!(
+            raw_highlights.iter().any(|h| h["color"] == "pink"),
+            "malformed entry from another writer is not silently deleted"
+        );
         let again = AnnotationStore::load_from(&path);
         assert_eq!(again.highlights("book"), hs.as_slice());
         assert_eq!(again.note("book", 0), "Keep my notes");
@@ -1894,7 +2492,10 @@ mod tests {
         let mut future = again;
         let (id, changed) = future.add_highlight("book", epub_highlight(20, 21), [9, 8, 7]);
         assert!(changed);
-        assert_eq!(id, 8, "new highlight id skips both known and preserved-unknown ids");
+        assert_eq!(
+            id, 8,
+            "new highlight id skips both known and preserved-unknown ids"
+        );
         future.save_to(&path).unwrap();
         let resaved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let mut ids: Vec<u64> = resaved["documents"]["book"]["highlights"]
@@ -1904,6 +2505,10 @@ mod tests {
             .filter_map(|h| h.get("id").and_then(|v| v.as_u64()))
             .collect();
         ids.sort_unstable();
-        assert_eq!(ids, vec![4, 6, 7, 8], "known and future highlight ids stay unique after allocation");
+        assert_eq!(
+            ids,
+            vec![4, 6, 7, 8],
+            "known and future highlight ids stay unique after allocation"
+        );
     }
 }

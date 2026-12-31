@@ -50,7 +50,11 @@ impl Default for HighlighterUi {
 
 impl HighlighterUi {
     pub fn new() -> Self {
-        Self { active: DEFAULT_COLOR, custom: Vec::new(), picker: [255, 128, 64] }
+        Self {
+            active: DEFAULT_COLOR,
+            custom: Vec::new(),
+            picker: [255, 128, 64],
+        }
     }
 
     pub fn active(&self) -> [u8; 3] {
@@ -59,7 +63,10 @@ impl HighlighterUi {
 
     /// Presets followed by the user's saved custom colours.
     pub fn colors(&self) -> Vec<[u8; 3]> {
-        PRESET_COLORS.into_iter().chain(self.custom.iter().copied()).collect()
+        PRESET_COLORS
+            .into_iter()
+            .chain(self.custom.iter().copied())
+            .collect()
     }
 
     #[cfg(test)]
@@ -120,15 +127,37 @@ impl HighlighterUi {
             .show(ctx, |ui| {
                 ui.set_width(292.0);
                 ui.horizontal(|ui| {
-                    let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
-                    ui_kit::paint_icon(ui.painter(), icon_rect, Icon::Highlighter, ThemeColors::egui_color(colors.accent), 1.8);
-                    ui.label(RichText::new("Highlighter").size(15.0).strong().color(ThemeColors::egui_color(colors.text)));
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
+                    ui_kit::paint_icon(
+                        ui.painter(),
+                        icon_rect,
+                        Icon::Highlighter,
+                        ThemeColors::egui_color(colors.accent),
+                        1.8,
+                    );
+                    ui.label(
+                        RichText::new("Highlighter")
+                            .size(15.0)
+                            .strong()
+                            .color(ThemeColors::egui_color(colors.text)),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui_kit::icon_button(ui, Icon::Close, "Close highlighter (H or Esc)", false, true, colors).clicked() {
+                        if ui_kit::icon_button(
+                            ui,
+                            Icon::Close,
+                            "Close highlighter (H or Esc)",
+                            false,
+                            true,
+                            colors,
+                        )
+                        .clicked()
+                        {
                             outcome.closed = true;
                         }
                         // A live chip of the current ink makes the active choice obvious.
-                        let (chip, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
+                        let (chip, _) =
+                            ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
                         paint_swatch(ui.painter(), chip, self.active, true, colors, 1.0);
                     });
                 });
@@ -141,7 +170,11 @@ impl HighlighterUi {
                                 .size(12.0)
                                 .color(ThemeColors::egui_color(colors.muted)),
                         );
-                        ui.label(RichText::new("Pick an ink to highlight it.").size(12.0).color(ThemeColors::egui_color(colors.text)));
+                        ui.label(
+                            RichText::new("Pick an ink to highlight it.")
+                                .size(12.0)
+                                .color(ThemeColors::egui_color(colors.text)),
+                        );
                     }
                     _ => {
                         ui.label(
@@ -156,7 +189,10 @@ impl HighlighterUi {
                     ui.spacing_mut().item_spacing.x = 7.0;
                     for rgb in PRESET_COLORS {
                         let selected = rgb == self.active;
-                        if swatch_button(ui, rgb, selected, colors).on_hover_text(format!("{}  {}", color_name(rgb), hex_color(rgb))).clicked() {
+                        if swatch_button(ui, rgb, selected, colors)
+                            .on_hover_text(format!("{}  {}", color_name(rgb), hex_color(rgb)))
+                            .clicked()
+                        {
                             self.active = rgb;
                             outcome.chosen = Some(rgb);
                         }
@@ -164,13 +200,21 @@ impl HighlighterUi {
                 });
                 if !self.custom.is_empty() {
                     ui.add_space(7.0);
-                    ui.label(RichText::new("YOUR COLOURS").size(9.5).strong().color(ThemeColors::egui_color(colors.muted)));
+                    ui.label(
+                        RichText::new("YOUR COLOURS")
+                            .size(9.5)
+                            .strong()
+                            .color(ThemeColors::egui_color(colors.muted)),
+                    );
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 7.0;
                         for rgb in self.custom.clone() {
                             let selected = rgb == self.active;
-                            if swatch_button(ui, rgb, selected, colors).on_hover_text(format!("Custom  {}", hex_color(rgb))).clicked() {
+                            if swatch_button(ui, rgb, selected, colors)
+                                .on_hover_text(format!("Custom  {}", hex_color(rgb)))
+                                .clicked()
+                            {
                                 self.active = rgb;
                                 outcome.chosen = Some(rgb);
                             }
@@ -181,11 +225,26 @@ impl HighlighterUi {
                 ui.separator();
                 ui.add_space(5.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Custom colour").size(12.0).color(ThemeColors::egui_color(colors.text)));
+                    ui.label(
+                        RichText::new("Custom colour")
+                            .size(12.0)
+                            .color(ThemeColors::egui_color(colors.text)),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui_kit::button(ui, if selection.is_some() { "Highlight" } else { "Use ink" }, Some(Icon::Highlighter), false, true, colors)
-                            .on_hover_text("Apply this custom colour")
-                            .clicked()
+                        if ui_kit::button(
+                            ui,
+                            if selection.is_some() {
+                                "Highlight"
+                            } else {
+                                "Use ink"
+                            },
+                            Some(Icon::Highlighter),
+                            false,
+                            true,
+                            colors,
+                        )
+                        .on_hover_text("Apply this custom colour")
+                        .clicked()
                         {
                             self.active = self.picker;
                             self.remember_custom(self.picker);
@@ -253,7 +312,12 @@ fn color_name(rgb: [u8; 3]) -> &'static str {
     }
 }
 
-fn swatch_button(ui: &mut egui::Ui, rgb: [u8; 3], selected: bool, colors: &ThemeColors) -> Response {
+fn swatch_button(
+    ui: &mut egui::Ui,
+    rgb: [u8; 3],
+    selected: bool,
+    colors: &ThemeColors,
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), Sense::click());
     let hover = response.hovered();
     let halo = if selected {
@@ -264,12 +328,28 @@ fn swatch_button(ui: &mut egui::Ui, rgb: [u8; 3], selected: bool, colors: &Theme
         Color32::TRANSPARENT
     };
     if halo != Color32::TRANSPARENT {
-        ui.painter().rect_stroke(rect, CornerRadius::same(10), Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 }, halo), StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(10),
+            Stroke::new(if selected { 2.0_f32 } else { 1.0_f32 }, halo),
+            StrokeKind::Inside,
+        );
     }
-    paint_swatch(ui.painter(), rect.shrink2(egui::vec2(4.0, 4.0)), rgb, selected, colors, 1.2);
+    paint_swatch(
+        ui.painter(),
+        rect.shrink2(egui::vec2(4.0, 4.0)),
+        rgb,
+        selected,
+        colors,
+        1.2,
+    );
     if selected {
         // A small contrasting check mark marks the active ink.
-        let ink = if crate::theme::luma(rgb) > 0.55 { Color32::from_rgb(34, 30, 22) } else { Color32::WHITE };
+        let ink = if crate::theme::luma(rgb) > 0.55 {
+            Color32::from_rgb(34, 30, 22)
+        } else {
+            Color32::WHITE
+        };
         let p = ui.painter();
         let c = rect.center();
         let pts = vec![
@@ -279,18 +359,34 @@ fn swatch_button(ui: &mut egui::Ui, rgb: [u8; 3], selected: bool, colors: &Theme
         ];
         p.add(egui::Shape::line(pts, Stroke::new(1.9_f32, ink)));
     }
-    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, hex_color(rgb)));
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, hex_color(rgb))
+    });
     response
 }
 
 /// Paint a rounded colour chip with a subtle outline so pale inks remain
 /// visible on a white card and dark inks on a night card.
-fn paint_swatch(painter: &egui::Painter, rect: egui::Rect, rgb: [u8; 3], _selected: bool, colors: &ThemeColors, border_alpha: f32) {
-    painter.rect_filled(rect, CornerRadius::same(6), Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+fn paint_swatch(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    rgb: [u8; 3],
+    _selected: bool,
+    colors: &ThemeColors,
+    border_alpha: f32,
+) {
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(6),
+        Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+    );
     painter.rect_stroke(
         rect,
         CornerRadius::same(6),
-        Stroke::new(1.0_f32, ThemeColors::with_alpha(colors.muted, (border_alpha * 120.0) as u8)),
+        Stroke::new(
+            1.0_f32,
+            ThemeColors::with_alpha(colors.muted, (border_alpha * 120.0) as u8),
+        ),
         StrokeKind::Inside,
     );
 }
@@ -324,7 +420,10 @@ mod tests {
         assert_eq!(ui.active(), DEFAULT_COLOR);
         assert_eq!(ui.colors().len(), 6);
         for (i, a) in PRESET_COLORS.iter().enumerate() {
-            assert!(a.iter().any(|c| *c > 150), "presets are light enough to be visible: {a:?}");
+            assert!(
+                a.iter().any(|c| *c > 150),
+                "presets are light enough to be visible: {a:?}"
+            );
             for b in &PRESET_COLORS[i + 1..] {
                 assert_ne!(a, b);
             }
@@ -333,12 +432,20 @@ mod tests {
         ui.remember_custom([12, 34, 56]);
         assert_eq!(ui.custom_colors(), &[[12, 34, 56]]);
         ui.remember_custom(DEFAULT_COLOR);
-        assert_eq!(ui.custom_colors().len(), 1, "presets are not duplicated into custom slots");
+        assert_eq!(
+            ui.custom_colors().len(),
+            1,
+            "presets are not duplicated into custom slots"
+        );
         for n in 0..10u8 {
             ui.remember_custom([n, n + 20, n + 40]);
         }
         assert_eq!(ui.custom_colors().len(), MAX_CUSTOM);
-        assert_eq!(ui.custom_colors().last(), Some(&[9, 29, 49]), "most recent custom ink is kept");
+        assert_eq!(
+            ui.custom_colors().last(),
+            Some(&[9, 29, 49]),
+            "most recent custom ink is kept"
+        );
         assert_eq!(ui.colors().len(), 6 + MAX_CUSTOM);
         ui.select([9, 29, 49]);
         assert_eq!(ui.active(), [9, 29, 49]);
@@ -347,14 +454,20 @@ mod tests {
     #[test]
     fn preview_and_hex_are_compact_and_predictable() {
         assert_eq!(hex_color([255, 0, 16]), "#FF0010");
-        assert_eq!(one_line_preview("  Hello\n\tbright   world  ", 64), "Hello bright world");
+        assert_eq!(
+            one_line_preview("  Hello\n\tbright   world  ", 64),
+            "Hello bright world"
+        );
         assert_eq!(one_line_preview("abcdefghij", 4), "abcd\u{2026}");
         assert_eq!(color_name(PRESET_COLORS[0]), "Sunlit yellow");
         assert_eq!(color_name([1, 2, 3]), "Custom");
         let light = ThemeColors::preset(crate::theme::ThemePreset::Day);
         let dark = ThemeColors::preset(crate::theme::ThemePreset::Night);
         assert!(light.paper_is_dark() == false && dark.paper_is_dark());
-        assert_ne!(wash_color(DEFAULT_COLOR, &light), wash_color(DEFAULT_COLOR, &dark));
+        assert_ne!(
+            wash_color(DEFAULT_COLOR, &light),
+            wash_color(DEFAULT_COLOR, &dark)
+        );
     }
 
     #[test]
@@ -364,14 +477,21 @@ mod tests {
         let mut ui = HighlighterUi::new();
         for (n, text) in [None, Some("A short passage")].into_iter().enumerate() {
             let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(900.0, 700.0),
+                )),
                 ..Default::default()
             };
             let mut out = HighlighterOutcome::default();
             let _ = ctx.run(input, |ctx| {
                 out = ui.show(ctx, &colors, text, 96.0);
             });
-            assert_eq!(out, HighlighterOutcome::default(), "pass {n} without clicks must not choose or close");
+            assert_eq!(
+                out,
+                HighlighterOutcome::default(),
+                "pass {n} without clicks must not choose or close"
+            );
         }
     }
 }

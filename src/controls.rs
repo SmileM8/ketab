@@ -70,13 +70,19 @@ pub fn zoom_field(ui: &mut Ui, zoom: &mut f32) -> bool {
     let mut changed = false;
 
     // Keep the stored factor inside the supported range at all times.
-    let safe = if before.is_finite() { before.clamp(ZOOM_MIN, ZOOM_MAX) } else { 1.0 };
+    let safe = if before.is_finite() {
+        before.clamp(ZOOM_MIN, ZOOM_MAX)
+    } else {
+        1.0
+    };
     if safe != before {
         *zoom = safe;
         changed = true;
     }
 
-    let shown = (safe as f64 * 100.0).round().clamp(ZOOM_MIN_PERCENT, ZOOM_MAX_PERCENT);
+    let shown = (safe as f64 * 100.0)
+        .round()
+        .clamp(ZOOM_MIN_PERCENT, ZOOM_MAX_PERCENT);
     let mut percent = shown;
     let response = ui
         .allocate_ui_with_layout(
@@ -164,52 +170,68 @@ pub fn pages_dial_labeled(ui: &mut Ui, pages: &mut usize, noun: &str) -> bool {
     let mut value = before.clamp(PAGES_MIN, PAGES_MAX);
     let noun_width = ui
         .painter()
-        .layout_no_wrap(noun.to_owned(), FontId::proportional(11.0), ui.visuals().weak_text_color())
+        .layout_no_wrap(
+            noun.to_owned(),
+            FontId::proportional(11.0),
+            ui.visuals().weak_text_color(),
+        )
         .size()
         .x;
     let dial_size = vec2(PAGES_DIAL_SIZE.x - 36.0 + noun_width, PAGES_DIAL_SIZE.y);
 
-    ui.allocate_ui_with_layout(dial_size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-        ui.spacing_mut().button_padding = vec2(6.0, 3.0);
+    ui.allocate_ui_with_layout(
+        dial_size,
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            ui.spacing_mut().button_padding = vec2(6.0, 3.0);
 
-        let minus = ui
-            .add_enabled(
-                value > PAGES_MIN,
-                egui::Button::new(egui::RichText::new("−").size(15.0)).min_size(PAGES_BUTTON_SIZE),
-            )
-            .on_hover_text("Show one fewer at a time")
-            .on_disabled_hover_text("At least one is always shown");
-        if minus.clicked() && value > PAGES_MIN {
-            value -= 1;
-        }
+            let minus = ui
+                .add_enabled(
+                    value > PAGES_MIN,
+                    egui::Button::new(egui::RichText::new("−").size(15.0))
+                        .min_size(PAGES_BUTTON_SIZE),
+                )
+                .on_hover_text("Show one fewer at a time")
+                .on_disabled_hover_text("At least one is always shown");
+            if minus.clicked() && value > PAGES_MIN {
+                value -= 1;
+            }
 
-        ui.style_mut().explanation_tooltips = false;
-        ui.spacing_mut().interact_size = PAGES_VALUE_SIZE;
-        let number = ui.add(
-            DragValue::new(&mut value)
-                .range(PAGES_MIN..=PAGES_MAX)
-                .speed(0.1)
-                .fixed_decimals(0)
-                .update_while_editing(true)
-                .custom_formatter(format_percent)
-                .custom_parser(parse_pages),
-        );
-        let _ = number.on_hover_text("Amount shown at once (1–8). Click to type a number, drag to adjust.");
+            ui.style_mut().explanation_tooltips = false;
+            ui.spacing_mut().interact_size = PAGES_VALUE_SIZE;
+            let number = ui.add(
+                DragValue::new(&mut value)
+                    .range(PAGES_MIN..=PAGES_MAX)
+                    .speed(0.1)
+                    .fixed_decimals(0)
+                    .update_while_editing(true)
+                    .custom_formatter(format_percent)
+                    .custom_parser(parse_pages),
+            );
+            let _ = number.on_hover_text(
+                "Amount shown at once (1–8). Click to type a number, drag to adjust.",
+            );
 
-        let plus = ui
-            .add_enabled(
-                value < PAGES_MAX,
-                egui::Button::new(egui::RichText::new("+").size(15.0)).min_size(PAGES_BUTTON_SIZE),
-            )
-            .on_hover_text("Show one more at a time")
-            .on_disabled_hover_text("At most eight can be shown at once");
-        if plus.clicked() && value < PAGES_MAX {
-            value += 1;
-        }
+            let plus = ui
+                .add_enabled(
+                    value < PAGES_MAX,
+                    egui::Button::new(egui::RichText::new("+").size(15.0))
+                        .min_size(PAGES_BUTTON_SIZE),
+                )
+                .on_hover_text("Show one more at a time")
+                .on_disabled_hover_text("At most eight can be shown at once");
+            if plus.clicked() && value < PAGES_MAX {
+                value += 1;
+            }
 
-        ui.label(egui::RichText::new(noun).size(11.0).color(ui.visuals().weak_text_color()));
-    });
+            ui.label(
+                egui::RichText::new(noun)
+                    .size(11.0)
+                    .color(ui.visuals().weak_text_color()),
+            );
+        },
+    );
 
     let value = value.clamp(PAGES_MIN, PAGES_MAX);
     if value != before {
@@ -275,8 +297,15 @@ fn clamp_progress(progress: f32) -> f32 {
 
 /// Thumb dimensions for `bounds` and its track; always fits inside the track.
 fn thumb_size(bounds: Rect, track: Rect) -> Vec2 {
-    let base = if bounds.height() < COMPACT_HEIGHT { COMPACT_THUMB_SIZE } else { THUMB_SIZE };
-    vec2(base.x.min(bounds.width().max(0.0)), base.y.min(track.height().max(0.0)))
+    let base = if bounds.height() < COMPACT_HEIGHT {
+        COMPACT_THUMB_SIZE
+    } else {
+        THUMB_SIZE
+    };
+    vec2(
+        base.x.min(bounds.width().max(0.0)),
+        base.y.min(track.height().max(0.0)),
+    )
 }
 
 /// New progress for a drag at `pointer_y`.
@@ -323,7 +352,10 @@ impl Scrubber {
         let travel = (track.height() - size.y).max(0.0);
         let top = track.top() + clamp_progress(progress) * travel;
         let cx = if bounds.width() >= size.x {
-            track.center().x.clamp(bounds.left() + size.x * 0.5, bounds.right() - size.x * 0.5)
+            track
+                .center()
+                .x
+                .clamp(bounds.left() + size.x * 0.5, bounds.right() - size.x * 0.5)
         } else {
             bounds.center().x
         };
@@ -364,7 +396,12 @@ impl Scrubber {
         colors: &ThemeColors,
     ) -> ScrubberOutput {
         let progress = clamp_progress(progress);
-        let mut out = ScrubberOutput { changed: false, value: progress, active: false, hovered_thumb: false };
+        let mut out = ScrubberOutput {
+            changed: false,
+            value: progress,
+            active: false,
+            hovered_thumb: false,
+        };
         if bounds.width() < MIN_BOUNDS || bounds.height() < MIN_BOUNDS {
             self.stop();
             return out;
@@ -375,7 +412,11 @@ impl Scrubber {
         let thumb = self.thumb_rect(bounds, progress);
         let response = ui.interact(thumb, id, Sense::click_and_drag());
         let (primary_down, latest_pos, press_origin) = ui.input(|i| {
-            (i.pointer.primary_down(), i.pointer.latest_pos(), i.pointer.press_origin())
+            (
+                i.pointer.primary_down(),
+                i.pointer.latest_pos(),
+                i.pointer.press_origin(),
+            )
         });
         // `is_pointer_button_down_on` is true from the press frame until the
         // release frame, and only when egui hit-tested the press on this widget.
@@ -402,7 +443,9 @@ impl Scrubber {
 
         if self.dragging {
             if let Some(pos) = latest_pos {
-                if let Some(next) = drag_to_progress(bounds, thumb.height(), pos.y, self.grab_offset) {
+                if let Some(next) =
+                    drag_to_progress(bounds, thumb.height(), pos.y, self.grab_offset)
+                {
                     if (next - self.last_value).abs() > PROGRESS_EPSILON {
                         self.last_value = next;
                         out.changed = true;
@@ -447,7 +490,11 @@ impl Scrubber {
         };
         let rail_rgb = if dark { colors.text } else { colors.ink };
         let rail_radius = (track.width().min(track.height()) * 0.5).max(0.0).round() as u8;
-        painter.rect_filled(track, CornerRadius::same(rail_radius), ThemeColors::with_alpha(rail_rgb, rail_alpha));
+        painter.rect_filled(
+            track,
+            CornerRadius::same(rail_radius),
+            ThemeColors::with_alpha(rail_rgb, rail_alpha),
+        );
 
         if lit && !bubble.is_empty() {
             paint_scrubber_bubble(&painter, bounds, thumb, bubble, colors);
@@ -456,7 +503,15 @@ impl Scrubber {
         // Thumb: accent pill with a soft focus halo, drop shadow and grip mark.
         let radius = (thumb.width().min(thumb.height()) * 0.5).max(0.0).round() as u8;
         let corner = CornerRadius::same(radius);
-        let accent = if lit { theme::mix_rgb(colors.accent, [255, 255, 255], if dark { 0.10 } else { 0.06 }) } else { colors.accent };
+        let accent = if lit {
+            theme::mix_rgb(
+                colors.accent,
+                [255, 255, 255],
+                if dark { 0.10 } else { 0.06 },
+            )
+        } else {
+            colors.accent
+        };
         if lit {
             painter.rect_filled(
                 thumb.expand(3.0),
@@ -471,19 +526,34 @@ impl Scrubber {
         );
         painter.rect_filled(*thumb, corner, ThemeColors::egui_color(accent));
         let outline = ThemeColors::with_alpha([255, 255, 255], if lit { 150 } else { 105 });
-        painter.rect_stroke(*thumb, corner, Stroke::new(1.0_f32, outline), StrokeKind::Inside);
+        painter.rect_stroke(
+            *thumb,
+            corner,
+            Stroke::new(1.0_f32, outline),
+            StrokeKind::Inside,
+        );
         let grip_h = (thumb.height() * 0.30).clamp(4.0, 10.0);
         let grip_color = if theme::luma(accent) > 0.6 {
             ThemeColors::with_alpha([24, 22, 20], 150)
         } else {
             ThemeColors::with_alpha([255, 255, 255], 195)
         };
-        painter.rect_filled(Rect::from_center_size(thumb.center(), vec2(2.0, grip_h)), CornerRadius::same(1), grip_color);
+        painter.rect_filled(
+            Rect::from_center_size(thumb.center(), vec2(2.0, grip_h)),
+            CornerRadius::same(1),
+            grip_color,
+        );
     }
 }
 
 /// Rounded label bubble to the left of the thumb, clamped inside `bounds`.
-fn paint_scrubber_bubble(painter: &egui::Painter, bounds: Rect, thumb: &Rect, bubble: &str, colors: &ThemeColors) {
+fn paint_scrubber_bubble(
+    painter: &egui::Painter,
+    bounds: Rect,
+    thumb: &Rect,
+    bubble: &str,
+    colors: &ThemeColors,
+) {
     let dark = colors.is_dark();
     let text_color = ThemeColors::egui_color(colors.text);
     let galley = painter.layout_no_wrap(bubble.to_owned(), FontId::proportional(12.0), text_color);
@@ -508,7 +578,10 @@ fn paint_scrubber_bubble(painter: &egui::Painter, bounds: Rect, thumb: &Rect, bu
     painter.rect_stroke(
         rect,
         corner,
-        Stroke::new(1.0_f32, ThemeColors::with_alpha(colors.accent, if dark { 115 } else { 85 })),
+        Stroke::new(
+            1.0_f32,
+            ThemeColors::with_alpha(colors.accent, if dark { 115 } else { 85 }),
+        ),
         StrokeKind::Inside,
     );
     painter.galley(rect.min + padding, galley, text_color);
@@ -541,7 +614,11 @@ const NAV_MIN_GAP: f32 = 4.0;
 /// `bounds` and keep at least a 4 pt gap between them when
 /// `bounds.width() >= 92` (at exactly 88 pt they touch edge to edge).
 pub fn nav_button_rects(bounds: Rect) -> (Rect, Rect) {
-    let preferred = if bounds.width() >= 420.0 { NAV_BUTTON_SIZE } else { NAV_COMPACT_BUTTON_SIZE };
+    let preferred = if bounds.width() >= 420.0 {
+        NAV_BUTTON_SIZE
+    } else {
+        NAV_COMPACT_BUTTON_SIZE
+    };
     let w = preferred.x.min(bounds.width().max(0.0));
     let h = preferred.y.min(bounds.height().max(0.0));
     let spare = ((bounds.width() - 2.0 * w - NAV_MIN_GAP) * 0.5).max(0.0);
@@ -573,7 +650,11 @@ pub fn paint_nav_button(
     let dark = colors.is_dark();
     let hovered = hovered && enabled;
     let max_radius = rect.width().min(rect.height()) * 0.5;
-    let radius = (rect.height() * 0.28).clamp(6.0, 18.0).min(max_radius).max(0.0).round() as u8;
+    let radius = (rect.height() * 0.28)
+        .clamp(6.0, 18.0)
+        .min(max_radius)
+        .max(0.0)
+        .round() as u8;
     let corner = CornerRadius::same(radius);
 
     let (fill, border, glyph, shadow_alpha) = if !enabled {
@@ -584,8 +665,17 @@ pub fn paint_nav_button(
             18,
         )
     } else if hovered {
-        let fg: [u8; 3] = if theme::luma(colors.accent) > 0.58 { [24, 22, 20] } else { [255, 255, 255] };
-        (ThemeColors::with_alpha(colors.accent, 248), ThemeColors::with_alpha(colors.accent, 255), ThemeColors::egui_color(fg), 72)
+        let fg: [u8; 3] = if theme::luma(colors.accent) > 0.58 {
+            [24, 22, 20]
+        } else {
+            [255, 255, 255]
+        };
+        (
+            ThemeColors::with_alpha(colors.accent, 248),
+            ThemeColors::with_alpha(colors.accent, 255),
+            ThemeColors::egui_color(fg),
+            72,
+        )
     } else {
         (
             ThemeColors::with_alpha(colors.chrome, if dark { 208 } else { 224 }),
@@ -609,12 +699,21 @@ pub fn paint_nav_button(
         Color32::from_black_alpha(shadow_alpha),
     );
     painter.rect_filled(rect, corner, fill);
-    painter.rect_stroke(rect, corner, Stroke::new(1.0_f32, border), StrokeKind::Inside);
+    painter.rect_stroke(
+        rect,
+        corner,
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
 
     // Chevron: a thick three-point polyline with round caps and rounded tip.
     // The tip is nudged in the pointing direction so the mark looks centred.
-    let stroke_w = (rect.height() * 0.048).clamp(2.0, 3.6).min(rect.width() * 0.16);
-    let half_h = (rect.height() * 0.16).clamp(4.0, 12.0).min(rect.height() * 0.30);
+    let stroke_w = (rect.height() * 0.048)
+        .clamp(2.0, 3.6)
+        .min(rect.width() * 0.16);
+    let half_h = (rect.height() * 0.16)
+        .clamp(4.0, 12.0)
+        .min(rect.height() * 0.30);
     let half_w = half_h * 0.56;
     let c = rect.center();
     let dir = if right { 1.0 } else { -1.0 };
@@ -623,7 +722,10 @@ pub fn paint_nav_button(
     let top = pos2(base_x, c.y - half_h);
     let tip = pos2(tip_x, c.y);
     let bottom = pos2(base_x, c.y + half_h);
-    painter.add(egui::Shape::line(vec![top, tip, bottom], Stroke::new(stroke_w, glyph)));
+    painter.add(egui::Shape::line(
+        vec![top, tip, bottom],
+        Stroke::new(stroke_w, glyph),
+    ));
     let cap = stroke_w * 0.5;
     painter.circle_filled(top, cap, glyph);
     painter.circle_filled(tip, cap, glyph);
@@ -649,15 +751,31 @@ mod tests {
     }
 
     fn press(pos: Pos2) -> Event {
-        Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::default() }
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::default(),
+        }
     }
 
     fn release(pos: Pos2) -> Event {
-        Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::default() }
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::default(),
+        }
     }
 
     fn enter() -> Event {
-        Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }
+        Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
     }
 
     fn close(a: f32, b: f32, tol: f32) -> bool {
@@ -672,7 +790,10 @@ mod tests {
 
     impl TestCtx {
         fn new() -> Self {
-            Self { ctx: Context::default(), time: 0.0 }
+            Self {
+                ctx: Context::default(),
+                time: 0.0,
+            }
         }
 
         fn run_raw(&mut self, events: Vec<Event>, add: impl FnOnce(&Context)) -> FullOutput {
@@ -693,7 +814,11 @@ mod tests {
         }
 
         /// One frame with the content inside a real `TopBottomPanel::top`.
-        fn panel<R>(&mut self, events: Vec<Event>, add: impl FnOnce(&mut Ui) -> R) -> (R, FullOutput) {
+        fn panel<R>(
+            &mut self,
+            events: Vec<Event>,
+            add: impl FnOnce(&mut Ui) -> R,
+        ) -> (R, FullOutput) {
             let mut add = Some(add);
             let mut result = None;
             let full = self.run_raw(events, |ctx| {
@@ -741,7 +866,10 @@ mod tests {
         let travel = track.height() - thumb_h;
         for t in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
             let thumb = s.thumb_rect(b, t);
-            assert!(close(thumb.center().x, track.center().x, 1e-4), "thumb stays on the rail");
+            assert!(
+                close(thumb.center().x, track.center().x, 1e-4),
+                "thumb stays on the rail"
+            );
             assert!(close(thumb.height(), thumb_h, 1e-4));
             assert!(close(thumb.top(), track.top() + t * travel, 1e-3));
             // Exact slot at the top and bottom of the rail.
@@ -794,14 +922,25 @@ mod tests {
         assert_eq!(s.thumb_rect(b, 1.5), s.thumb_rect(b, 1.0));
         assert_eq!(s.thumb_rect(b, f32::INFINITY), s.thumb_rect(b, 1.0));
         assert_eq!(s.thumb_rect(b, f32::NEG_INFINITY), s.thumb_rect(b, 0.0));
-        assert!(close(s.thumb_rect(b, -0.5).top(), Scrubber::track_rect(b).top(), 1e-4));
-        assert!(close(s.thumb_rect(b, 1.5).bottom(), Scrubber::track_rect(b).bottom(), 1e-4));
+        assert!(close(
+            s.thumb_rect(b, -0.5).top(),
+            Scrubber::track_rect(b).top(),
+            1e-4
+        ));
+        assert!(close(
+            s.thumb_rect(b, 1.5).bottom(),
+            Scrubber::track_rect(b).bottom(),
+            1e-4
+        ));
 
         let thumb_h = s.thumb_rect(b, 0.5).height();
         assert_eq!(drag_to_progress(b, thumb_h, -50_000.0, 0.0), Some(0.0));
         assert_eq!(drag_to_progress(b, thumb_h, 50_000.0, 0.0), Some(1.0));
         assert_eq!(drag_to_progress(b, thumb_h, f32::NAN, 0.0), Some(0.0));
-        assert_eq!(drag_to_progress(b, thumb_h, 300.0, f32::INFINITY), Some(0.0));
+        assert_eq!(
+            drag_to_progress(b, thumb_h, 300.0, f32::INFINITY),
+            Some(0.0)
+        );
 
         let out = ScrubberOutput::default();
         assert!(!out.changed && !out.active && !out.hovered_thumb && out.value == 0.0);
@@ -830,28 +969,55 @@ mod tests {
     #[test]
     fn nav_buttons_stay_inside_symmetric_and_clear_of_scrubber() {
         let s = Scrubber::new();
-        for size in [vec2(800.0, 600.0), vec2(560.0, 420.0), vec2(180.0, 240.0), vec2(100.0, 80.0), vec2(60.0, 40.0)] {
+        for size in [
+            vec2(800.0, 600.0),
+            vec2(560.0, 420.0),
+            vec2(180.0, 240.0),
+            vec2(100.0, 80.0),
+            vec2(60.0, 40.0),
+        ] {
             let b = Rect::from_min_size(pos2(17.0, 23.0), size);
             let (left, right) = nav_button_rects(b);
             assert!(b.contains_rect(left), "left button inside {size:?}");
             assert!(b.contains_rect(right), "right button inside {size:?}");
-            assert!(close(left.width(), right.width(), 1e-4) && close(left.height(), right.height(), 1e-4));
+            assert!(
+                close(left.width(), right.width(), 1e-4)
+                    && close(left.height(), right.height(), 1e-4)
+            );
             assert!(close(left.center().y, right.center().y, 1e-4));
             assert!(close(left.center().y, b.center().y, 1e-4));
             // Mirror symmetric about the vertical centre line.
-            assert!(close(left.center().x - b.left(), b.right() - right.center().x, 1e-3));
-            assert!(close(left.center().x + right.center().x, b.left() + b.right(), 1e-3));
+            assert!(close(
+                left.center().x - b.left(),
+                b.right() - right.center().x,
+                1e-3
+            ));
+            assert!(close(
+                left.center().x + right.center().x,
+                b.left() + b.right(),
+                1e-3
+            ));
             if size.x >= 2.0 * NAV_BUTTON_SIZE.x + NAV_MIN_GAP {
-                assert!(!left.intersects(right), "buttons do not overlap at width {}", size.x);
+                assert!(
+                    !left.intersects(right),
+                    "buttons do not overlap at width {}",
+                    size.x
+                );
             } else if size.x >= 2.0 * NAV_BUTTON_SIZE.x {
-                assert!(left.right() <= right.left() + 1e-3, "buttons at least touch without overlapping");
+                assert!(
+                    left.right() <= right.left() + 1e-3,
+                    "buttons at least touch without overlapping"
+                );
             }
             // On regular viewers the right pill leaves the scrubber rail and thumb untouched.
             if size.x >= 142.0 {
                 let track = Scrubber::track_rect(b);
                 assert!(!right.intersects(track));
                 for t in [0.0_f32, 0.25, 0.5, 0.75, 1.0] {
-                    assert!(!right.intersects(s.thumb_rect(b, t)), "nav clears the scrubber thumb at {t}");
+                    assert!(
+                        !right.intersects(s.thumb_rect(b, t)),
+                        "nav clears the scrubber thumb at {t}"
+                    );
                 }
             }
         }
@@ -874,16 +1040,28 @@ mod tests {
 
     impl ScrubberHarness {
         fn new(progress: f32) -> Self {
-            Self { t: TestCtx::new(), scrubber: Scrubber::new(), progress, colors: ThemeColors::preset(ThemePreset::Night) }
+            Self {
+                t: TestCtx::new(),
+                scrubber: Scrubber::new(),
+                progress,
+                colors: ThemeColors::preset(ThemePreset::Night),
+            }
         }
 
         fn step(&mut self, events: Vec<Event>) -> ScrubberOutput {
-            let Self { t, scrubber, progress, colors } = self;
+            let Self {
+                t,
+                scrubber,
+                progress,
+                colors,
+            } = self;
             let mut out = ScrubberOutput::default();
             t.run_raw(events, |ctx| {
-                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                    out = scrubber.show(ui, view_bounds(), *progress, "Page 12 / 300", colors);
-                });
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        out = scrubber.show(ui, view_bounds(), *progress, "Page 12 / 300", colors);
+                    });
             });
             if out.changed {
                 *progress = out.value;
@@ -907,12 +1085,18 @@ mod tests {
         assert_eq!(out.value, 0.5);
 
         let out = h.step(vec![Event::PointerMoved(empty), press(empty)]);
-        assert!(!out.changed && !out.active, "press on the empty track must not grab the thumb");
+        assert!(
+            !out.changed && !out.active,
+            "press on the empty track must not grab the thumb"
+        );
         assert!(close(out.value, 0.5, 1e-6));
         assert!(!h.scrubber.is_dragging());
 
         let out = h.step(vec![Event::PointerMoved(far)]);
-        assert!(!out.changed && !out.active, "dragging along the empty track is ignored");
+        assert!(
+            !out.changed && !out.active,
+            "dragging along the empty track is ignored"
+        );
         assert!(close(out.value, 0.5, 1e-6));
         assert_eq!(h.progress, 0.5);
         assert!(!h.scrubber.is_dragging());
@@ -944,7 +1128,10 @@ mod tests {
 
         // Press and hold without moving: active immediately, no value jump.
         let out = h.step(vec![Event::PointerMoved(start), press(start)]);
-        assert!(out.active, "holding the pressed thumb is active before any movement");
+        assert!(
+            out.active,
+            "holding the pressed thumb is active before any movement"
+        );
         assert!(!out.changed);
         assert!(close(out.value, 0.5, 1e-5));
         assert!(h.scrubber.is_dragging());
@@ -957,7 +1144,11 @@ mod tests {
         // Move while held: progress follows the pointer, anchored to the grab point.
         let out = h.step(vec![Event::PointerMoved(target)]);
         assert!(out.changed && out.active);
-        assert!(close(out.value, 0.9, 1e-4), "value {} should be 0.9", out.value);
+        assert!(
+            close(out.value, 0.9, 1e-4),
+            "value {} should be 0.9",
+            out.value
+        );
         assert!(close(h.progress, 0.9, 1e-4));
         assert!(h.scrubber.is_dragging());
         assert!(h.scrubber.hits_thumb(b, h.progress, target));
@@ -976,7 +1167,10 @@ mod tests {
         // Moving afterwards does not scrub any more.
         let out = h.step(vec![Event::PointerMoved(start)]);
         assert!(!out.active && !out.changed);
-        assert!(!out.hovered_thumb, "the old thumb position is not hovered after the move");
+        assert!(
+            !out.hovered_thumb,
+            "the old thumb position is not hovered after the move"
+        );
         assert!(close(h.progress, 0.9, 1e-4));
         assert!(!h.scrubber.is_dragging());
     }
@@ -996,14 +1190,23 @@ mod tests {
         assert!(out.hovered_thumb);
         let out = h.step(vec![Event::PointerMoved(pressed), press(pressed)]);
         assert!(out.active && !out.changed);
-        assert!(close(out.value, 0.5, 1e-5), "grabbing off-centre must not jump");
+        assert!(
+            close(out.value, 0.5, 1e-5),
+            "grabbing off-centre must not jump"
+        );
 
         // Dragging far above/below the viewer clamps to 0 and 1.
-        let out = h.step(vec![Event::PointerMoved(pos2(pressed.x, track.top() - 10_000.0))]);
+        let out = h.step(vec![Event::PointerMoved(pos2(
+            pressed.x,
+            track.top() - 10_000.0,
+        ))]);
         assert!(out.changed && out.active);
         assert_eq!(out.value, 0.0);
         assert_eq!(h.progress, 0.0);
-        let out = h.step(vec![Event::PointerMoved(pos2(pressed.x, track.bottom() + 10_000.0))]);
+        let out = h.step(vec![Event::PointerMoved(pos2(
+            pressed.x,
+            track.bottom() + 10_000.0,
+        ))]);
         assert!(out.changed && out.active);
         assert_eq!(out.value, 1.0);
         assert_eq!(h.progress, 1.0);
@@ -1050,9 +1253,11 @@ mod tests {
             for events in frames {
                 let mut out = ScrubberOutput::default();
                 let full = t.run_raw(events, |ctx| {
-                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                        out = scrubber.show(ui, b, progress, "Page 12 / 300", &colors);
-                    });
+                    egui::CentralPanel::default()
+                        .frame(egui::Frame::NONE)
+                        .show(ctx, |ui| {
+                            out = scrubber.show(ui, b, progress, "Page 12 / 300", &colors);
+                        });
                 });
                 assert!(full.shapes.len() > 3, "rail, bubble and thumb are painted");
                 if out.changed {
@@ -1085,15 +1290,21 @@ mod tests {
         let mut dragged = false;
         let mut clicked = false;
         t.run_raw(events, |ctx| {
-            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                let viewer = ui.interact(b, ui.make_persistent_id("page-viewer"), Sense::click_and_drag());
-                out = scrubber.show(ui, b, *progress, "Page 3 / 10", &colors);
-                if out.changed {
-                    *progress = out.value;
-                }
-                dragged = viewer.dragged();
-                clicked = viewer.clicked();
-            });
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    let viewer = ui.interact(
+                        b,
+                        ui.make_persistent_id("page-viewer"),
+                        Sense::click_and_drag(),
+                    );
+                    out = scrubber.show(ui, b, *progress, "Page 3 / 10", &colors);
+                    if out.changed {
+                        *progress = out.value;
+                    }
+                    dragged = viewer.dragged();
+                    clicked = viewer.clicked();
+                });
         });
         (out, dragged, clicked)
     }
@@ -1107,18 +1318,42 @@ mod tests {
         let start = scrubber.thumb_rect(b, progress).center();
         let target = pos2(start.x, scrubber.thumb_rect(b, 0.8).center().y);
 
-        let (out, _, _) = viewer_frame(&mut t, &mut scrubber, &mut progress, vec![Event::PointerMoved(pos2(5.0, 5.0))]);
+        let (out, _, _) = viewer_frame(
+            &mut t,
+            &mut scrubber,
+            &mut progress,
+            vec![Event::PointerMoved(pos2(5.0, 5.0))],
+        );
         assert!(!out.hovered_thumb && !out.active);
-        let (out, _, _) = viewer_frame(&mut t, &mut scrubber, &mut progress, vec![Event::PointerMoved(start)]);
+        let (out, _, _) = viewer_frame(
+            &mut t,
+            &mut scrubber,
+            &mut progress,
+            vec![Event::PointerMoved(start)],
+        );
         assert!(out.hovered_thumb && !out.active);
 
         // Drag starting on the thumb: the scrubber owns it, the viewer does not pan.
-        let (out, viewer_dragged, _) = viewer_frame(&mut t, &mut scrubber, &mut progress, vec![Event::PointerMoved(start), press(start)]);
+        let (out, viewer_dragged, _) = viewer_frame(
+            &mut t,
+            &mut scrubber,
+            &mut progress,
+            vec![Event::PointerMoved(start), press(start)],
+        );
         assert!(out.active && !out.changed && !viewer_dragged);
-        let (out, viewer_dragged, _) = viewer_frame(&mut t, &mut scrubber, &mut progress, vec![Event::PointerMoved(target)]);
-        assert!(out.active && out.changed && !viewer_dragged, "underlying viewer must not pan while scrubbing");
+        let (out, viewer_dragged, _) = viewer_frame(
+            &mut t,
+            &mut scrubber,
+            &mut progress,
+            vec![Event::PointerMoved(target)],
+        );
+        assert!(
+            out.active && out.changed && !viewer_dragged,
+            "underlying viewer must not pan while scrubbing"
+        );
         assert!(close(progress, 0.8, 1e-4) && close(out.value, 0.8, 1e-4));
-        let (out, viewer_dragged, viewer_clicked) = viewer_frame(&mut t, &mut scrubber, &mut progress, vec![release(target)]);
+        let (out, viewer_dragged, viewer_clicked) =
+            viewer_frame(&mut t, &mut scrubber, &mut progress, vec![release(target)]);
         assert!(!out.active && !out.changed && !viewer_dragged && !viewer_clicked);
         assert!(close(progress, 0.8, 1e-4));
 
@@ -1126,16 +1361,35 @@ mod tests {
         let track = Scrubber::track_rect(b);
         let rail = pos2(track.center().x, track.top() + 6.0);
         assert!(!scrubber.hits_thumb(b, progress, rail));
-        let (out, _, _) = viewer_frame(&mut t, &mut scrubber, &mut progress, vec![Event::PointerMoved(rail)]);
+        let (out, _, _) = viewer_frame(
+            &mut t,
+            &mut scrubber,
+            &mut progress,
+            vec![Event::PointerMoved(rail)],
+        );
         assert!(!out.active && !out.hovered_thumb);
-        let (out, viewer_dragged, _) = viewer_frame(&mut t, &mut scrubber, &mut progress, vec![Event::PointerMoved(rail), press(rail)]);
+        let (out, viewer_dragged, _) = viewer_frame(
+            &mut t,
+            &mut scrubber,
+            &mut progress,
+            vec![Event::PointerMoved(rail), press(rail)],
+        );
         assert!(!out.active && !out.changed && !viewer_dragged);
         let end = rail - vec2(40.0, 20.0);
-        let (out, viewer_dragged, _) = viewer_frame(&mut t, &mut scrubber, &mut progress, vec![Event::PointerMoved(end)]);
+        let (out, viewer_dragged, _) = viewer_frame(
+            &mut t,
+            &mut scrubber,
+            &mut progress,
+            vec![Event::PointerMoved(end)],
+        );
         assert!(!out.active && !out.changed, "rail drags never scrub");
-        assert!(viewer_dragged, "the page viewer still receives drags outside the thumb");
+        assert!(
+            viewer_dragged,
+            "the page viewer still receives drags outside the thumb"
+        );
         assert!(close(progress, 0.8, 1e-4));
-        let (out, viewer_dragged, viewer_clicked) = viewer_frame(&mut t, &mut scrubber, &mut progress, vec![release(end)]);
+        let (out, viewer_dragged, viewer_clicked) =
+            viewer_frame(&mut t, &mut scrubber, &mut progress, vec![release(end)]);
         assert!(!out.active && !out.changed && !viewer_dragged && !viewer_clicked);
         assert!(close(progress, 0.8, 1e-4));
     }
@@ -1151,11 +1405,21 @@ mod tests {
 
     impl ZoomHarness {
         fn new(initial: f32) -> Self {
-            Self { t: TestCtx::new(), zoom: initial, origin: Pos2::ZERO, text: String::new() }
+            Self {
+                t: TestCtx::new(),
+                zoom: initial,
+                origin: Pos2::ZERO,
+                text: String::new(),
+            }
         }
 
         fn step(&mut self, events: Vec<Event>) -> bool {
-            let Self { t, zoom, origin, text } = self;
+            let Self {
+                t,
+                zoom,
+                origin,
+                text,
+            } = self;
             let (changed, full) = t.panel(events, |ui| {
                 *origin = ui.cursor().min;
                 zoom_field(ui, zoom)
@@ -1178,13 +1442,20 @@ mod tests {
             assert!(!self.step(vec![Event::PointerMoved(center), press(center)]));
             assert!(!self.step(vec![release(center)]));
             assert!(!self.step(vec![]));
-            assert_eq!(self.zoom, before, "opening the editor must not change the zoom");
+            assert_eq!(
+                self.zoom, before,
+                "opening the editor must not change the zoom"
+            );
         }
 
         fn text_on_first_frame(&self) {
             // The idle field shows the rounded factor with a percent suffix.
             let expected = format!("{:.0}%", (self.zoom * 100.0).round());
-            assert!(self.text.contains(&expected), "expected {expected:?} in painted text {:?}", self.text);
+            assert!(
+                self.text.contains(&expected),
+                "expected {expected:?} in painted text {:?}",
+                self.text
+            );
         }
 
         /// Click, replace the selected text, then press Enter. Returns the
@@ -1194,10 +1465,16 @@ mod tests {
             let before = self.zoom;
             let live = self.step(vec![Event::Text(typed.to_owned())]);
             assert!(!live, "typing {typed:?} must not commit before Enter");
-            assert_eq!(self.zoom, before, "zoom must stay put while {typed:?} is being typed");
+            assert_eq!(
+                self.zoom, before,
+                "zoom must stay put while {typed:?} is being typed"
+            );
             let committed = self.step(vec![enter()]);
             let settled = self.step(vec![]);
-            assert!(!settled, "no change should be reported after the commit frame");
+            assert!(
+                !settled,
+                "no change should be reported after the commit frame"
+            );
             committed
         }
     }
@@ -1222,7 +1499,11 @@ mod tests {
         assert!(h.step(vec![enter()]));
         assert_eq!(h.zoom, 1.37);
         assert!(!h.step(vec![]));
-        assert!(h.text.contains("137%"), "committed value is displayed: {:?}", h.text);
+        assert!(
+            h.text.contains("137%"),
+            "committed value is displayed: {:?}",
+            h.text
+        );
         assert!(!h.text.contains("125%"));
     }
 
@@ -1235,10 +1516,18 @@ mod tests {
         assert!(!h.step(vec![Event::PointerMoved(c), press(c)]));
         // +20 pt right at 0.5% per point → +10%.
         assert!(h.step(vec![Event::PointerMoved(c + vec2(20.0, 0.0))]));
-        assert!(close(h.zoom, 1.35, 1e-4), "zoom after first drag frame: {}", h.zoom);
+        assert!(
+            close(h.zoom, 1.35, 1e-4),
+            "zoom after first drag frame: {}",
+            h.zoom
+        );
         // Right and up both count: from (+20, 0) to (+30, -10) is another +10%.
         assert!(h.step(vec![Event::PointerMoved(c + vec2(30.0, -10.0))]));
-        assert!(close(h.zoom, 1.45, 1e-4), "zoom after second drag frame: {}", h.zoom);
+        assert!(
+            close(h.zoom, 1.45, 1e-4),
+            "zoom after second drag frame: {}",
+            h.zoom
+        );
         // Holding still neither changes nor re-reports.
         assert!(!h.step(vec![]));
         assert!(close(h.zoom, 1.45, 1e-4));
@@ -1246,7 +1535,11 @@ mod tests {
         assert!(!h.step(vec![release(c + vec2(30.0, -10.0))]));
         assert!(!h.step(vec![]));
         assert!(close(h.zoom, 1.45, 1e-4));
-        assert!(h.text.contains("145%"), "dragged value is displayed: {:?}", h.text);
+        assert!(
+            h.text.contains("145%"),
+            "dragged value is displayed: {:?}",
+            h.text
+        );
 
         // Dragging far past either end clamps to 1% / 51200%.
         let mut h = ZoomHarness::new(1.25);
@@ -1261,7 +1554,11 @@ mod tests {
         assert!(!h.step(vec![release(c + vec2(100_000.0, -100_000.0))]));
         assert_eq!(h.zoom, 512.0);
         assert!(!h.step(vec![]));
-        assert!(h.text.contains("51200%"), "clamped drag value is displayed: {:?}", h.text);
+        assert!(
+            h.text.contains("51200%"),
+            "clamped drag value is displayed: {:?}",
+            h.text
+        );
     }
 
     #[test]
@@ -1280,20 +1577,40 @@ mod tests {
             );
             zoom_size = inner.inner;
         });
-        assert!(close(zoom_size.x, 72.0, 1.0), "zoom field width {}", zoom_size.x);
-        assert!(close(zoom_size.y, 24.0, 1.0), "zoom field height {}", zoom_size.y);
+        assert!(
+            close(zoom_size.x, 72.0, 1.0),
+            "zoom field width {}",
+            zoom_size.x
+        );
+        assert!(
+            close(zoom_size.y, 24.0, 1.0),
+            "zoom field height {}",
+            zoom_size.y
+        );
 
         let mut pages = 3usize;
         let mut pages_size = Vec2::ZERO;
         t.panel(vec![], |ui| {
-            let inner = ui.allocate_ui_with_layout(vec2(300.0, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                pages_dial(ui, &mut pages);
-                ui.min_rect().size()
-            });
+            let inner = ui.allocate_ui_with_layout(
+                vec2(300.0, 24.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    pages_dial(ui, &mut pages);
+                    ui.min_rect().size()
+                },
+            );
             pages_size = inner.inner;
         });
-        assert!(pages_size.x >= 110.0 && pages_size.x <= 137.0, "pages dial width {}", pages_size.x);
-        assert!(close(pages_size.y, 24.0, 1.0), "pages dial height {}", pages_size.y);
+        assert!(
+            pages_size.x >= 110.0 && pages_size.x <= 137.0,
+            "pages dial width {}",
+            pages_size.x
+        );
+        assert!(
+            close(pages_size.y, 24.0, 1.0),
+            "pages dial height {}",
+            pages_size.y
+        );
     }
 
     #[test]
@@ -1325,9 +1642,17 @@ mod tests {
             assert!(!h.step(vec![]));
             let got = h.type_and_enter(typed);
             assert_eq!(got, changed, "change flag for {typed:?}");
-            assert!(close(h.zoom, expected, 1e-6), "zoom for {typed:?}: got {}, expected {expected}", h.zoom);
+            assert!(
+                close(h.zoom, expected, 1e-6),
+                "zoom for {typed:?}: got {}, expected {expected}",
+                h.zoom
+            );
             let shown = format!("{:.0}%", (expected * 100.0).round());
-            assert!(h.text.contains(&shown), "display for {typed:?}: expected {shown:?} in {:?}", h.text);
+            assert!(
+                h.text.contains(&shown),
+                "display for {typed:?}: expected {shown:?} in {:?}",
+                h.text
+            );
         }
     }
 
@@ -1337,7 +1662,13 @@ mod tests {
         assert!(!h.step(vec![]));
         h.open_editor();
         assert!(!h.step(vec![Event::Text("300".to_owned())]));
-        let esc = Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        let esc = Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
         assert!(!h.step(vec![esc]));
         assert_eq!(h.zoom, 1.25);
         assert!(!h.step(vec![]));
@@ -1348,7 +1679,14 @@ mod tests {
     #[test]
     fn zoom_field_sanitises_input_and_never_quantises_wheel_zoom() {
         // Non-finite and out-of-range factors are clamped/sanitised and reported once.
-        for (input, expected) in [(0.0_f32, 0.01_f32), (0.005, 0.01), (-3.0, 0.01), (1000.0, 512.0), (f32::INFINITY, 1.0), (f32::NAN, 1.0)] {
+        for (input, expected) in [
+            (0.0_f32, 0.01_f32),
+            (0.005, 0.01),
+            (-3.0, 0.01),
+            (1000.0, 512.0),
+            (f32::INFINITY, 1.0),
+            (f32::NAN, 1.0),
+        ] {
             let mut h = ZoomHarness::new(input);
             assert!(h.step(vec![]), "sanitising {input} is a change");
             assert_eq!(h.zoom, expected, "sanitised {input}");
@@ -1359,7 +1697,11 @@ mod tests {
         let mut h = ZoomHarness::new(1.374);
         assert!(!h.step(vec![]));
         assert_eq!(h.zoom, 1.374);
-        assert!(h.text.contains("137%"), "rounded label expected in {:?}", h.text);
+        assert!(
+            h.text.contains("137%"),
+            "rounded label expected in {:?}",
+            h.text
+        );
         assert!(!h.step(vec![]));
         assert_eq!(h.zoom, 1.374);
         // Drag commits the integer percentage shown.
@@ -1367,7 +1709,10 @@ mod tests {
         assert!(!h.step(vec![Event::PointerMoved(c)]));
         assert!(!h.step(vec![Event::PointerMoved(c), press(c)]));
         assert!(!h.step(vec![release(c)]));
-        assert_eq!(h.zoom, 1.374, "a plain click must not overwrite the wheel zoom");
+        assert_eq!(
+            h.zoom, 1.374,
+            "a plain click must not overwrite the wheel zoom"
+        );
     }
 
     // ----- pages dial interaction ------------------------------------------
@@ -1381,11 +1726,21 @@ mod tests {
 
     impl PagesHarness {
         fn new(initial: usize) -> Self {
-            Self { t: TestCtx::new(), pages: initial, origin: Pos2::ZERO, text: String::new() }
+            Self {
+                t: TestCtx::new(),
+                pages: initial,
+                origin: Pos2::ZERO,
+                text: String::new(),
+            }
         }
 
         fn step(&mut self, events: Vec<Event>) -> bool {
-            let Self { t, pages, origin, text } = self;
+            let Self {
+                t,
+                pages,
+                origin,
+                text,
+            } = self;
             let (changed, full) = t.panel(events, |ui| {
                 *origin = ui.cursor().min;
                 pages_dial(ui, pages)
@@ -1431,7 +1786,11 @@ mod tests {
     fn pages_dial_buttons_step_and_stop_at_bounds() {
         let mut h = PagesHarness::new(3);
         assert!(!h.step(vec![]));
-        assert!(h.text.contains("pages") && h.text.contains('3'), "caption and value painted: {:?}", h.text);
+        assert!(
+            h.text.contains("pages") && h.text.contains('3'),
+            "caption and value painted: {:?}",
+            h.text
+        );
 
         let plus = h.plus_center();
         assert!(h.click(plus), "3 -> 4");
@@ -1479,7 +1838,11 @@ mod tests {
             assert_eq!(got, changed, "change flag for {typed:?}");
             assert_eq!(h.pages, expected, "pages for {typed:?}");
             let expected_text = format!("{}", expected);
-            assert!(h.text.contains(&expected_text), "value {expected_text} painted for {typed:?}: {:?}", h.text);
+            assert!(
+                h.text.contains(&expected_text),
+                "value {expected_text} painted for {typed:?}: {:?}",
+                h.text
+            );
             assert!(h.text.contains("pages"));
         }
         // Out-of-range input states are clamped and reported as changes.
@@ -1504,21 +1867,30 @@ mod tests {
             let mut t = TestCtx::new();
             let total_shapes = std::cell::Cell::new(0usize);
             let _ = t.run_raw(vec![], |ctx| {
-                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                    let b = ui.max_rect();
-                    let (left, right) = nav_button_rects(b);
-                    let painter = ui.painter();
-                    for hovered in [false, true] {
-                        for enabled in [false, true] {
-                            paint_nav_button(painter, left, false, hovered, enabled, &colors);
-                            paint_nav_button(painter, right, true, hovered, enabled, &colors);
-                            total_shapes.set(total_shapes.get() + 2);
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ctx, |ui| {
+                        let b = ui.max_rect();
+                        let (left, right) = nav_button_rects(b);
+                        let painter = ui.painter();
+                        for hovered in [false, true] {
+                            for enabled in [false, true] {
+                                paint_nav_button(painter, left, false, hovered, enabled, &colors);
+                                paint_nav_button(painter, right, true, hovered, enabled, &colors);
+                                total_shapes.set(total_shapes.get() + 2);
+                            }
                         }
-                    }
-                    // Degenerate rectangles are ignored rather than panicking.
-                    paint_nav_button(painter, Rect::NOTHING, true, true, true, &colors);
-                    paint_nav_button(painter, Rect::from_min_size(b.min, vec2(3.0, 2.0)), true, true, true, &colors);
-                });
+                        // Degenerate rectangles are ignored rather than panicking.
+                        paint_nav_button(painter, Rect::NOTHING, true, true, true, &colors);
+                        paint_nav_button(
+                            painter,
+                            Rect::from_min_size(b.min, vec2(3.0, 2.0)),
+                            true,
+                            true,
+                            true,
+                            &colors,
+                        );
+                    });
             });
             assert_eq!(total_shapes.get(), 8);
         }
@@ -1527,12 +1899,14 @@ mod tests {
         let mut t = TestCtx::new();
         let shapes = std::cell::Cell::new(0usize);
         let full = t.run_raw(vec![], |ctx| {
-            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                let (left, right) = nav_button_rects(ui.max_rect());
-                paint_nav_button(ui.painter(), left, false, false, true, &colors);
-                paint_nav_button(ui.painter(), right, true, true, true, &colors);
-                shapes.set(usize::from(true));
-            });
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show(ctx, |ui| {
+                    let (left, right) = nav_button_rects(ui.max_rect());
+                    paint_nav_button(ui.painter(), left, false, false, true, &colors);
+                    paint_nav_button(ui.painter(), right, true, true, true, &colors);
+                    shapes.set(usize::from(true));
+                });
         });
         assert_eq!(shapes.get(), 1);
         assert!(full.shapes.len() > 4, "painter produced shapes");

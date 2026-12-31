@@ -92,7 +92,11 @@ pub struct ViewState {
 
 impl Default for ViewState {
     fn default() -> Self {
-        Self { version: STORE_VERSION, documents: BTreeMap::new(), path: view_state_path() }
+        Self {
+            version: STORE_VERSION,
+            documents: BTreeMap::new(),
+            path: view_state_path(),
+        }
     }
 }
 
@@ -128,7 +132,10 @@ impl ViewState {
     /// files. The returned store always points at `path`, so a later
     /// [`ViewState::save`] writes back there even if the file did not exist.
     pub fn load_from(path: &Path) -> Self {
-        let store = Self { path: path.to_path_buf(), ..Self::default() };
+        let store = Self {
+            path: path.to_path_buf(),
+            ..Self::default()
+        };
         let Ok(meta) = std::fs::metadata(path) else {
             return store;
         };
@@ -169,7 +176,8 @@ impl ViewState {
         let mut clean = self.clone();
         clean.path = path.to_path_buf();
         clean.sanitize();
-        let mut bytes = serde_json::to_vec_pretty(&clean).map_err(|e| format!("cannot encode view state: {e}"))?;
+        let mut bytes = serde_json::to_vec_pretty(&clean)
+            .map_err(|e| format!("cannot encode view state: {e}"))?;
         bytes.push(b'\n');
         crate::settings::atomic_write(path, &bytes)
     }
@@ -178,7 +186,10 @@ impl ViewState {
     /// validated and clamped again on the way out so a hand-edited or old
     /// in-memory store can never hand back an unusable scale.
     pub fn zoom(&self, key: &str) -> Option<f32> {
-        self.documents.get(key).and_then(|doc| doc.zoom).and_then(clean_zoom)
+        self.documents
+            .get(key)
+            .and_then(|doc| doc.zoom)
+            .and_then(clean_zoom)
     }
 
     /// Remember `zoom` for the document at `key`, clamped to the viewer's
@@ -190,11 +201,14 @@ impl ViewState {
         if key.trim().is_empty() {
             return false;
         }
-        let Some(zoom) = clean_zoom(zoom) else { return false };
+        let Some(zoom) = clean_zoom(zoom) else {
+            return false;
+        };
         match self.documents.get(key).and_then(|doc| doc.zoom) {
             Some(old) if old == zoom => false,
             _ => {
-                self.documents.insert(key.to_string(), DocView { zoom: Some(zoom) });
+                self.documents
+                    .insert(key.to_string(), DocView { zoom: Some(zoom) });
                 true
             }
         }
@@ -234,7 +248,8 @@ mod tests {
     impl TempDir {
         fn new(tag: &str) -> Self {
             let id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!("ketab-viewstate-{tag}-{}-{id}", std::process::id()));
+            let path = std::env::temp_dir()
+                .join(format!("ketab-viewstate-{tag}-{}-{id}", std::process::id()));
             let _ = fs::remove_dir_all(&path);
             fs::create_dir_all(&path).unwrap();
             Self { path }
@@ -262,18 +277,37 @@ mod tests {
         assert!(!state.set_zoom("", 1.5), "empty keys are ignored");
         assert!(!state.set_zoom("  ", 1.5), "blank keys are ignored");
         assert!(!state.set_zoom("c:/books/a.pdf", 0.0), "zero is not a zoom");
-        assert!(!state.set_zoom("c:/books/a.pdf", -2.0), "negative zoom is ignored");
-        assert!(!state.set_zoom("c:/books/a.pdf", f32::NAN), "NaN is ignored");
-        assert!(!state.set_zoom("c:/books/a.pdf", f32::INFINITY), "infinity is ignored");
+        assert!(
+            !state.set_zoom("c:/books/a.pdf", -2.0),
+            "negative zoom is ignored"
+        );
+        assert!(
+            !state.set_zoom("c:/books/a.pdf", f32::NAN),
+            "NaN is ignored"
+        );
+        assert!(
+            !state.set_zoom("c:/books/a.pdf", f32::INFINITY),
+            "infinity is ignored"
+        );
         assert!(state.documents.is_empty());
         assert_eq!(state.zoom("c:/books/a.pdf"), None);
 
-        assert!(state.set_zoom("c:/books/a.pdf", 1.75), "first value is a change");
+        assert!(
+            state.set_zoom("c:/books/a.pdf", 1.75),
+            "first value is a change"
+        );
         assert_eq!(state.zoom("c:/books/a.pdf"), Some(1.75));
-        assert!(!state.set_zoom("c:/books/a.pdf", 1.75), "same value is not a change");
+        assert!(
+            !state.set_zoom("c:/books/a.pdf", 1.75),
+            "same value is not a change"
+        );
         assert!(state.set_zoom("c:/books/a.pdf", 1.5));
         assert!(state.set_zoom("c:/books/b.pdf", 2.0));
-        assert_eq!(state.zoom("c:/books/a.pdf"), Some(1.5), "documents are independent");
+        assert_eq!(
+            state.zoom("c:/books/a.pdf"),
+            Some(1.5),
+            "documents are independent"
+        );
         assert_eq!(state.zoom("c:/books/b.pdf"), Some(2.0));
         assert_eq!(state.zoom("c:/books/missing.pdf"), None);
 
@@ -281,8 +315,14 @@ mod tests {
         assert_eq!(state.zoom("c:/books/tiny.pdf"), Some(MIN_ZOOM));
         assert!(state.set_zoom("c:/books/huge.pdf", 99999.0));
         assert_eq!(state.zoom("c:/books/huge.pdf"), Some(MAX_ZOOM));
-        assert!(!state.set_zoom("c:/books/huge.pdf", 1e9), "already clamped to the same maximum");
-        assert!(state.set_zoom("c:/books/a.pdf", 1.0), "100% can be stored explicitly");
+        assert!(
+            !state.set_zoom("c:/books/huge.pdf", 1e9),
+            "already clamped to the same maximum"
+        );
+        assert!(
+            state.set_zoom("c:/books/a.pdf", 1.0),
+            "100% can be stored explicitly"
+        );
         assert_eq!(state.zoom("c:/books/a.pdf"), Some(1.0));
     }
 
@@ -296,7 +336,10 @@ mod tests {
         assert!(state.set_zoom("c:/books/a.pdf", 1.75));
         assert!(state.set_zoom("c:/books/b.pdf", 0.8));
         state.save().unwrap();
-        assert!(path.is_file(), "save writes the file the store was loaded from");
+        assert!(
+            path.is_file(),
+            "save writes the file the store was loaded from"
+        );
         let text = fs::read_to_string(&path).unwrap();
         // The file is pretty-printed, human-editable JSON with readable keys.
         assert!(text.contains("\"version\": 1"), "{text}");
@@ -314,7 +357,10 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|name| name.contains(".tmp"))
             .collect();
-        assert!(leftovers.is_empty(), "atomic write must clean up: {leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "atomic write must clean up: {leftovers:?}"
+        );
 
         let loaded = ViewState::load_in(&dir.path);
         assert_eq!(loaded.zoom("c:/books/a.pdf"), Some(1.75));
@@ -329,7 +375,11 @@ mod tests {
         again.save().unwrap();
         let reloaded = ViewState::load_in(&dir.path);
         assert_eq!(reloaded.zoom("c:/books/a.pdf"), Some(1.25));
-        assert_eq!(reloaded.zoom("c:/books/b.pdf"), Some(0.8), "other documents survive a rewrite");
+        assert_eq!(
+            reloaded.zoom("c:/books/b.pdf"),
+            Some(0.8),
+            "other documents survive a rewrite"
+        );
         assert_eq!(reloaded.documents.len(), 2);
     }
 
@@ -341,18 +391,30 @@ mod tests {
 
         let path = dir.path.join("corrupt.json");
         for (name, bytes) in [
-            ("unterminated", &b"{\"version\":1,\"documents\":{\"a\":{\"zoom\":1.75"[..]),
+            (
+                "unterminated",
+                &b"{\"version\":1,\"documents\":{\"a\":{\"zoom\":1.75"[..],
+            ),
             ("wrong type", &b"{\"version\":\"one\",\"documents\":{}}"[..]),
             ("documents array", &b"{\"version\":1,\"documents\":[]}"[..]),
             ("not an object", &b"[1,2,3]"[..]),
             ("empty file", &b""[..]),
-            ("bad zoom type", &b"{\"version\":1,\"documents\":{\"a\":{\"zoom\":\"big\"}}}"[..]),
+            (
+                "bad zoom type",
+                &b"{\"version\":1,\"documents\":{\"a\":{\"zoom\":\"big\"}}}"[..],
+            ),
         ] {
             fs::write(&path, bytes).unwrap();
             let loaded = ViewState::load_from(&path);
-            assert!(loaded.documents.is_empty(), "{name} must fall back to an empty store");
+            assert!(
+                loaded.documents.is_empty(),
+                "{name} must fall back to an empty store"
+            );
             assert_eq!(loaded.zoom("a"), None, "{name} must not restore a zoom");
-            assert_eq!(loaded.version, STORE_VERSION, "{name} still gets a usable version");
+            assert_eq!(
+                loaded.version, STORE_VERSION,
+                "{name} still gets a usable version"
+            );
         }
 
         // A directory in place of the file is ignored rather than read as data.
@@ -367,7 +429,10 @@ mod tests {
         bytes.resize(MAX_STORE_BYTES as usize + 1, b'x');
         bytes.extend_from_slice(b"\"}");
         fs::write(&huge, &bytes).unwrap();
-        assert!(ViewState::load_from(&huge).documents.is_empty(), "oversized file is ignored");
+        assert!(
+            ViewState::load_from(&huge).documents.is_empty(),
+            "oversized file is ignored"
+        );
     }
 
     #[test]
@@ -394,19 +459,36 @@ mod tests {
         .unwrap();
         let loaded = ViewState::load_from(&path);
         assert_eq!(loaded.zoom("zero"), None, "zero is not a usable saved zoom");
-        assert_eq!(loaded.zoom("negative"), None, "negative is not a usable saved zoom");
+        assert_eq!(
+            loaded.zoom("negative"),
+            None,
+            "negative is not a usable saved zoom"
+        );
         assert_eq!(loaded.zoom("blank"), None);
         assert_eq!(loaded.zoom("empty"), None);
         assert_eq!(loaded.zoom(""), None);
         assert_eq!(loaded.zoom("   "), None);
-        assert_eq!(loaded.zoom("tiny"), Some(MIN_ZOOM), "tiny positive values clamp to the minimum");
-        assert_eq!(loaded.zoom("huge"), Some(MAX_ZOOM), "large values clamp to the maximum");
-        assert_eq!(loaded.zoom("good"), Some(1.75), "valid neighbours are unaffected");
+        assert_eq!(
+            loaded.zoom("tiny"),
+            Some(MIN_ZOOM),
+            "tiny positive values clamp to the minimum"
+        );
+        assert_eq!(
+            loaded.zoom("huge"),
+            Some(MAX_ZOOM),
+            "large values clamp to the maximum"
+        );
+        assert_eq!(
+            loaded.zoom("good"),
+            Some(1.75),
+            "valid neighbours are unaffected"
+        );
 
         // Saving the sanitized store writes only valid, clamped entries.
         let clean_path = dir.path.join("clean.json");
         loaded.save_to(&clean_path).unwrap();
-        let raw: serde_json::Value = serde_json::from_str(&fs::read_to_string(&clean_path).unwrap()).unwrap();
+        let raw: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&clean_path).unwrap()).unwrap();
         let docs = raw["documents"].as_object().unwrap();
         assert_eq!(docs.len(), 3, "only tiny, huge and good remain: {docs:?}");
         assert_eq!(docs["tiny"]["zoom"], MIN_ZOOM);
@@ -431,7 +513,11 @@ mod tests {
         )
         .unwrap();
         let loaded = ViewState::load_from(&path);
-        assert_eq!(loaded.documents.len(), 1, "the readable document survives unknown fields");
+        assert_eq!(
+            loaded.documents.len(),
+            1,
+            "the readable document survives unknown fields"
+        );
         assert_eq!(loaded.zoom("c:/books/new.pdf"), Some(1.25));
         // The version of a newer file is kept as-is; its data is still usable.
         assert_eq!(loaded.version, 7);
@@ -458,7 +544,10 @@ mod tests {
         let mut state = ViewState::default();
         assert!(state.set_zoom("c:/books/a.pdf", 1.5));
         state.save_to(&nested).unwrap();
-        assert_eq!(ViewState::load_from(&nested).zoom("c:/books/a.pdf"), Some(1.5));
+        assert_eq!(
+            ViewState::load_from(&nested).zoom("c:/books/a.pdf"),
+            Some(1.5)
+        );
         // Saving twice replaces the file cleanly.
         assert!(state.set_zoom("c:/books/a.pdf", 2.25));
         state.save_to(&nested).unwrap();

@@ -8,8 +8,8 @@
 //! requested after a short settle delay, so zooming never blanks or flashes.
 
 use crate::annotations::{
-    doc_key as annotations_key, AnnotationStore, EpubHighlightRange, HighlightAnchor, MarkContext, PdfHighlightRect,
-    SavedTypography,
+    doc_key as annotations_key, AnnotationStore, EpubHighlightRange, HighlightAnchor, MarkContext,
+    PdfHighlightRect, SavedTypography,
 };
 use crate::book::{is_book_ext, Document};
 use crate::controls::{self, Scrubber};
@@ -214,7 +214,8 @@ impl Browser {
         self.entries.sort_by(|a, b| {
             let an = crate::util::file_name(&a.0);
             let bn = crate::util::file_name(&b.0);
-            b.1.cmp(&a.1).then_with(|| crate::util::natural_cmp(&an, &bn))
+            b.1.cmp(&a.1)
+                .then_with(|| crate::util::natural_cmp(&an, &bn))
         });
     }
 }
@@ -409,7 +410,11 @@ fn flow_camera_for_pos(
     let gap_y = flow_row_gap_for(flow_width) / fit;
     let grid_w = n as f32 * layout.col_w + n.saturating_sub(1) as f32 * gap_x;
     let anchor_y = target_y.unwrap_or(view.min.y + view.height() * FLOW_ANCHOR_FRAC);
-    let world_y = if n > 1 { pos.y } else { row as f32 * (layout.col_h + gap_y) + pos.y };
+    let world_y = if n > 1 {
+        pos.y
+    } else {
+        row as f32 * (layout.col_h + gap_y) + pos.y
+    };
     let proposed_y = world_y - (anchor_y - view.min.y) / z;
     let proposed_x = if n > 1 {
         if grid_w * z <= view.width() + 0.01 {
@@ -420,7 +425,9 @@ fn flow_camera_for_pos(
     } else {
         -pad_x
     };
-    let (x, y) = flow_clamp_camera(layout, fit_zoom, flow_width, view, z, proposed_x, proposed_y);
+    let (x, y) = flow_clamp_camera(
+        layout, fit_zoom, flow_width, view, z, proposed_x, proposed_y,
+    );
     (row, x, y)
 }
 
@@ -484,13 +491,25 @@ impl Selection {
 /// What the pointer is selecting while the primary button is held.
 #[derive(Clone, Debug)]
 enum SelectionDrag {
-    Pdf { page: usize, anchor_word: usize, pane: PagePane },
-    Epub { anchor_word: u32 },
+    Pdf {
+        page: usize,
+        anchor_word: usize,
+        pane: PagePane,
+    },
+    Epub {
+        anchor_word: u32,
+    },
 }
 
 /// Nearest PDF word to a screen point, measured against its painted glyph
 /// boxes. The squared distance is in screen points squared.
-fn pdf_word_near(words: &[crate::pdf::PdfWord], pane: &PagePane, pw: f32, ph: f32, pos: egui::Pos2) -> Option<(usize, f32)> {
+fn pdf_word_near(
+    words: &[crate::pdf::PdfWord],
+    pane: &PagePane,
+    pw: f32,
+    ph: f32,
+    pos: egui::Pos2,
+) -> Option<(usize, f32)> {
     if pw <= 0.0 || ph <= 0.0 || pane.screen.width() <= 0.0 || pane.screen.height() <= 0.0 {
         return None;
     }
@@ -504,8 +523,20 @@ fn pdf_word_near(words: &[crate::pdf::PdfWord], pane: &PagePane, pw: f32, ph: f3
             let x1 = pane.screen.min.x + r[2] * sx;
             let y0 = pane.screen.min.y + r[1] * sy;
             let y1 = pane.screen.min.y + r[3] * sy;
-            let dx = if pos.x < x0 { x0 - pos.x } else if pos.x > x1 { pos.x - x1 } else { 0.0 };
-            let dy = if pos.y < y0 { y0 - pos.y } else if pos.y > y1 { pos.y - y1 } else { 0.0 };
+            let dx = if pos.x < x0 {
+                x0 - pos.x
+            } else if pos.x > x1 {
+                pos.x - x1
+            } else {
+                0.0
+            };
+            let dy = if pos.y < y0 {
+                y0 - pos.y
+            } else if pos.y > y1 {
+                pos.y - y1
+            } else {
+                0.0
+            };
             d2 = d2.min(dx * dx + dy * dy);
         }
         if d2.is_finite() && best.map_or(true, |(_, bd)| d2 < bd) {
@@ -518,7 +549,13 @@ fn pdf_word_near(words: &[crate::pdf::PdfWord], pane: &PagePane, pw: f32, ph: f3
 /// Nearest EPUB word piece to a screen point, measured against its visual
 /// word box. Returns the canonical source-word ordinal and squared distance in
 /// screen points squared.
-fn epub_word_near(boxes: &[EpubTextBox], pane: &PagePane, cw: f32, ch: f32, pos: egui::Pos2) -> Option<(u32, f32)> {
+fn epub_word_near(
+    boxes: &[EpubTextBox],
+    pane: &PagePane,
+    cw: f32,
+    ch: f32,
+    pos: egui::Pos2,
+) -> Option<(u32, f32)> {
     if cw <= 0.0 || ch <= 0.0 || pane.screen.width() <= 0.0 || pane.screen.height() <= 0.0 {
         return None;
     }
@@ -531,8 +568,20 @@ fn epub_word_near(boxes: &[EpubTextBox], pane: &PagePane, cw: f32, ch: f32, pos:
         let x1 = pane.screen.min.x + r[2] * sx;
         let y0 = pane.screen.min.y + r[1] * sy;
         let y1 = pane.screen.min.y + r[3] * sy;
-        let dx = if pos.x < x0 { x0 - pos.x } else if pos.x > x1 { pos.x - x1 } else { 0.0 };
-        let dy = if pos.y < y0 { y0 - pos.y } else if pos.y > y1 { pos.y - y1 } else { 0.0 };
+        let dx = if pos.x < x0 {
+            x0 - pos.x
+        } else if pos.x > x1 {
+            pos.x - x1
+        } else {
+            0.0
+        };
+        let dy = if pos.y < y0 {
+            y0 - pos.y
+        } else if pos.y > y1 {
+            pos.y - y1
+        } else {
+            0.0
+        };
         let d2 = dx * dx + dy * dy;
         if d2.is_finite() && best.map_or(true, |(_, bd)| d2 < bd) {
             best = Some((b.canon, d2));
@@ -554,7 +603,10 @@ fn pdf_selection_text(words: &[crate::pdf::PdfWord], start: usize, end: usize) -
     for word in &words[start..=end] {
         if let Some(line) = prev_line {
             let next = word.text.chars().next();
-            if line != word.line && out.ends_with('-') && next.is_some_and(|c| c.is_ascii_lowercase()) {
+            if line != word.line
+                && out.ends_with('-')
+                && next.is_some_and(|c| c.is_ascii_lowercase())
+            {
                 out.pop();
             } else {
                 out.push(' ');
@@ -569,7 +621,13 @@ fn pdf_selection_text(words: &[crate::pdf::PdfWord], start: usize, end: usize) -
 /// One normalized rectangle per touched line. Combining all selected words on
 /// a line gives a clean continuous wash that also covers the word gaps,
 /// instead of a row of disconnected boxes.
-fn pdf_selection_rects(words: &[crate::pdf::PdfWord], start: usize, end: usize, pw: f32, ph: f32) -> Vec<[f32; 4]> {
+fn pdf_selection_rects(
+    words: &[crate::pdf::PdfWord],
+    start: usize,
+    end: usize,
+    pw: f32,
+    ph: f32,
+) -> Vec<[f32; 4]> {
     if words.is_empty() || start > end || end >= words.len() || pw <= 0.0 || ph <= 0.0 {
         return Vec::new();
     }
@@ -748,7 +806,11 @@ impl Ketab {
         Self::with_settings_and_dir(initial, settings, data_dir)
     }
 
-    fn with_settings_and_dir(initial: Option<PathBuf>, settings: AppSettings, data_dir: PathBuf) -> Self {
+    fn with_settings_and_dir(
+        initial: Option<PathBuf>,
+        settings: AppSettings,
+        data_dir: PathBuf,
+    ) -> Self {
         // Leftover staging folders from a download interrupted by a previous
         // exit are never valid installs; remove them before any worker starts.
         fonts::cleanup_stale_optional_staging(&data_dir);
@@ -904,7 +966,9 @@ impl Ketab {
     /// True when a PDF is displayed in the normal single-page viewer: the only
     /// context whose zoom is remembered between opens.
     fn is_single_pdf(&self) -> bool {
-        self.doc.as_ref().is_some_and(|d| d.kind == crate::book::Kind::Pdf)
+        self.doc
+            .as_ref()
+            .is_some_and(|d| d.kind == crate::book::Kind::Pdf)
             && !self.is_multi()
             && !self.is_scroll()
             && !self.is_flow()
@@ -953,19 +1017,25 @@ impl Ketab {
     fn maybe_flush_debounced(&mut self, now: Instant) {
         if self.settings_dirty {
             // Do not write while the user is still dragging a slider.
-            if self.settings_changed_at.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(320)) {
+            if self.settings_changed_at.map_or(true, |t| {
+                now.duration_since(t) >= Duration::from_millis(320)
+            }) {
                 let _ = self.settings.save();
                 self.settings_dirty = false;
                 self.settings_changed_at = None;
             }
         }
         if self.progress_dirty
-            && self.progress_changed_at.map_or(true, |t| now.duration_since(t) >= Duration::from_millis(400))
+            && self.progress_changed_at.map_or(true, |t| {
+                now.duration_since(t) >= Duration::from_millis(400)
+            })
         {
             self.flush_progress();
         }
         if self.pdf_zoom_dirty
-            && self.pdf_zoom_changed_at.map_or(true, |t| now.duration_since(t) >= ZOOM_SAVE_DEBOUNCE)
+            && self
+                .pdf_zoom_changed_at
+                .map_or(true, |t| now.duration_since(t) >= ZOOM_SAVE_DEBOUNCE)
         {
             self.flush_pdf_zoom();
         }
@@ -1002,7 +1072,11 @@ impl Ketab {
     }
 
     fn batch_size(&self) -> usize {
-        if self.is_multi() { self.per_view() } else { 1 }
+        if self.is_multi() {
+            self.per_view()
+        } else {
+            1
+        }
     }
 
     fn batch_start(&self, page: usize) -> usize {
@@ -1018,14 +1092,20 @@ impl Ketab {
     fn active_pane(&self) -> usize {
         if self.is_multi() {
             let start = self.batch_start(self.page);
-            self.page.saturating_sub(start).min(self.per_view().saturating_sub(1))
+            self.page
+                .saturating_sub(start)
+                .min(self.per_view().saturating_sub(1))
         } else {
             0
         }
     }
 
     fn record_progress(&mut self) {
-        let (Some(id), Some(lib), Some(doc)) = (self.current_book_id.clone(), self.library.as_mut(), self.doc.as_ref()) else {
+        let (Some(id), Some(lib), Some(doc)) = (
+            self.current_book_id.clone(),
+            self.library.as_mut(),
+            self.doc.as_ref(),
+        ) else {
             return;
         };
         if doc.page_count() == 0 {
@@ -1101,7 +1181,9 @@ fn effective_performance(mode: PerformanceMode) -> EffPerf {
         PerformanceMode::LowMemory => EffPerf::Low,
         PerformanceMode::Quality => EffPerf::High,
         PerformanceMode::Auto => {
-            let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+            let cores = std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(2);
             let low_ram = total_ram_mb().map_or(false, |mb| mb <= 4096);
             if cores <= 2 || low_ram {
                 EffPerf::Low
@@ -1113,7 +1195,9 @@ fn effective_performance(mode: PerformanceMode) -> EffPerf {
 }
 
 fn worker_count(perf: EffPerf) -> usize {
-    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
     match perf {
         EffPerf::Low => 1,
         EffPerf::Balanced => cores.saturating_sub(1).clamp(1, 4),
@@ -1138,7 +1222,10 @@ fn apply_decode_profile(perf: EffPerf) {
         return;
     }
     match perf {
-        EffPerf::Low => crate::decode::configure_limits(crate::decode::LOW_MEMORY_MAX_EDGE, crate::decode::LOW_MEMORY_PYRAMID_LEVELS),
+        EffPerf::Low => crate::decode::configure_limits(
+            crate::decode::LOW_MEMORY_MAX_EDGE,
+            crate::decode::LOW_MEMORY_PYRAMID_LEVELS,
+        ),
         _ => crate::decode::configure_limits(8192, 12),
     }
 }
@@ -1146,7 +1233,10 @@ fn apply_decode_profile(perf: EffPerf) {
 #[cfg(windows)]
 fn total_ram_mb() -> Option<u64> {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    let mut status = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    let mut status = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
     unsafe {
         GlobalMemoryStatusEx(&mut status).ok()?;
     }
@@ -1179,7 +1269,11 @@ fn open_dialog_size(screen: egui::Rect) -> egui::Vec2 {
 
 fn apply_egui_theme(ctx: &egui::Context, c: &ThemeColors) {
     let mut style = (*ctx.style()).clone();
-    let mut v = if c.is_dark() { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let mut v = if c.is_dark() {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
     let chrome = ThemeColors::egui_color(c.chrome);
     let card = ThemeColors::egui_color(c.card);
     let text = ThemeColors::egui_color(c.text);
@@ -1191,8 +1285,18 @@ fn apply_egui_theme(ctx: &egui::Context, c: &ThemeColors) {
     v.panel_fill = chrome;
     v.window_fill = chrome;
     v.window_stroke = egui::Stroke::new(1.0_f32, border);
-    v.window_shadow = egui::Shadow { offset: [0, 6], blur: 22, spread: 2, color: egui::Color32::from_black_alpha(if c.is_dark() { 110 } else { 45 } ) };
-    v.popup_shadow = egui::Shadow { offset: [0, 4], blur: 16, spread: 1, color: egui::Color32::from_black_alpha(if c.is_dark() { 120 } else { 50 } ) };
+    v.window_shadow = egui::Shadow {
+        offset: [0, 6],
+        blur: 22,
+        spread: 2,
+        color: egui::Color32::from_black_alpha(if c.is_dark() { 110 } else { 45 }),
+    };
+    v.popup_shadow = egui::Shadow {
+        offset: [0, 4],
+        blur: 16,
+        spread: 1,
+        color: egui::Color32::from_black_alpha(if c.is_dark() { 120 } else { 50 }),
+    };
     v.faint_bg_color = chrome;
     v.extreme_bg_color = card;
     v.code_bg_color = card;
@@ -1258,7 +1362,10 @@ impl Ketab {
             if self.mode == AppMode::Library {
                 self.library_ui.set_error(e);
             } else {
-                self.notify(format!("Could not open {}: {e}", crate::util::file_name(path)));
+                self.notify(format!(
+                    "Could not open {}: {e}",
+                    crate::util::file_name(path)
+                ));
             }
         }
     }
@@ -1279,7 +1386,11 @@ impl Ketab {
         // `doc_key`, zoom and fit are reset for the new one.
         self.flush_pdf_zoom();
         let next_key = annotations_key(path);
-        let saved_pdf_zoom = if doc.kind == crate::book::Kind::Pdf { self.view_state.zoom(&next_key) } else { None };
+        let saved_pdf_zoom = if doc.kind == crate::book::Kind::Pdf {
+            self.view_state.zoom(&next_key)
+        } else {
+            None
+        };
 
         let count = doc.page_count();
         let can_flow = doc.supports_flow();
@@ -1304,7 +1415,8 @@ impl Ketab {
         // Only a PDF that lands in the normal single-page viewer gets zoom
         // memory: opening into continuous scroll or the multi-page grid keeps
         // its existing fit behaviour and never reads or writes `view_state`.
-        let single_pdf = doc.kind == crate::book::Kind::Pdf && !flow_kept && !old_multi && !prev_scroll;
+        let single_pdf =
+            doc.kind == crate::book::Kind::Pdf && !flow_kept && !old_multi && !prev_scroll;
         if flow_kept {
             let cols = flow_effective_columns(self.settings.flow_columns, self.settings.flow_width);
             self.zoom = self.flow_fit_zoom_for(self.view_rect, cols);
@@ -1348,7 +1460,11 @@ impl Ketab {
             .map(|b| b.progress_page)
             .unwrap_or(0);
         let page = saved_page.min(count.saturating_sub(1));
-        self.current_book_id = self.library.as_ref().and_then(|l| l.find_by_path(path)).map(|b| b.id.clone());
+        self.current_book_id = self
+            .library
+            .as_ref()
+            .and_then(|l| l.find_by_path(path))
+            .map(|b| b.id.clone());
         self.page = if old_multi { page } else { page };
         if old_multi {
             self.reset_panes_for_current_batch();
@@ -1385,7 +1501,9 @@ impl Ketab {
     /// Re-open the current document after the performance profile changed so
     /// new decode limits apply to it as well. Keeps the current page.
     fn reopen_for_profile_change(&mut self) {
-        let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) else { return };
+        let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) else {
+            return;
+        };
         let keep_page = self.page;
         let old_multi = self.is_multi();
         let prev_scroll = self.is_scroll();
@@ -1532,7 +1650,10 @@ impl Ketab {
         if !self.doc.as_ref().is_some_and(|d| d.supports_flow()) {
             return MarkContext::default();
         }
-        MarkContext::new(Some(SavedTypography::from_font_settings(&self.settings.font)), self.current_epub_anchor())
+        MarkContext::new(
+            Some(SavedTypography::from_font_settings(&self.settings.font)),
+            self.current_epub_anchor(),
+        )
     }
 
     fn apply_typography(&mut self, ctx: &egui::Context) {
@@ -1544,7 +1665,12 @@ impl Ketab {
     /// restore `anchor` in the freshly laid-out book. `fallback_page` is used
     /// when no anchor is supplied or the anchor cannot be resolved (legacy
     /// marks, images-only books, etc.).
-    fn apply_typography_at(&mut self, anchor: Option<String>, fallback_page: Option<usize>, ctx: &egui::Context) {
+    fn apply_typography_at(
+        &mut self,
+        anchor: Option<String>,
+        fallback_page: Option<usize>,
+        ctx: &egui::Context,
+    ) {
         self.typography_dirty_since = None;
         self.clear_selection();
         self.selection_drag = None;
@@ -1590,7 +1716,9 @@ impl Ketab {
             0.0
         };
         let ratio_page = ((new_count.saturating_sub(1) as f32) * ratio).round() as usize;
-        let mut target_page = fallback_page.unwrap_or(ratio_page).min(new_count.saturating_sub(1));
+        let mut target_page = fallback_page
+            .unwrap_or(ratio_page)
+            .min(new_count.saturating_sub(1));
         self.page = target_page;
         self.doc_panel.reset_for_document();
 
@@ -1619,7 +1747,8 @@ impl Ketab {
                     let page = loc.page.min(new_count.saturating_sub(1));
                     let view = self.view_rect;
                     if view.width() > 0.0 && view.height() > 0.0 {
-                        let top = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom + page as f32 * SCROLL_GAP;
+                        let top = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom
+                            + page as f32 * SCROLL_GAP;
                         // Keep the same passage under the viewport centre,
                         // exactly where the reader was looking while editing.
                         self.scroll_y = view.min.y + top + loc.y * self.zoom - view.center().y;
@@ -1674,7 +1803,8 @@ impl Ketab {
         self.mode = AppMode::Library;
         self.flush_settings();
         if self.library.is_none() {
-            self.library_ui.set_error("Could not create library storage.");
+            self.library_ui
+                .set_error("Could not create library storage.");
         }
     }
 
@@ -1700,7 +1830,11 @@ impl Ketab {
             return;
         }
         let path = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let mut dir = self.doc.as_ref().and_then(|d| d.path.parent().map(|p| p.to_path_buf())).unwrap_or(path);
+        let mut dir = self
+            .doc
+            .as_ref()
+            .and_then(|d| d.path.parent().map(|p| p.to_path_buf()))
+            .unwrap_or(path);
         if dir.is_file() {
             dir = dir.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         }
@@ -1726,7 +1860,9 @@ impl Ketab {
     /// Built-in views (All, Recently Read, Favorites, Read, Deleted) keep the
     /// plain library-only behaviour.
     fn add_library_paths(&mut self, paths: &[PathBuf]) {
-        let Some(lib) = self.library.as_mut() else { return };
+        let Some(lib) = self.library.as_mut() else {
+            return;
+        };
         let target = self.library_ui.active_category().map(str::to_owned);
         let (added, errors) = match target.as_deref() {
             Some(category) => lib.add_books_to_category(paths, category),
@@ -1736,9 +1872,16 @@ impl Ketab {
             let _ = lib.save();
         }
         if errors.is_empty() {
-            self.library_ui.set_status(format!("Added {added} book{}.", if added == 1 { "" } else { "s" }));
+            self.library_ui.set_status(format!(
+                "Added {added} book{}.",
+                if added == 1 { "" } else { "s" }
+            ));
         } else {
-            self.library_ui.set_error(format!("Added {added}; skipped {}: {}", errors.len(), errors.join("; ")));
+            self.library_ui.set_error(format!(
+                "Added {added}; skipped {}: {}",
+                errors.len(),
+                errors.join("; ")
+            ));
         }
     }
 
@@ -1748,7 +1891,10 @@ impl Ketab {
         }
         let picked = crate::dialogs::open_files(
             "Import Ketab library",
-            &[("Ketab library export", "*.ketablib.json;*.ketablib;*.json"), ("All files", "*.*")],
+            &[
+                ("Ketab library export", "*.ketablib.json;*.ketablib;*.json"),
+                ("All files", "*.*"),
+            ],
             false,
         );
         match picked {
@@ -1778,7 +1924,10 @@ impl Ketab {
         let picked = crate::dialogs::save_file(
             "Export Ketab library",
             "ketab-library.ketablib.json",
-            &[("Ketab library export", "*.ketablib.json;*.json"), ("All files", "*.*")],
+            &[
+                ("Ketab library export", "*.ketablib.json;*.json"),
+                ("All files", "*.*"),
+            ],
             "json",
         );
         match picked {
@@ -1799,9 +1948,16 @@ impl Ketab {
     fn handle_library_action(&mut self, action: LibraryAction) {
         match action {
             LibraryAction::Open(path) => {
-                let id = self.library.as_ref().and_then(|l| l.find_by_path(&path)).map(|b| b.id.clone());
+                let id = self
+                    .library
+                    .as_ref()
+                    .and_then(|l| l.find_by_path(&path))
+                    .map(|b| b.id.clone());
                 if let Err(e) = self.open_path_inner(&path) {
-                    self.library_ui.set_error(format!("Could not open {}: {e}", crate::util::file_name(&path)));
+                    self.library_ui.set_error(format!(
+                        "Could not open {}: {e}",
+                        crate::util::file_name(&path)
+                    ));
                 } else if let Some(id) = id {
                     self.current_book_id = Some(id);
                 }
@@ -1818,7 +1974,11 @@ impl Ketab {
         }
     }
 
-    fn handle_prefs_actions(&mut self, outcome: &crate::prefs_ui::PrefsOutcome, ctx: &egui::Context) {
+    fn handle_prefs_actions(
+        &mut self,
+        outcome: &crate::prefs_ui::PrefsOutcome,
+        ctx: &egui::Context,
+    ) {
         let now = Instant::now();
         if outcome.changed {
             self.settings.sanitize();
@@ -1845,36 +2005,53 @@ impl Ketab {
                 PrefsAction::ImportFont => {
                     match crate::dialogs::open_files(
                         "Add a font",
-                        &[("TrueType / OpenType font", "*.ttf;*.otf"), ("All files", "*.*")],
+                        &[
+                            ("TrueType / OpenType font", "*.ttf;*.otf"),
+                            ("All files", "*.*"),
+                        ],
                         false,
                     ) {
                         Ok(paths) if !paths.is_empty() => {
-                            match fonts::import_font(&paths[0], &mut self.settings.font, &self.data_dir) {
+                            match fonts::import_font(
+                                &paths[0],
+                                &mut self.settings.font,
+                                &self.data_dir,
+                            ) {
                                 Ok(font) => {
                                     self.font_status = Some(format!("Added font: {}", font.name));
                                     self.settings_dirty = true;
                                     self.settings_changed_at = Some(now);
                                     self.apply_typography(ctx);
                                 }
-                                Err(e) => self.font_status = Some(format!("Could not add font: {e}")),
+                                Err(e) => {
+                                    self.font_status = Some(format!("Could not add font: {e}"))
+                                }
                             }
                         }
                         Ok(_) => {}
                         Err(e) => self.font_status = Some(e),
                     }
                 }
-                PrefsAction::RemoveFont(id) => match fonts::remove_font(id, &mut self.settings.font, &self.data_dir) {
-                    Ok(()) => {
-                        self.font_status = Some("Custom font removed.".into());
-                        self.settings_dirty = true;
-                        self.settings_changed_at = Some(now);
-                        self.apply_typography(ctx);
+                PrefsAction::RemoveFont(id) => {
+                    match fonts::remove_font(id, &mut self.settings.font, &self.data_dir) {
+                        Ok(()) => {
+                            self.font_status = Some("Custom font removed.".into());
+                            self.settings_dirty = true;
+                            self.settings_changed_at = Some(now);
+                            self.apply_typography(ctx);
+                        }
+                        Err(e) => self.font_status = Some(format!("Could not remove font: {e}")),
                     }
-                    Err(e) => self.font_status = Some(format!("Could not remove font: {e}")),
-                },
-                PrefsAction::DownloadOptionalFont(key) => self.request_optional_font_download(key, false, ctx),
-                PrefsAction::SelectOptionalFont(key) => self.request_optional_font_download(key, true, ctx),
-                PrefsAction::RemoveOptionalFont(key) => self.remove_downloaded_optional_font(key, ctx),
+                }
+                PrefsAction::DownloadOptionalFont(key) => {
+                    self.request_optional_font_download(key, false, ctx)
+                }
+                PrefsAction::SelectOptionalFont(key) => {
+                    self.request_optional_font_download(key, true, ctx)
+                }
+                PrefsAction::RemoveOptionalFont(key) => {
+                    self.remove_downloaded_optional_font(key, ctx)
+                }
                 PrefsAction::ImportLibrary => self.import_library_dialog(),
                 PrefsAction::ExportLibrary => self.export_library_dialog(),
                 PrefsAction::ResetDefaults => {
@@ -1917,14 +2094,26 @@ impl Ketab {
     /// remembers the family as the pending selection so that a successful
     /// install immediately becomes the active typography and reflows the EPUB.
     /// Failure never changes the current font or settings.
-    fn request_optional_font_download(&mut self, key: &str, select_after: bool, ctx: &egui::Context) {
+    fn request_optional_font_download(
+        &mut self,
+        key: &str,
+        select_after: bool,
+        ctx: &egui::Context,
+    ) {
         let outcome = self.font_downloads.start(key, &self.data_dir);
         self.handle_optional_download_start(key, select_after, outcome, ctx);
     }
 
-    fn handle_optional_download_start(&mut self, key: &str, select_after: bool, outcome: StartOutcome, ctx: &egui::Context) {
+    fn handle_optional_download_start(
+        &mut self,
+        key: &str,
+        select_after: bool,
+        outcome: StartOutcome,
+        ctx: &egui::Context,
+    ) {
         let Some(entry) = fonts::optional(key) else {
-            self.font_status = Some("Could not download the requested font: unknown font.".to_string());
+            self.font_status =
+                Some("Could not download the requested font: unknown font.".to_string());
             return;
         };
         let label = entry.label;
@@ -1943,7 +2132,9 @@ impl Ketab {
             StartOutcome::AlreadyDownloading => {
                 if select_after {
                     self.tracked_font_download = Some(entry.key.to_string());
-                    self.font_status = Some(format!("Still downloading {label}… it will be applied when ready."));
+                    self.font_status = Some(format!(
+                        "Still downloading {label}… it will be applied when ready."
+                    ));
                 } else {
                     self.font_status = Some(format!("{label} is already downloading."));
                 }
@@ -1952,7 +2143,9 @@ impl Ketab {
                 if select_after {
                     self.pending_font_select = None;
                     self.apply_downloaded_optional_font(entry.key, ctx);
-                    self.font_status = Some(format!("{label} is already installed and has been applied."));
+                    self.font_status = Some(format!(
+                        "{label} is already installed and has been applied."
+                    ));
                 } else {
                     self.font_status = Some(format!("{label} is already installed."));
                 }
@@ -1961,7 +2154,8 @@ impl Ketab {
                 if self.pending_font_select.as_deref() == Some(entry.key) {
                     self.pending_font_select = None;
                 }
-                self.font_status = Some("Could not download the requested font: unknown font.".to_string());
+                self.font_status =
+                    Some("Could not download the requested font: unknown font.".to_string());
             }
             StartOutcome::Failed(error) => {
                 if self.pending_font_select.as_deref() == Some(entry.key) {
@@ -1977,14 +2171,18 @@ impl Ketab {
     /// Test-only entry point that drives the real background-worker path with a
     /// local fixture transport instead of WinHTTP.
     #[cfg(test)]
-    fn start_optional_font_download_with<T: crate::font_download::FontTransport + Send + 'static>(
+    fn start_optional_font_download_with<
+        T: crate::font_download::FontTransport + Send + 'static,
+    >(
         &mut self,
         key: &str,
         select_after: bool,
         transport: T,
         ctx: &egui::Context,
     ) {
-        let outcome = self.font_downloads.start_with(key, &self.data_dir, transport);
+        let outcome = self
+            .font_downloads
+            .start_with(key, &self.data_dir, transport);
         self.handle_optional_download_start(key, select_after, outcome, ctx);
     }
 
@@ -2001,7 +2199,10 @@ impl Ketab {
         self.apply_typography(ctx);
         let pages = self.doc.as_ref().map(|doc| doc.page_count()).unwrap_or(0);
         if self.show_text_settings {
-            self.text_status = Some(format!("Downloaded {} · Applied · {pages} pages", entry.label));
+            self.text_status = Some(format!(
+                "Downloaded {} · Applied · {pages} pages",
+                entry.label
+            ));
         }
     }
 
@@ -2056,14 +2257,22 @@ impl Ketab {
         let events = self.font_downloads.poll();
         for event in events {
             match event {
-                DownloadEvent::Progress { key, received, total } => {
+                DownloadEvent::Progress {
+                    key,
+                    received,
+                    total,
+                } => {
                     if self.tracked_font_download.as_deref() != Some(key.as_str()) {
                         continue;
                     }
                     let Some(entry) = fonts::optional(&key) else {
                         continue;
                     };
-                    let percent = if total == 0 { 0 } else { (received.min(total) as f64 * 100.0 / total as f64).round() as u8 };
+                    let percent = if total == 0 {
+                        0
+                    } else {
+                        (received.min(total) as f64 * 100.0 / total as f64).round() as u8
+                    };
                     let message = format!("Downloading {}… {percent}%", entry.label);
                     if self.font_status.as_deref() != Some(message.as_str()) {
                         self.font_status = Some(message.clone());
@@ -2087,7 +2296,9 @@ impl Ketab {
                                 self.apply_downloaded_optional_font(&key, ctx);
                                 self.font_status = Some(format!("{label} downloaded and applied."));
                             } else {
-                                let message = format!("{label} downloaded. Choose it from the font list to use it.");
+                                let message = format!(
+                                    "{label} downloaded. Choose it from the font list to use it."
+                                );
                                 self.font_status = Some(message.clone());
                                 if self.show_text_settings {
                                     self.text_status = Some(format!("{label} downloaded"));
@@ -2160,7 +2371,10 @@ impl Ketab {
     fn page_screen_rect(&self, view: egui::Rect, ppp: f32) -> egui::Rect {
         let (pw, ph) = self.page_size();
         let c = view.center();
-        let min = egui::pos2(c.x - self.center.x * self.zoom, c.y - self.center.y * self.zoom);
+        let min = egui::pos2(
+            c.x - self.center.x * self.zoom,
+            c.y - self.center.y * self.zoom,
+        );
         let min = self.snap(min, ppp);
         egui::Rect::from_min_size(min, egui::vec2(pw * self.zoom, ph * self.zoom))
     }
@@ -2173,8 +2387,16 @@ impl Ketab {
         let vis_w = view.width() / z;
         let vis_h = view.height() / z;
         let margin = 10.0 / z;
-        let x = if pw <= vis_w { pw * 0.5 } else { (vis_w * 0.5 - margin).max(0.0) };
-        let y = if ph <= vis_h { ph * 0.5 } else { (vis_h * 0.5 - margin).max(0.0) };
+        let x = if pw <= vis_w {
+            pw * 0.5
+        } else {
+            (vis_w * 0.5 - margin).max(0.0)
+        };
+        let y = if ph <= vis_h {
+            ph * 0.5
+        } else {
+            (vis_h * 0.5 - margin).max(0.0)
+        };
         egui::vec2(x, y)
     }
 
@@ -2216,7 +2438,8 @@ impl Ketab {
 
     fn clamp_pan(&mut self, view: egui::Rect) {
         let (pw, ph) = self.page_size();
-        if !self.zoom.is_finite() || self.zoom <= 0.0 || view.width() <= 0.0 || view.height() <= 0.0 {
+        if !self.zoom.is_finite() || self.zoom <= 0.0 || view.width() <= 0.0 || view.height() <= 0.0
+        {
             return;
         }
         let keep = 40.0f32.min(view.width() * 0.5).min(view.height() * 0.5);
@@ -2302,7 +2525,13 @@ impl Ketab {
         self.pane_center[idx].y = self.pane_center[idx].y.clamp(-free_y, ph + free_y);
     }
 
-    fn zoom_pane_by(&mut self, idx: usize, factor: f32, anchor: Option<egui::Pos2>, ctx: &egui::Context) {
+    fn zoom_pane_by(
+        &mut self,
+        idx: usize,
+        factor: f32,
+        anchor: Option<egui::Pos2>,
+        ctx: &egui::Context,
+    ) {
         if idx >= 8 || !factor.is_finite() || factor <= 0.0 {
             return;
         }
@@ -2325,7 +2554,13 @@ impl Ketab {
         self.pane_slots[idx].note_interaction(ctx);
     }
 
-    fn set_pane_effective_zoom(&mut self, idx: usize, new_eff: f32, anchor: Option<egui::Pos2>, ctx: &egui::Context) {
+    fn set_pane_effective_zoom(
+        &mut self,
+        idx: usize,
+        new_eff: f32,
+        anchor: Option<egui::Pos2>,
+        ctx: &egui::Context,
+    ) {
         if idx >= 8 || !new_eff.is_finite() {
             return;
         }
@@ -2384,7 +2619,13 @@ impl Ketab {
 
     /// `fit` applied to the whole viewer. In the grid, Fit page resets all
     /// panes to fit-all and Fit width zooms the active pane to its cell width.
-    fn set_fit(&mut self, fit: Fit, view: egui::Rect, anchor: Option<egui::Pos2>, ctx: &egui::Context) {
+    fn set_fit(
+        &mut self,
+        fit: Fit,
+        view: egui::Rect,
+        anchor: Option<egui::Pos2>,
+        ctx: &egui::Context,
+    ) {
         if self.is_flow() {
             // Flow has no fixed page to fit; both fit actions return to the
             // comfortable default whole-screen zoom for the current columns.
@@ -2408,7 +2649,8 @@ impl Ketab {
             self.apply_fit(view);
             if let Some((page, fy)) = before {
                 let (_, ph) = self.page_size_of(page);
-                let top = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom + page as f32 * SCROLL_GAP;
+                let top = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom
+                    + page as f32 * SCROLL_GAP;
                 self.scroll_y = view.min.y + top + fy * ph * self.zoom - p.y;
             }
             self.clamp_scroll(view);
@@ -2505,7 +2747,8 @@ impl Ketab {
         if let Some(doc) = &self.doc {
             let page = page.min(doc.page_count().saturating_sub(1));
             self.page = page;
-            self.scroll_y = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom + page as f32 * SCROLL_GAP;
+            self.scroll_y = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom
+                + page as f32 * SCROLL_GAP;
         }
     }
 
@@ -2571,7 +2814,12 @@ impl Ketab {
     /// page-space point under `anchor` (cursor, or viewport centre for toolbar
     /// buttons, the text field and keyboard shortcuts) at the same screen
     /// position. Returns true when the zoom or current page changed.
-    fn scroll_set_zoom(&mut self, new_zoom: f32, anchor: Option<egui::Pos2>, view: egui::Rect) -> bool {
+    fn scroll_set_zoom(
+        &mut self,
+        new_zoom: f32,
+        anchor: Option<egui::Pos2>,
+        view: egui::Rect,
+    ) -> bool {
         let new = new_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         let old = self.zoom;
         if !new.is_finite() || (new - old).abs() < 1e-7 {
@@ -2584,7 +2832,8 @@ impl Ketab {
         if let Some((page, fy)) = before {
             let (_, ph) = self.page_size_of(page);
             let z = self.zoom;
-            let top = self.page_tops.get(page).copied().unwrap_or(0.0) * z + page as f32 * SCROLL_GAP;
+            let top =
+                self.page_tops.get(page).copied().unwrap_or(0.0) * z + page as f32 * SCROLL_GAP;
             self.scroll_y = view.min.y + top + fy * ph * z - pos.y;
         }
         self.clamp_scroll(view);
@@ -2624,7 +2873,8 @@ impl Ketab {
         let height_changed = (new_view.height() - old_view.height()).abs() > 0.5;
         if zoom_changed || height_changed {
             let (_, ph) = self.page_size_of(page);
-            let top = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom + page as f32 * SCROLL_GAP;
+            let top = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom
+                + page as f32 * SCROLL_GAP;
             self.scroll_y = new_view.min.y + top + fy * ph * self.zoom - new_view.center().y;
             self.clamp_scroll(new_view);
             if self.refresh_current_page(new_view) {
@@ -2669,7 +2919,8 @@ impl Ketab {
         let avail = (view.width() - 2.0 * pad - (n - 1.0) * gutter).max(100.0);
         let fit = self.flow_fit_zoom_for(view, columns).max(1e-5);
         let full = avail / (n * fit);
-        let cap = FLOW_MAX_COL_W + (full - FLOW_MAX_COL_W).max(0.0) * flow_width_fraction(self.settings.flow_width);
+        let cap = FLOW_MAX_COL_W
+            + (full - FLOW_MAX_COL_W).max(0.0) * flow_width_fraction(self.settings.flow_width);
         cap.clamp(FLOW_MIN_COL_W, FLOW_FULL_COL_W)
     }
 
@@ -2715,7 +2966,12 @@ impl Ketab {
     fn flow_reset_default_zoom(&mut self, view: egui::Rect, ctx: &egui::Context) {
         let columns = flow_effective_columns(self.settings.flow_columns, self.settings.flow_width);
         let Some((layout, fit_zoom, flow_width, cursor)) = self.flow_state.as_ref().map(|st| {
-            (st.layout.clone(), st.fit_zoom, st.flow_width, st.cursor.clone())
+            (
+                st.layout.clone(),
+                st.fit_zoom,
+                st.flow_width,
+                st.cursor.clone(),
+            )
         }) else {
             self.zoom = self.flow_fit_zoom_for(view, columns);
             self.flow_zoom_custom = false;
@@ -2725,8 +2981,9 @@ impl Ketab {
         };
         self.zoom = fit_zoom;
         if let Some(cursor) = cursor {
-            let (row, x, y) =
-                flow_camera_for_pos(&layout, fit_zoom, flow_width, view, fit_zoom, cursor.pos, None);
+            let (row, x, y) = flow_camera_for_pos(
+                &layout, fit_zoom, flow_width, view, fit_zoom, cursor.pos, None,
+            );
             if let Some(st) = self.flow_state.as_mut() {
                 st.row = row;
                 st.camera_x = x;
@@ -2838,7 +3095,9 @@ impl Ketab {
     /// the current camera. Origins are snapped to physical pixels; multi Flow
     /// emits only the active spread, so an adjacent row can never bleed in.
     fn flow_visible_panes(&self, view: egui::Rect, ppp: f32) -> Vec<PagePane> {
-        let Some(st) = self.flow_state.as_ref() else { return Vec::new() };
+        let Some(st) = self.flow_state.as_ref() else {
+            return Vec::new();
+        };
         let layout = &st.layout;
         let zoom = self.zoom.max(1e-5);
         let fit = st.fit_zoom.max(1e-5);
@@ -2858,14 +3117,19 @@ impl Ketab {
             let pitch = row_pitch_units.max(1e-5);
             let visible_top = st.camera_y;
             let visible_bottom = st.camera_y + view.height() / zoom;
-            let first = ((visible_top / pitch).floor() as isize).clamp(0, rows as isize - 1) as usize;
+            let first =
+                ((visible_top / pitch).floor() as isize).clamp(0, rows as isize - 1) as usize;
             let last = (((visible_bottom / pitch).floor() as isize) + 1)
                 .clamp(first as isize + 1, rows as isize) as usize;
             (first, last)
         };
         let mut panes = Vec::new();
         for row in row_start..row_end {
-            let world_y = if layout.columns > 1 { 0.0 } else { row as f32 * row_pitch_units };
+            let world_y = if layout.columns > 1 {
+                0.0
+            } else {
+                row as f32 * row_pitch_units
+            };
             let top = view.min.y + (world_y - st.camera_y) * zoom;
             if top + ch < view.min.y - 2.0 {
                 continue;
@@ -2938,18 +3202,21 @@ impl Ketab {
         pos: FlowPos,
         target_y: Option<f32>,
     ) -> bool {
-        let Some((layout, fit_zoom, flow_width, zoom, count)) = self.flow_state.as_ref().map(|st| {
-            (
-                st.layout.clone(),
-                st.fit_zoom,
-                st.flow_width,
-                self.zoom,
-                self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0),
-            )
-        }) else {
+        let Some((layout, fit_zoom, flow_width, zoom, count)) =
+            self.flow_state.as_ref().map(|st| {
+                (
+                    st.layout.clone(),
+                    st.fit_zoom,
+                    st.flow_width,
+                    self.zoom,
+                    self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0),
+                )
+            })
+        else {
             return false;
         };
-        let (row, x, y) = flow_camera_for_pos(&layout, fit_zoom, flow_width, view, zoom, pos, target_y);
+        let (row, x, y) =
+            flow_camera_for_pos(&layout, fit_zoom, flow_width, view, zoom, pos, target_y);
         if let Some(st) = self.flow_state.as_mut() {
             st.row = row;
             st.camera_x = x;
@@ -2968,8 +3235,15 @@ impl Ketab {
     /// columns, Flow width or typography). Zoom only chooses the
     /// camera scale, never the layout measure. The supplied canonical token is
     /// restored in the new layout; otherwise the target/source page is used.
-    fn flow_reflow(&mut self, view: egui::Rect, cursor_token: Option<String>, target_page: Option<usize>) -> bool {
-        let Some(doc) = self.doc.clone() else { return false };
+    fn flow_reflow(
+        &mut self,
+        view: egui::Rect,
+        cursor_token: Option<String>,
+        target_page: Option<usize>,
+    ) -> bool {
+        let Some(doc) = self.doc.clone() else {
+            return false;
+        };
         if !doc.supports_flow() || view.width() < 60.0 || view.height() < 60.0 {
             return false;
         }
@@ -2988,8 +3262,11 @@ impl Ketab {
         let side_pad_screen = self.flow_side_pad_for();
         let top_pad_screen = self.flow_top_pad_for();
         let gutter = flow_gutter_for(flow_width);
-        let avail = (view.width() - 2.0 * side_pad_screen - (columns.saturating_sub(1)) as f32 * gutter).max(1.0);
-        let col_w = (avail / (columns as f32 * fit_zoom)).clamp(FLOW_MIN_COL_W, self.flow_max_col_w_for(view, columns));
+        let avail =
+            (view.width() - 2.0 * side_pad_screen - (columns.saturating_sub(1)) as f32 * gutter)
+                .max(1.0);
+        let col_w = (avail / (columns as f32 * fit_zoom))
+            .clamp(FLOW_MIN_COL_W, self.flow_max_col_w_for(view, columns));
         let col_h = ((view.height() - 2.0 * top_pad_screen) / fit_zoom).clamp(100.0, 40_000.0);
         let Some(layout) = doc.make_flow_layout(col_w, col_h, columns).map(Arc::new) else {
             return false;
@@ -3002,13 +3279,18 @@ impl Ketab {
         self.slot.reset();
 
         let requested_token = cursor_token.filter(|tok| !tok.is_empty());
-        let resolved = requested_token
-            .as_deref()
-            .and_then(|tok| layout.locate_anchor(tok).map(|pos| FlowCursor { token: tok.to_string(), pos }));
+        let resolved = requested_token.as_deref().and_then(|tok| {
+            layout.locate_anchor(tok).map(|pos| FlowCursor {
+                token: tok.to_string(),
+                pos,
+            })
+        });
         let cursor = resolved.or_else(|| {
             let page = target_page.unwrap_or(self.page);
             layout.locate_page(page).and_then(|pos| {
-                layout.token_at(pos.column, pos.y).map(|token| FlowCursor { token, pos })
+                layout
+                    .token_at(pos.column, pos.y)
+                    .map(|token| FlowCursor { token, pos })
             })
         });
         let (row, camera_x, camera_y) = if let Some(c) = cursor.as_ref() {
@@ -3054,15 +3336,17 @@ impl Ketab {
         let effective_flow_width = self.settings.flow_width.clamp(0, 100);
         let columns = flow_effective_columns(self.settings.flow_columns, effective_flow_width);
         let anchor = self.current_epub_anchor();
-        let Some((columns_before, flow_width_before, width_before, height_before, stored_token)) = self.flow_state.as_ref().map(|st| {
-            (
-                st.columns,
-                st.flow_width,
-                st.view_width,
-                st.view_height,
-                st.cursor.as_ref().map(|c| c.token.clone()),
-            )
-        }) else {
+        let Some((columns_before, flow_width_before, width_before, height_before, stored_token)) =
+            self.flow_state.as_ref().map(|st| {
+                (
+                    st.columns,
+                    st.flow_width,
+                    st.view_width,
+                    st.view_height,
+                    st.cursor.as_ref().map(|c| c.token.clone()),
+                )
+            })
+        else {
             if view.width() >= 60.0 && view.height() >= 60.0 {
                 self.flow_reflow(view, None, Some(self.page));
             }
@@ -3090,16 +3374,18 @@ impl Ketab {
         if !self.is_flow() {
             return;
         }
-        let Some((layout, fit_zoom, flow_width, old_camera_x, old_camera_y, old_zoom)) = self.flow_state.as_ref().map(|st| {
-            (
-                st.layout.clone(),
-                st.fit_zoom,
-                st.flow_width,
-                st.camera_x,
-                st.camera_y,
-                self.zoom,
-            )
-        }) else {
+        let Some((layout, fit_zoom, flow_width, old_camera_x, old_camera_y, old_zoom)) =
+            self.flow_state.as_ref().map(|st| {
+                (
+                    st.layout.clone(),
+                    st.fit_zoom,
+                    st.flow_width,
+                    st.camera_x,
+                    st.camera_y,
+                    self.zoom,
+                )
+            })
+        else {
             if new_zoom.is_finite() {
                 self.zoom = new_zoom.clamp(MIN_ZOOM, MAX_ZOOM);
                 self.flow_zoom_custom = true;
@@ -3122,8 +3408,9 @@ impl Ketab {
         let world_y = old_camera_y + (focal.y - view.min.y) / old;
         let proposed_x = world_x - (focal.x - view.min.x) / target;
         let proposed_y = world_y - (focal.y - view.min.y) / target;
-        let (camera_x, camera_y) =
-            flow_clamp_camera(&layout, fit_zoom, flow_width, view, target, proposed_x, proposed_y);
+        let (camera_x, camera_y) = flow_clamp_camera(
+            &layout, fit_zoom, flow_width, view, target, proposed_x, proposed_y,
+        );
         self.zoom = target;
         if let Some(st) = self.flow_state.as_mut() {
             st.camera_x = camera_x;
@@ -3173,7 +3460,9 @@ impl Ketab {
     /// True when the current camera can move on either axis at this zoom.
     /// At fit a spread is wholly visible, so dragging does nothing.
     fn flow_can_pan(&self, view: egui::Rect) -> bool {
-        let Some(st) = self.flow_state.as_ref() else { return false };
+        let Some(st) = self.flow_state.as_ref() else {
+            return false;
+        };
         let (min_x, max_x, min_y, max_y) =
             flow_camera_limits(&st.layout, st.fit_zoom, st.flow_width, view, self.zoom);
         max_x - min_x > 0.01 || max_y - min_y > 0.01
@@ -3184,23 +3473,26 @@ impl Ketab {
     /// after camera clamping, which lets paged wheel handling measure how much
     /// travel reached the page edge.
     fn flow_pan_by(&mut self, screen_dx: f32, screen_dy: f32, view: egui::Rect) -> egui::Vec2 {
-        let Some((layout, fit_zoom, flow_width, old_x, old_y, zoom)) = self.flow_state.as_ref().map(|st| {
-            (
-                st.layout.clone(),
-                st.fit_zoom,
-                st.flow_width,
-                st.camera_x,
-                st.camera_y,
-                self.zoom,
-            )
-        }) else {
+        let Some((layout, fit_zoom, flow_width, old_x, old_y, zoom)) =
+            self.flow_state.as_ref().map(|st| {
+                (
+                    st.layout.clone(),
+                    st.fit_zoom,
+                    st.flow_width,
+                    st.camera_x,
+                    st.camera_y,
+                    self.zoom,
+                )
+            })
+        else {
             return egui::Vec2::ZERO;
         };
         let z = zoom.max(1e-5);
         let proposed_x = old_x - screen_dx / z;
         let proposed_y = old_y - screen_dy / z;
-        let (new_x, new_y) =
-            flow_clamp_camera(&layout, fit_zoom, flow_width, view, zoom, proposed_x, proposed_y);
+        let (new_x, new_y) = flow_clamp_camera(
+            &layout, fit_zoom, flow_width, view, zoom, proposed_x, proposed_y,
+        );
         let applied = egui::vec2((old_x - new_x) * z, (old_y - new_y) * z);
         if applied.x.abs() + applied.y.abs() <= 1e-4 {
             return egui::Vec2::ZERO;
@@ -3218,7 +3510,10 @@ impl Ketab {
     /// a screen-point delta. Paged Flow keeps its whole-spread turn semantics.
     fn flow_scroll_by(&mut self, delta: f32) {
         self.clear_selection();
-        let paged = self.flow_state.as_ref().is_some_and(|st| st.layout.columns > 1)
+        let paged = self
+            .flow_state
+            .as_ref()
+            .is_some_and(|st| st.layout.columns > 1)
             || flow_effective_columns(self.settings.flow_columns, self.settings.flow_width) > 1;
         if paged {
             if delta.abs() > 0.001 {
@@ -3227,16 +3522,18 @@ impl Ketab {
             return;
         }
         let view = self.view_rect;
-        let Some((layout, fit_zoom, flow_width, old_x, old_y, zoom)) = self.flow_state.as_ref().map(|st| {
-            (
-                st.layout.clone(),
-                st.fit_zoom,
-                st.flow_width,
-                st.camera_x,
-                st.camera_y,
-                self.zoom,
-            )
-        }) else {
+        let Some((layout, fit_zoom, flow_width, old_x, old_y, zoom)) =
+            self.flow_state.as_ref().map(|st| {
+                (
+                    st.layout.clone(),
+                    st.fit_zoom,
+                    st.flow_width,
+                    st.camera_x,
+                    st.camera_y,
+                    self.zoom,
+                )
+            })
+        else {
             return;
         };
         let z = zoom.max(1e-5);
@@ -3265,16 +3562,18 @@ impl Ketab {
     /// Start a known spread at its top-left/home camera and first block. This
     /// is shared by paged turns and the scrubber.
     fn flow_goto_row(&mut self, target: usize, view: egui::Rect) -> bool {
-        let Some((layout, fit_zoom, flow_width, zoom, rows, current)) = self.flow_state.as_ref().map(|st| {
-            (
-                st.layout.clone(),
-                st.fit_zoom,
-                st.flow_width,
-                self.zoom,
-                st.layout.rows.max(1),
-                st.row.min(st.layout.rows.max(1).saturating_sub(1)),
-            )
-        }) else {
+        let Some((layout, fit_zoom, flow_width, zoom, rows, current)) =
+            self.flow_state.as_ref().map(|st| {
+                (
+                    st.layout.clone(),
+                    st.fit_zoom,
+                    st.flow_width,
+                    self.zoom,
+                    st.layout.rows.max(1),
+                    st.row.min(st.layout.rows.max(1).saturating_sub(1)),
+                )
+            })
+        else {
             return false;
         };
         let target = target.min(rows.saturating_sub(1));
@@ -3284,9 +3583,13 @@ impl Ketab {
         }
         let (x, y) = flow_home_camera(&layout, fit_zoom, flow_width, view, zoom);
         let n = layout.columns.max(1);
-        let global = target.saturating_mul(n).min(layout.column_count.saturating_sub(1));
+        let global = target
+            .saturating_mul(n)
+            .min(layout.column_count.saturating_sub(1));
         let cursor = layout.anchor_at(global, 0.0).and_then(|pos| {
-            layout.token_at(global, 0.0).map(|token| FlowCursor { token, pos })
+            layout
+                .token_at(global, 0.0)
+                .map(|token| FlowCursor { token, pos })
         });
         let count = self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0);
         if let Some(st) = self.flow_state.as_mut() {
@@ -3309,7 +3612,9 @@ impl Ketab {
     /// A magnified spread starts at its top-left next time; zoom is preserved.
     fn flow_turn_spread(&mut self, dir: isize) {
         let view = self.view_rect;
-        let Some((row, rows, _)) = self.flow_current_row() else { return };
+        let Some((row, rows, _)) = self.flow_current_row() else {
+            return;
+        };
         let target = (row as isize + dir).clamp(0, rows as isize - 1) as usize;
         if target == row {
             self.flow_wheel_accum = 0.0;
@@ -3391,7 +3696,14 @@ impl Ketab {
     /// first pans the magnified active spread; only travel that reaches an edge
     /// (or all travel when the spread already fits) accumulates toward a
     /// whole-spread turn. Horizontal trackpad/Shift-wheel travel pans x only.
-    fn flow_paged_wheel(&mut self, wheel: f32, wheel_x: f32, shift: bool, view: egui::Rect, speed: f32) {
+    fn flow_paged_wheel(
+        &mut self,
+        wheel: f32,
+        wheel_x: f32,
+        shift: bool,
+        view: egui::Rect,
+        speed: f32,
+    ) {
         self.clear_selection();
         let mut panned = false;
         if shift && wheel.abs() > 0.01 {
@@ -3408,7 +3720,9 @@ impl Ketab {
                 let consumed_wheel = applied.y / speed;
                 let residual = wheel - consumed_wheel;
                 if residual.abs() > 0.01 {
-                    if self.flow_wheel_accum != 0.0 && self.flow_wheel_accum.signum() != residual.signum() {
+                    if self.flow_wheel_accum != 0.0
+                        && self.flow_wheel_accum.signum() != residual.signum()
+                    {
                         self.flow_wheel_accum = 0.0;
                     }
                     self.flow_wheel_accum += residual;
@@ -3434,7 +3748,9 @@ impl Ketab {
         let pointer = ctx.input(|i| i.pointer.hover_pos()).filter(|_| hovered);
         let press_origin = ctx.input(|i| i.pointer.press_origin());
         let suppress = self.pointer_suppressed(view, press_origin);
-        let hit_hover = pointer.map(|p| self.overlay_hit(view, p)).unwrap_or(OverlayHit::None);
+        let hit_hover = pointer
+            .map(|p| self.overlay_hit(view, p))
+            .unwrap_or(OverlayHit::None);
         let over_overlay = hit_hover != OverlayHit::None;
         let mut wheel = 0.0f32;
         let mut wheel_x = 0.0f32;
@@ -3460,7 +3776,10 @@ impl Ketab {
             self.flow_zoom_at(self.zoom * factor, pointer, view, ctx);
             zoom_gesture = true;
         }
-        if self.selection_drag.is_none() && !zoom_gesture && (wheel.abs() > 0.01 || wheel_x.abs() > 0.01) {
+        if self.selection_drag.is_none()
+            && !zoom_gesture
+            && (wheel.abs() > 0.01 || wheel_x.abs() > 0.01)
+        {
             let speed = self.settings.scroll_speed.clamp(0.25, 5.0);
             let paged = self
                 .flow_state
@@ -3524,9 +3843,19 @@ impl Ketab {
             egui::CursorIcon::Grabbing
         } else if hit_hover == OverlayHit::None && selecting {
             egui::CursorIcon::Text
-        } else if hit_hover == OverlayHit::None && !defaults_pan && hovered && !over_overlay && pointer.is_some_and(|p| self.pointer_over_text(view, p, ppp)) {
+        } else if hit_hover == OverlayHit::None
+            && !defaults_pan
+            && hovered
+            && !over_overlay
+            && pointer.is_some_and(|p| self.pointer_over_text(view, p, ppp))
+        {
             egui::CursorIcon::Text
-        } else if hit_hover == OverlayHit::None && can_pan && (self.drag_pan || defaults_pan) && hovered && !over_overlay {
+        } else if hit_hover == OverlayHit::None
+            && can_pan
+            && (self.drag_pan || defaults_pan)
+            && hovered
+            && !over_overlay
+        {
             egui::CursorIcon::Grab
         } else {
             egui::CursorIcon::Default
@@ -3686,20 +4015,29 @@ impl Ketab {
     }
 
     fn can_turn(&self, dir: isize) -> bool {
-        let Some(doc) = self.doc.as_ref() else { return false };
+        let Some(doc) = self.doc.as_ref() else {
+            return false;
+        };
         let count = doc.page_count() as isize;
         if count <= 0 {
             return false;
         }
         if self.is_flow() {
-            let Some(st) = self.flow_state.as_ref() else { return true };
+            let Some(st) = self.flow_state.as_ref() else {
+                return true;
+            };
             if st.layout.columns > 1 {
                 let rows = st.layout.rows.max(1) as isize;
                 let row = (st.row as isize).clamp(0, rows - 1);
                 return if dir < 0 { row > 0 } else { row + 1 < rows };
             }
-            let (_, _, min_y, max_y) =
-                flow_camera_limits(&st.layout, st.fit_zoom, st.flow_width, self.view_rect, self.zoom);
+            let (_, _, min_y, max_y) = flow_camera_limits(
+                &st.layout,
+                st.fit_zoom,
+                st.flow_width,
+                self.view_rect,
+                self.zoom,
+            );
             if max_y < min_y + 0.5 {
                 return false;
             }
@@ -3759,7 +4097,8 @@ impl Ketab {
     }
 
     fn handle_doc_jump(&mut self, jump: DocJump, ctx: &egui::Context) {
-        if jump.kind == JumpKind::Contents || !self.doc.as_ref().is_some_and(|d| d.supports_flow()) {
+        if jump.kind == JumpKind::Contents || !self.doc.as_ref().is_some_and(|d| d.supports_flow())
+        {
             self.go_to_document_page(jump.page, ctx);
             return;
         }
@@ -3787,8 +4126,15 @@ impl Ketab {
 
     /// Navigate to a canonical EPUB anchor in whatever reading mode is active.
     /// Returns false if the token cannot be resolved in the current book/layout.
-    fn navigate_to_anchor(&mut self, token: &str, fallback_page: Option<usize>, ctx: &egui::Context) -> bool {
-        let Some(doc) = self.doc.clone() else { return false };
+    fn navigate_to_anchor(
+        &mut self,
+        token: &str,
+        fallback_page: Option<usize>,
+        ctx: &egui::Context,
+    ) -> bool {
+        let Some(doc) = self.doc.clone() else {
+            return false;
+        };
         if !doc.supports_flow() || doc.page_count() == 0 {
             return false;
         }
@@ -3813,7 +4159,9 @@ impl Ketab {
             ctx.request_repaint();
             return true;
         }
-        let Some(loc) = doc.locate_anchor_fixed(token) else { return false };
+        let Some(loc) = doc.locate_anchor_fixed(token) else {
+            return false;
+        };
         let page = loc.page.min(count - 1);
         if self.is_multi() {
             self.page = page;
@@ -3824,7 +4172,8 @@ impl Ketab {
         }
         if self.is_scroll() {
             self.page = page;
-            let top = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom + page as f32 * SCROLL_GAP;
+            let top = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom
+                + page as f32 * SCROLL_GAP;
             self.scroll_y = view.min.y + top + loc.y * self.zoom - view.center().y;
             self.clamp_scroll(view);
             self.refresh_current_page(view);
@@ -3848,13 +4197,17 @@ impl Ketab {
     // -- control recognition ------------------------------------------------
 
     fn view_progress(&self, bounds: egui::Rect) -> f32 {
-        let Some(doc) = self.doc.as_ref() else { return 0.0 };
+        let Some(doc) = self.doc.as_ref() else {
+            return 0.0;
+        };
         let count = doc.page_count();
         if count == 0 {
             return 0.0;
         }
         if self.is_flow() {
-            let Some(st) = self.flow_state.as_ref() else { return 0.0 };
+            let Some(st) = self.flow_state.as_ref() else {
+                return 0.0;
+            };
             if st.layout.columns > 1 {
                 let rows = st.layout.rows.max(1);
                 if rows <= 1 {
@@ -3923,7 +4276,8 @@ impl Ketab {
     }
 
     fn pointer_suppressed(&self, view: egui::Rect, press_origin: Option<egui::Pos2>) -> bool {
-        self.scrubber.is_dragging() || press_origin.is_some_and(|p| self.overlay_hit(view, p) != OverlayHit::None)
+        self.scrubber.is_dragging()
+            || press_origin.is_some_and(|p| self.overlay_hit(view, p) != OverlayHit::None)
     }
 
     /// True only for a primary double-click on the reading surface itself.
@@ -3933,7 +4287,12 @@ impl Ketab {
     /// response. `press_origin` is already cleared on the release frame where
     /// `double_clicked()` becomes true, so the click position itself must also
     /// be on the surface, never on one of the painted overlay controls.
-    fn viewer_double_clicked(&self, response: &egui::Response, view: egui::Rect, ctx: &egui::Context) -> bool {
+    fn viewer_double_clicked(
+        &self,
+        response: &egui::Response,
+        view: egui::Rect,
+        ctx: &egui::Context,
+    ) -> bool {
         if !response.double_clicked() {
             return false;
         }
@@ -3990,17 +4349,24 @@ impl Ketab {
     fn drag_defaults_to_pan(&self, ctx: &egui::Context) -> bool {
         self.pan_mode
             || ctx.input(|i| i.modifiers.ctrl || i.modifiers.command)
-            || !self.doc.as_ref().is_some_and(|d| d.supports_text_selection())
+            || !self
+                .doc
+                .as_ref()
+                .is_some_and(|d| d.supports_text_selection())
     }
 
     /// True when the pointer is close enough to a selectable word to show the
     /// text I-beam cursor. Only called in Select mode (never over Pan/Ctrl).
     fn pointer_over_text(&mut self, view: egui::Rect, pos: egui::Pos2, ppp: f32) -> bool {
-        let Some(doc) = self.doc.clone() else { return false };
+        let Some(doc) = self.doc.clone() else {
+            return false;
+        };
         if !doc.supports_text_selection() {
             return false;
         }
-        let Some(pane) = self.pane_for_screen_point(view, pos, ppp) else { return false };
+        let Some(pane) = self.pane_for_screen_point(view, pos, ppp) else {
+            return false;
+        };
         match doc.kind {
             crate::book::Kind::Pdf => {
                 if pane.page & FLOW_PAGE_BIT as usize != 0 {
@@ -4025,19 +4391,32 @@ impl Ketab {
                 return words.clone();
             }
         }
-        let words = Arc::new(self.doc.as_ref().map(|d| d.pdf_words(page)).unwrap_or_default());
+        let words = Arc::new(
+            self.doc
+                .as_ref()
+                .map(|d| d.pdf_words(page))
+                .unwrap_or_default(),
+        );
         self.pdf_words_cache = Some((page, words.clone()));
         words
     }
 
     /// Screen geometry of the page/pane under a reader-surface point.
-    fn pane_for_screen_point(&self, view: egui::Rect, pos: egui::Pos2, ppp: f32) -> Option<PagePane> {
+    fn pane_for_screen_point(
+        &self,
+        view: egui::Rect,
+        pos: egui::Pos2,
+        ppp: f32,
+    ) -> Option<PagePane> {
         let doc = self.doc.as_ref()?;
         if !view.contains(pos) {
             return None;
         }
         if self.is_flow() {
-            return self.flow_visible_panes(view, ppp).into_iter().find(|p| p.screen.contains(pos));
+            return self
+                .flow_visible_panes(view, ppp)
+                .into_iter()
+                .find(|p| p.screen.contains(pos));
         }
         if self.is_multi() {
             let grid = self.last_grid.as_ref()?;
@@ -4049,8 +4428,15 @@ impl Ketab {
             let (pw, ph) = doc.page_size(page);
             let zoom = self.pane_effective_zoom(idx);
             let cell = grid.cells[idx];
-            let center = if self.pane_center[idx] == egui::Vec2::ZERO { egui::vec2(pw * 0.5, ph * 0.5) } else { self.pane_center[idx] };
-            let min = egui::pos2(cell.center().x - center.x * zoom, cell.center().y - center.y * zoom);
+            let center = if self.pane_center[idx] == egui::Vec2::ZERO {
+                egui::vec2(pw * 0.5, ph * 0.5)
+            } else {
+                self.pane_center[idx]
+            };
+            let min = egui::pos2(
+                cell.center().x - center.x * zoom,
+                cell.center().y - center.y * zoom,
+            );
             return Some(PagePane {
                 page,
                 screen: egui::Rect::from_min_size(min, egui::vec2(pw * zoom, ph * zoom)),
@@ -4060,23 +4446,42 @@ impl Ketab {
             });
         }
         if self.is_scroll() {
-            let (page, screen) = self.visible_pages(view, ppp).into_iter().find(|(_, r)| r.contains(pos))?;
-            return Some(PagePane { page, screen, clip: view, zoom: self.zoom, selected: false });
+            let (page, screen) = self
+                .visible_pages(view, ppp)
+                .into_iter()
+                .find(|(_, r)| r.contains(pos))?;
+            return Some(PagePane {
+                page,
+                screen,
+                clip: view,
+                zoom: self.zoom,
+                selected: false,
+            });
         }
         let screen = self.page_screen_rect(view, ppp);
-        screen.contains(pos).then_some(PagePane { page: self.page, screen, clip: view, zoom: self.zoom, selected: false })
+        screen.contains(pos).then_some(PagePane {
+            page: self.page,
+            screen,
+            clip: view,
+            zoom: self.zoom,
+            selected: false,
+        })
     }
 
     /// All painted page/column panes currently visible, in screen order. Used
     /// to extend an EPUB selection smoothly across Flow columns, Flow rows,
     /// adjacent Scroll pages and multi-page grid cells.
     fn visible_reader_panes(&self, view: egui::Rect, ppp: f32) -> Vec<PagePane> {
-        let Some(doc) = self.doc.as_ref() else { return Vec::new() };
+        let Some(doc) = self.doc.as_ref() else {
+            return Vec::new();
+        };
         if self.is_flow() {
             return self.flow_visible_panes(view, ppp);
         }
         if self.is_multi() {
-            let Some(grid) = self.last_grid.as_ref() else { return Vec::new() };
+            let Some(grid) = self.last_grid.as_ref() else {
+                return Vec::new();
+            };
             let mut out = Vec::new();
             for idx in 0..grid.cells.len().min(8) {
                 let page = grid.batch_start + idx;
@@ -4086,12 +4491,25 @@ impl Ketab {
                 let (pw, ph) = doc.page_size(page);
                 let zoom = self.pane_effective_zoom(idx);
                 let cell = grid.cells[idx];
-                let center = if self.pane_center[idx] == egui::Vec2::ZERO { egui::vec2(pw * 0.5, ph * 0.5) } else { self.pane_center[idx] };
+                let center = if self.pane_center[idx] == egui::Vec2::ZERO {
+                    egui::vec2(pw * 0.5, ph * 0.5)
+                } else {
+                    self.pane_center[idx]
+                };
                 let screen = egui::Rect::from_min_size(
-                    egui::pos2(cell.center().x - center.x * zoom, cell.center().y - center.y * zoom),
+                    egui::pos2(
+                        cell.center().x - center.x * zoom,
+                        cell.center().y - center.y * zoom,
+                    ),
                     egui::vec2(pw * zoom, ph * zoom),
                 );
-                out.push(PagePane { page, screen, clip: cell, zoom, selected: page == self.page });
+                out.push(PagePane {
+                    page,
+                    screen,
+                    clip: cell,
+                    zoom,
+                    selected: page == self.page,
+                });
             }
             return out;
         }
@@ -4099,17 +4517,35 @@ impl Ketab {
             return self
                 .visible_pages(view, ppp)
                 .into_iter()
-                .map(|(page, screen)| PagePane { page, screen, clip: view, zoom: self.zoom, selected: false })
+                .map(|(page, screen)| PagePane {
+                    page,
+                    screen,
+                    clip: view,
+                    zoom: self.zoom,
+                    selected: false,
+                })
                 .collect();
         }
-        vec![PagePane { page: self.page, screen: self.page_screen_rect(view, ppp), clip: view, zoom: self.zoom, selected: false }]
+        vec![PagePane {
+            page: self.page,
+            screen: self.page_screen_rect(view, ppp),
+            clip: view,
+            zoom: self.zoom,
+            selected: false,
+        }]
     }
 
     /// Canonical EPUB word under (or nearest to) a drag pointer. The pane under
     /// the pointer is searched first; in gutters/outside the page the nearest
     /// visible word across all panes wins, so dragging across a column, row,
     /// grid cell or page boundary extends the selection with a canonical range.
-    fn epub_focus_for_pointer(&self, doc: &Document, view: egui::Rect, pos: egui::Pos2, ppp: f32) -> Option<u32> {
+    fn epub_focus_for_pointer(
+        &self,
+        doc: &Document,
+        view: egui::Rect,
+        pos: egui::Pos2,
+        ppp: f32,
+    ) -> Option<u32> {
         if let Some(pane) = self.pane_for_screen_point(view, pos, ppp) {
             let boxes = doc.epub_text_boxes(pane.page);
             let (cw, ch) = doc.page_size(pane.page);
@@ -4157,7 +4593,12 @@ impl Ketab {
         }))
     }
 
-    fn begin_text_selection(&mut self, view: egui::Rect, pos: egui::Pos2, ppp: f32) -> Option<SelectionDrag> {
+    fn begin_text_selection(
+        &mut self,
+        view: egui::Rect,
+        pos: egui::Pos2,
+        ppp: f32,
+    ) -> Option<SelectionDrag> {
         let doc = self.doc.clone()?;
         let pane = self.pane_for_screen_point(view, pos, ppp)?;
         match doc.kind {
@@ -4172,8 +4613,13 @@ impl Ketab {
                 if d2 > 9.0 * 9.0 {
                     return None;
                 }
-                self.selection = Self::make_pdf_selection(&words, &pane, pw, ph, anchor_word, anchor_word);
-                Some(SelectionDrag::Pdf { page: pane.page, anchor_word, pane })
+                self.selection =
+                    Self::make_pdf_selection(&words, &pane, pw, ph, anchor_word, anchor_word);
+                Some(SelectionDrag::Pdf {
+                    page: pane.page,
+                    anchor_word,
+                    pane,
+                })
             }
             crate::book::Kind::Epub => {
                 let boxes = doc.epub_text_boxes(pane.page);
@@ -4186,7 +4632,11 @@ impl Ketab {
                 if text.is_empty() {
                     return None;
                 }
-                self.selection = Some(Selection::Epub(EpubSelection { start_word: anchor_word, end_word: anchor_word, text }));
+                self.selection = Some(Selection::Epub(EpubSelection {
+                    start_word: anchor_word,
+                    end_word: anchor_word,
+                    text,
+                }));
                 Some(SelectionDrag::Epub { anchor_word })
             }
             _ => None,
@@ -4195,7 +4645,13 @@ impl Ketab {
 
     /// Begin one primary drag: either panning or selecting, fixed for the
     /// lifetime of the gesture.
-    fn begin_drag_gesture(&mut self, ctx: &egui::Context, view: egui::Rect, pos: egui::Pos2, ppp: f32) {
+    fn begin_drag_gesture(
+        &mut self,
+        ctx: &egui::Context,
+        view: egui::Rect,
+        pos: egui::Pos2,
+        ppp: f32,
+    ) {
         self.selection_drag = None;
         self.drag_pan = false;
         self.multi_drag_pane = None;
@@ -4212,17 +4668,27 @@ impl Ketab {
     }
 
     fn update_selection_drag(&mut self, ctx: &egui::Context, pos: egui::Pos2) {
-        let Some(drag) = self.selection_drag.clone() else { return };
+        let Some(drag) = self.selection_drag.clone() else {
+            return;
+        };
         match drag {
-            SelectionDrag::Pdf { page, anchor_word, pane } => {
+            SelectionDrag::Pdf {
+                page,
+                anchor_word,
+                pane,
+            } => {
                 let Some(doc) = self.doc.as_ref() else { return };
                 if doc.kind != crate::book::Kind::Pdf || page >= doc.page_count() {
                     return;
                 }
                 let (pw, ph) = doc.page_size(page);
                 let words = self.pdf_words_for_page(page);
-                let Some((focus_word, _)) = pdf_word_near(&words, &pane, pw, ph, pos) else { return };
-                if let Some(sel) = Self::make_pdf_selection(&words, &pane, pw, ph, anchor_word, focus_word) {
+                let Some((focus_word, _)) = pdf_word_near(&words, &pane, pw, ph, pos) else {
+                    return;
+                };
+                if let Some(sel) =
+                    Self::make_pdf_selection(&words, &pane, pw, ph, anchor_word, focus_word)
+                {
                     if self.selection.as_ref() != Some(&sel) {
                         self.selection = Some(sel);
                         ctx.request_repaint();
@@ -4240,14 +4706,20 @@ impl Ketab {
                 // the result is one logical range across all panes in between.
                 let view = self.view_rect;
                 let ppp = ctx.pixels_per_point().max(0.1);
-                let Some(focus_word) = self.epub_focus_for_pointer(&doc, view, pos, ppp) else { return };
+                let Some(focus_word) = self.epub_focus_for_pointer(&doc, view, pos, ppp) else {
+                    return;
+                };
                 let start_word = anchor_word.min(focus_word);
                 let end_word = anchor_word.max(focus_word);
                 let text = doc.epub_copy_text(start_word, end_word);
                 if text.is_empty() {
                     return;
                 }
-                let sel = Selection::Epub(EpubSelection { start_word, end_word, text });
+                let sel = Selection::Epub(EpubSelection {
+                    start_word,
+                    end_word,
+                    text,
+                });
                 if self.selection.as_ref() != Some(&sel) {
                     self.selection = Some(sel);
                     ctx.request_repaint();
@@ -4265,13 +4737,18 @@ impl Ketab {
     /// Copy the active selection on explicit user request (Ctrl+C or the
     /// context menu). Nothing else in the reader touches the clipboard.
     fn copy_selection(&mut self, ctx: &egui::Context) -> bool {
-        let Some(text) = self.selection.as_ref().map(|s| s.text().to_owned()) else { return false };
+        let Some(text) = self.selection.as_ref().map(|s| s.text().to_owned()) else {
+            return false;
+        };
         if text.is_empty() {
             return false;
         }
         ctx.copy_text(text.clone());
         let chars = text.chars().count();
-        self.notify(format!("Copied {chars} character{}", if chars == 1 { "" } else { "s" }));
+        self.notify(format!(
+            "Copied {chars} character{}",
+            if chars == 1 { "" } else { "s" }
+        ));
         true
     }
 
@@ -4281,7 +4758,13 @@ impl Ketab {
                 rects: sel
                     .rects
                     .iter()
-                    .map(|r| PdfHighlightRect { page: sel.page as u32, x0: r[0], y0: r[1], x1: r[2], y1: r[3] })
+                    .map(|r| PdfHighlightRect {
+                        page: sel.page as u32,
+                        x0: r[0],
+                        y0: r[1],
+                        x1: r[2],
+                        y1: r[3],
+                    })
                     .collect(),
             }),
             Selection::Epub(sel) => Some(HighlightAnchor::Epub(EpubHighlightRange {
@@ -4317,7 +4800,10 @@ impl Ketab {
             if let Err(e) = self.annotations.save() {
                 self.notify(format!("Could not save highlight colour: {e}"));
             } else {
-                self.notify(format!("Highlight colour updated to {}", highlighter::hex_color(color)));
+                self.notify(format!(
+                    "Highlight colour updated to {}",
+                    highlighter::hex_color(color)
+                ));
                 self.highlighter.select(color);
             }
         }
@@ -4352,7 +4838,11 @@ impl Ketab {
             match (&h.anchor, doc.kind) {
                 (HighlightAnchor::Pdf { rects }, crate::book::Kind::Pdf) => {
                     if rects.iter().any(|r| {
-                        r.page as usize == pane.page && nx >= r.x0 && nx <= r.x1 && ny >= r.y0 && ny <= r.y1
+                        r.page as usize == pane.page
+                            && nx >= r.x0
+                            && nx <= r.x1
+                            && ny >= r.y0
+                            && ny <= r.y1
                     }) {
                         return Some(h.id);
                     }
@@ -4374,7 +4864,13 @@ impl Ketab {
 
     /// Right-click menu for copying/highlighting a selection and for
     /// recolouring/removing an existing highlight under the pointer.
-    fn selection_context_menu(&mut self, response: &egui::Response, ctx: &egui::Context, view: egui::Rect, ppp: f32) {
+    fn selection_context_menu(
+        &mut self,
+        response: &egui::Response,
+        ctx: &egui::Context,
+        view: egui::Rect,
+        ppp: f32,
+    ) {
         if !response.secondary_clicked() {
             // Keep the target other frames; only refresh on a right-click.
         } else if let Some(pos) = response.interact_pointer_pos() {
@@ -4386,27 +4882,42 @@ impl Ketab {
         }
         let colors = self.active_colors();
         response.context_menu(|ui| {
-            let has_selection = self.selection.as_ref().is_some_and(|s| !s.text().is_empty());
+            let has_selection = self
+                .selection
+                .as_ref()
+                .is_some_and(|s| !s.text().is_empty());
             if has_selection {
-                if ui.add(egui::Button::new("Copy").shortcut_text("Ctrl+C")).clicked() {
+                if ui
+                    .add(egui::Button::new("Copy").shortcut_text("Ctrl+C"))
+                    .clicked()
+                {
                     self.copy_selection(ctx);
                     ui.close_menu();
                 }
             }
             if let Some(id) = self.context_highlight {
-                ui.label(egui::RichText::new("Recolour this highlight").small().color(ThemeColors::egui_color(colors.muted)));
+                ui.label(
+                    egui::RichText::new("Recolour this highlight")
+                        .small()
+                        .color(ThemeColors::egui_color(colors.muted)),
+                );
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     for rgb in self.highlighter.colors() {
-                        let (rect, r) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
-                        ui.painter().rect_filled(rect, 6.0, ThemeColors::egui_color(rgb));
+                        let (rect, r) =
+                            ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+                        ui.painter()
+                            .rect_filled(rect, 6.0, ThemeColors::egui_color(rgb));
                         let stroke = if r.hovered() {
                             egui::Stroke::new(2.0_f32, ThemeColors::egui_color(colors.accent))
                         } else {
                             egui::Stroke::new(1.0_f32, ThemeColors::with_alpha(colors.muted, 120))
                         };
-                        ui.painter().rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
-                        if r.on_hover_text(format!("Recolour {}", highlighter::hex_color(rgb))).clicked() {
+                        ui.painter()
+                            .rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
+                        if r.on_hover_text(format!("Recolour {}", highlighter::hex_color(rgb)))
+                            .clicked()
+                        {
                             self.recolor_highlight(id, rgb);
                             ui.close_menu();
                         }
@@ -4417,11 +4928,16 @@ impl Ketab {
                     ui.close_menu();
                 }
             } else if has_selection {
-                ui.label(egui::RichText::new("Highlight selection").small().color(ThemeColors::egui_color(colors.muted)));
+                ui.label(
+                    egui::RichText::new("Highlight selection")
+                        .small()
+                        .color(ThemeColors::egui_color(colors.muted)),
+                );
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
                     for rgb in self.highlighter.colors() {
-                        let (rect, r) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+                        let (rect, r) =
+                            ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
                         let fill = ThemeColors::egui_color(rgb);
                         ui.painter().rect_filled(rect, 6.0, fill);
                         let stroke = if r.hovered() {
@@ -4429,7 +4945,8 @@ impl Ketab {
                         } else {
                             egui::Stroke::new(1.0_f32, ThemeColors::with_alpha(colors.muted, 120))
                         };
-                        ui.painter().rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
+                        ui.painter()
+                            .rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Inside);
                         if r.on_hover_text(highlighter::hex_color(rgb)).clicked() {
                             self.apply_highlight_color(rgb);
                             ui.close_menu();
@@ -4443,7 +4960,11 @@ impl Ketab {
             }
             if !has_selection && self.context_highlight.is_none() {
                 ui.add_enabled(false, egui::Button::new("Drag over text to select"));
-                ui.label(egui::RichText::new("Then copy or highlight it here.").small().color(ThemeColors::egui_color(colors.muted)));
+                ui.label(
+                    egui::RichText::new("Then copy or highlight it here.")
+                        .small()
+                        .color(ThemeColors::egui_color(colors.muted)),
+                );
             }
         });
     }
@@ -4455,7 +4976,9 @@ impl Ketab {
         let pointer = ctx.input(|i| i.pointer.hover_pos()).filter(|_| hovered);
         let press_origin = ctx.input(|i| i.pointer.press_origin());
         let suppress = self.pointer_suppressed(view, press_origin);
-        let hit_hover = pointer.map(|p| self.overlay_hit(view, p)).unwrap_or(OverlayHit::None);
+        let hit_hover = pointer
+            .map(|p| self.overlay_hit(view, p))
+            .unwrap_or(OverlayHit::None);
         let hovers_overlay = hit_hover != OverlayHit::None;
         let mut wheel = 0.0f32;
         let mut pinch = 1.0f32;
@@ -4518,7 +5041,9 @@ impl Ketab {
             egui::CursorIcon::Grabbing
         } else if selecting {
             egui::CursorIcon::Text
-        } else if !self.drag_defaults_to_pan(ctx) && pointer.is_some_and(|p| self.pointer_over_text(view, p, ppp)) {
+        } else if !self.drag_defaults_to_pan(ctx)
+            && pointer.is_some_and(|p| self.pointer_over_text(view, p, ppp))
+        {
             egui::CursorIcon::Text
         } else if self.drag_defaults_to_pan(ctx) {
             egui::CursorIcon::Grab
@@ -4537,7 +5062,9 @@ impl Ketab {
         let pointer = ctx.input(|i| i.pointer.hover_pos()).filter(|_| hovered);
         let press_origin = ctx.input(|i| i.pointer.press_origin());
         let suppress = self.pointer_suppressed(view, press_origin);
-        let hit_hover = pointer.map(|p| self.overlay_hit(view, p)).unwrap_or(OverlayHit::None);
+        let hit_hover = pointer
+            .map(|p| self.overlay_hit(view, p))
+            .unwrap_or(OverlayHit::None);
         let hovers_overlay = hit_hover != OverlayHit::None;
         let mut wheel = 0.0f32;
         let mut pinch = 1.0f32;
@@ -4644,7 +5171,9 @@ impl Ketab {
             }
             let mut score = 0.0f32;
             for &(pw, ph) in &sides {
-                let s = ((cw - 10.0) / pw.max(1.0)).min((ch - 10.0) / ph.max(1.0)).max(0.0);
+                let s = ((cw - 10.0) / pw.max(1.0))
+                    .min((ch - 10.0) / ph.max(1.0))
+                    .max(0.0);
                 score += (pw * s) * (ph * s);
             }
             if score > best_score + 0.5 {
@@ -4659,35 +5188,58 @@ impl Ketab {
         let mut cells = Vec::with_capacity(n);
         let mut base = Vec::with_capacity(n);
         for row in 0..rows {
-            let row_items = if row == rows - 1 { n - (rows - 1) * cols } else { cols };
+            let row_items = if row == rows - 1 {
+                n - (rows - 1) * cols
+            } else {
+                cols
+            };
             let row_width = row_items as f32 * cw + (row_items.saturating_sub(1)) as f32 * gap;
             let row_left = inner.center().x - row_width * 0.5;
             for col in 0..row_items {
                 let i = row * cols + col;
                 let x = row_left + col as f32 * (cw + gap);
                 let y = inner.min.y + row as f32 * (ch + gap);
-                cells.push(egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(cw, ch)));
+                cells.push(egui::Rect::from_min_size(
+                    egui::pos2(x, y),
+                    egui::vec2(cw, ch),
+                ));
                 let (pw, ph) = sides[i];
-                let s = ((cw - 10.0) / pw.max(1.0)).min((ch - 10.0) / ph.max(1.0)).max(MIN_ZOOM);
+                let s = ((cw - 10.0) / pw.max(1.0))
+                    .min((ch - 10.0) / ph.max(1.0))
+                    .max(MIN_ZOOM);
                 base.push(s);
             }
         }
         let _ = cols;
-        Some(GridLayout { batch_start, cells, base })
+        Some(GridLayout {
+            batch_start,
+            cells,
+            base,
+        })
     }
 
     fn pane_at(&self, grid: &GridLayout, pos: egui::Pos2) -> Option<usize> {
         grid.cells.iter().position(|c| c.contains(pos))
     }
 
-    fn multi_input(&mut self, response: &egui::Response, view: egui::Rect, ctx: &egui::Context, grid: &GridLayout) {
+    fn multi_input(
+        &mut self,
+        response: &egui::Response,
+        view: egui::Rect,
+        ctx: &egui::Context,
+        grid: &GridLayout,
+    ) {
         let hovered = response.hovered();
         let pointer = ctx.input(|i| i.pointer.hover_pos());
         let press_origin = ctx.input(|i| i.pointer.press_origin());
         let suppress = self.pointer_suppressed(view, press_origin);
-        let hit_hover = pointer.map(|p| self.overlay_hit(view, p)).unwrap_or(OverlayHit::None);
+        let hit_hover = pointer
+            .map(|p| self.overlay_hit(view, p))
+            .unwrap_or(OverlayHit::None);
         let over_overlay = hit_hover != OverlayHit::None;
-        let hover_pane = pointer.filter(|_| hovered && !over_overlay).and_then(|p| self.pane_at(grid, p));
+        let hover_pane = pointer
+            .filter(|_| hovered && !over_overlay)
+            .and_then(|p| self.pane_at(grid, p));
         let mut wheel = 0.0f32;
         let mut pinch = 1.0f32;
         if hovered && !over_overlay && hover_pane.is_some() {
@@ -4710,14 +5262,24 @@ impl Ketab {
         }
         let ppp = ctx.pixels_per_point().max(0.1);
         if response.drag_started() && !suppress {
-            let start = press_origin.or(pointer).filter(|p| grid.cells.iter().any(|c| c.contains(*p)));
+            let start = press_origin
+                .or(pointer)
+                .filter(|p| grid.cells.iter().any(|c| c.contains(*p)));
             if let Some(pos) = start {
                 self.begin_drag_gesture(ctx, view, pos, ppp);
                 let touched = if self.drag_pan {
-                    press_origin.or(pointer).and_then(|p| self.pane_at(grid, p)).or(hover_pane)
+                    press_origin
+                        .or(pointer)
+                        .and_then(|p| self.pane_at(grid, p))
+                        .or(hover_pane)
                 } else {
                     match &self.selection_drag {
-                        Some(SelectionDrag::Pdf { page, .. }) if (*page >= grid.batch_start && *page < grid.batch_start + grid.cells.len()) => Some(*page - grid.batch_start),
+                        Some(SelectionDrag::Pdf { page, .. })
+                            if (*page >= grid.batch_start
+                                && *page < grid.batch_start + grid.cells.len()) =>
+                        {
+                            Some(*page - grid.batch_start)
+                        }
                         _ => None,
                     }
                 };
@@ -4740,7 +5302,10 @@ impl Ketab {
             } else if self.drag_pan {
                 let delta = response.drag_delta();
                 if delta.length_sq() > 0.0 {
-                    let idx = self.multi_drag_pane.or(hover_pane).unwrap_or_else(|| self.active_pane());
+                    let idx = self
+                        .multi_drag_pane
+                        .or(hover_pane)
+                        .unwrap_or_else(|| self.active_pane());
                     if idx < grid.cells.len() {
                         let scale = self.pane_effective_zoom(idx).max(1e-5);
                         self.pane_center[idx] -= egui::vec2(delta.x, delta.y) / scale;
@@ -4766,7 +5331,9 @@ impl Ketab {
                     OverlayHit::None if !suppress => {
                         if let Some(idx) = self.pane_at(grid, pos) {
                             let page = grid.batch_start + idx;
-                            if page < self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0) && page != self.page {
+                            if page < self.doc.as_ref().map(|d| d.page_count()).unwrap_or(0)
+                                && page != self.page
+                            {
                                 self.page = page;
                                 self.record_progress();
                             }
@@ -4823,13 +5390,18 @@ impl Ketab {
             egui::Order::Tooltip,
             egui::Id::new("ketab-window-dimmer"),
         ));
-        painter.rect_filled(ctx.screen_rect(), 0.0, egui::Color32::from_black_alpha(alpha));
+        painter.rect_filled(
+            ctx.screen_rect(),
+            0.0,
+            egui::Color32::from_black_alpha(alpha),
+        );
     }
 
     fn draw_viewer(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let previous_view = self.view_rect;
         let available = ui.available_rect_before_wrap();
-        let (view, response) = ui.allocate_exact_size(available.size(), egui::Sense::click_and_drag());
+        let (view, response) =
+            ui.allocate_exact_size(available.size(), egui::Sense::click_and_drag());
         self.view_rect = view;
         let colors = self.active_colors();
         let style = self.settings.render_style();
@@ -4864,7 +5436,12 @@ impl Ketab {
         // Toolbar capsules may request a measuring pass; only trust the final
         // pass's viewport when aligning a newly opened PDF.
         if self.pdf_open_at_top && !ctx.will_discard() {
-            if self.fit == Fit::Free && self.doc.as_ref().is_some_and(|d| d.kind == crate::book::Kind::Pdf) {
+            if self.fit == Fit::Free
+                && self
+                    .doc
+                    .as_ref()
+                    .is_some_and(|d| d.kind == crate::book::Kind::Pdf)
+            {
                 if self.pdf_open_top_view == Some(view.size()) {
                     // Second stable pass: the window has finished opening and
                     // any automatic first-frame resize has landed. Stop moving.
@@ -4888,7 +5465,8 @@ impl Ketab {
         }
 
         let had_view = self.view_size.x > 0.0 && self.view_size.y > 0.0;
-        let resized = (view.width() - self.view_size.x).abs() > 0.5 || (view.height() - self.view_size.y).abs() > 0.5;
+        let resized = (view.width() - self.view_size.x).abs() > 0.5
+            || (view.height() - self.view_size.y).abs() > 0.5;
         if resized {
             self.view_size = egui::vec2(view.width(), view.height());
         }
@@ -4919,7 +5497,11 @@ impl Ketab {
         // Thumb geometry from the state drawn last frame is used for overlay
         // hit testing before this frame's input is processed.
         self.scrubber_progress = self.view_progress(view);
-        let grid = if self.is_multi() { self.grid_layout(view) } else { None };
+        let grid = if self.is_multi() {
+            self.grid_layout(view)
+        } else {
+            None
+        };
         if let Some(g) = &grid {
             self.last_grid = Some(g.clone());
         } else if self.is_multi() {
@@ -4958,7 +5540,8 @@ impl Ketab {
             }
             for pane in self.flow_visible_panes(view, ppp) {
                 draw_panes.push((pane, q, allow));
-            }        } else if let Some(g) = &grid {
+            }
+        } else if let Some(g) = &grid {
             let batch_len = g.cells.len();
             for idx in 0..batch_len.min(8) {
                 let page = g.batch_start + idx;
@@ -5053,7 +5636,12 @@ impl Ketab {
         }
         if self.is_multi() {
             let pointer = ctx.input(|i| i.pointer.hover_pos());
-            let hovered = pointer.and_then(|p| draw_panes.iter().find(|(pane, _, _)| pane.clip.contains(p)).map(|(pane, _, _)| pane.page));
+            let hovered = pointer.and_then(|p| {
+                draw_panes
+                    .iter()
+                    .find(|(pane, _, _)| pane.clip.contains(p))
+                    .map(|(pane, _, _)| pane.page)
+            });
             self.paint_grid_chrome(&painter, &draw_panes, &colors, hovered);
         }
 
@@ -5062,13 +5650,29 @@ impl Ketab {
         // side of the viewer, keeping the reading surface uncluttered.
         let (left_nav, right_nav) = controls::nav_button_rects(view);
         let pointer_now = ctx.input(|i| i.pointer.hover_pos());
-        let hover_hit = pointer_now.map(|p| self.overlay_hit(view, p)).unwrap_or(OverlayHit::None);
+        let hover_hit = pointer_now
+            .map(|p| self.overlay_hit(view, p))
+            .unwrap_or(OverlayHit::None);
         let near = |rect: egui::Rect| Self::nav_proximity(rect, pointer_now);
         if hover_hit == OverlayHit::Prev || near(left_nav) {
-            controls::paint_nav_button(&painter, left_nav, false, hover_hit == OverlayHit::Prev, self.can_turn(-1), &colors);
+            controls::paint_nav_button(
+                &painter,
+                left_nav,
+                false,
+                hover_hit == OverlayHit::Prev,
+                self.can_turn(-1),
+                &colors,
+            );
         }
         if hover_hit == OverlayHit::Next || near(right_nav) {
-            controls::paint_nav_button(&painter, right_nav, true, hover_hit == OverlayHit::Next, self.can_turn(1), &colors);
+            controls::paint_nav_button(
+                &painter,
+                right_nav,
+                true,
+                hover_hit == OverlayHit::Next,
+                self.can_turn(1),
+                &colors,
+            );
         }
 
         // Page scrubber (optional, top-bar toggle).
@@ -5076,19 +5680,33 @@ impl Ketab {
         if self.settings.show_scrubber {
             let count = doc.page_count();
             let bubble = if self.is_flow() {
-                match self.flow_current_row().filter(|_| self.flow_state.as_ref().is_some_and(|st| st.layout.columns > 1)) {
+                match self.flow_current_row().filter(|_| {
+                    self.flow_state
+                        .as_ref()
+                        .is_some_and(|st| st.layout.columns > 1)
+                }) {
                     Some((row, rows, _)) => format!(
                         "View {} / {}  ·  source page {}",
                         row + 1,
                         rows,
                         self.page.min(count.saturating_sub(1)) + 1
                     ),
-                    None => format!("{}%  ·  page {}", (self.scrubber_progress * 100.0).round(), self.page.min(count.saturating_sub(1)) + 1),
+                    None => format!(
+                        "{}%  ·  page {}",
+                        (self.scrubber_progress * 100.0).round(),
+                        self.page.min(count.saturating_sub(1)) + 1
+                    ),
                 }
             } else {
-                format!("Page {} / {}", self.page.min(count.saturating_sub(1)) + 1, count.max(1))
+                format!(
+                    "Page {} / {}",
+                    self.page.min(count.saturating_sub(1)) + 1,
+                    count.max(1)
+                )
             };
-            let output = self.scrubber.show(ui, view, self.scrubber_progress, &bubble, &colors);
+            let output = self
+                .scrubber
+                .show(ui, view, self.scrubber_progress, &bubble, &colors);
             if output.changed {
                 self.apply_scrubber_progress(output.value, view, ctx);
                 self.scrubber_progress = self.view_progress(view);
@@ -5097,7 +5715,8 @@ impl Ketab {
 
         // Bound GPU texture memory with a least-recently-used eviction.
         if self.tiles.len() > self.tile_limit {
-            let mut keys: Vec<(TileKey, u64)> = self.tiles.iter().map(|(k, v)| (*k, v.used)).collect();
+            let mut keys: Vec<(TileKey, u64)> =
+                self.tiles.iter().map(|(k, v)| (*k, v.used)).collect();
             keys.sort_unstable_by_key(|(_, used)| *used);
             let drop_n = self.tiles.len().saturating_sub(self.tile_keep);
             for (key, _) in keys.into_iter().take(drop_n) {
@@ -5115,10 +5734,16 @@ impl Ketab {
                 if canvas.w == 0 || canvas.h == 0 {
                     continue;
                 }
-                let img = egui::ColorImage { size: [canvas.w, canvas.h], pixels: canvas.as_color32() };
+                let img = egui::ColorImage {
+                    size: [canvas.w, canvas.h],
+                    pixels: canvas.as_color32(),
+                };
                 let tex = ctx.load_texture("ketab-tile", img, egui::TextureOptions::LINEAR);
                 self.tick += 1;
-                let entry = TileEntry { tex, used: self.tick };
+                let entry = TileEntry {
+                    tex,
+                    used: self.tick,
+                };
                 self.tiles.insert(done.key, entry);
             }
         }
@@ -5135,7 +5760,13 @@ impl Ketab {
         p.rect_filled(pane.screen, 1.0, ThemeColors::egui_color(style.paper));
     }
 
-    fn visible_layer_tiles(&self, doc: &Arc<Document>, pane: &PagePane, q: u32, collect_missing: bool) -> Vec<LayerTile> {
+    fn visible_layer_tiles(
+        &self,
+        doc: &Arc<Document>,
+        pane: &PagePane,
+        q: u32,
+        collect_missing: bool,
+    ) -> Vec<LayerTile> {
         let (pw, ph) = doc.page_size(pane.page);
         let zoom = pane.zoom.max(1e-5);
         let dev = tiles::scale_of(q.max(1));
@@ -5170,23 +5801,44 @@ impl Ketab {
                 let y0 = ty as f32 * tile;
                 let x1 = (x0 + tile).min(page_w);
                 let y1 = (y0 + tile).min(page_h);
-                let key = TileKey { epoch: self.epoch, page: pane.page as u32, scale_q: q, tx: tx as u16, ty: ty as u16 };
+                let key = TileKey {
+                    epoch: self.epoch,
+                    page: pane.page as u32,
+                    scale_q: q,
+                    tx: tx as u16,
+                    ty: ty as u16,
+                };
                 let screen = egui::Rect::from_min_max(
-                    egui::pos2(pane.screen.min.x + (x0 / dev) * zoom, pane.screen.min.y + (y0 / dev) * zoom),
-                    egui::pos2(pane.screen.min.x + (x1 / dev) * zoom, pane.screen.min.y + (y1 / dev) * zoom),
+                    egui::pos2(
+                        pane.screen.min.x + (x0 / dev) * zoom,
+                        pane.screen.min.y + (y0 / dev) * zoom,
+                    ),
+                    egui::pos2(
+                        pane.screen.min.x + (x1 / dev) * zoom,
+                        pane.screen.min.y + (y1 / dev) * zoom,
+                    ),
                 );
                 let missing = if collect_missing && !self.tiles.contains_key(&key) {
                     Some(raster::Rect::new(x0 / dev, y0 / dev, x1 / dev, y1 / dev))
                 } else {
                     None
                 };
-                out.push(LayerTile { key, screen, missing });
+                out.push(LayerTile {
+                    key,
+                    screen,
+                    missing,
+                });
             }
         }
         out
     }
 
-    fn paint_layer_cached(&mut self, painter: &egui::Painter, pane: &PagePane, tiles: &[LayerTile]) {
+    fn paint_layer_cached(
+        &mut self,
+        painter: &egui::Painter,
+        pane: &PagePane,
+        tiles: &[LayerTile],
+    ) {
         for t in tiles {
             if let Some(entry) = self.tiles.get_mut(&t.key) {
                 self.tick += 1;
@@ -5220,7 +5872,9 @@ impl Ketab {
             let mut scales: Vec<u32> = self
                 .tiles
                 .keys()
-                .filter(|k| k.epoch == self.epoch && k.page == pane.page as u32 && k.scale_q != q_layer)
+                .filter(|k| {
+                    k.epoch == self.epoch && k.page == pane.page as u32 && k.scale_q != q_layer
+                })
                 .map(|k| k.scale_q)
                 .collect();
             scales.sort_unstable();
@@ -5308,7 +5962,13 @@ impl Ketab {
 
     /// Paint persistent user highlights above the page tiles and below search
     /// hits/selection, on every visible pane including Flow columns.
-    fn paint_user_highlights(&self, painter: &egui::Painter, doc: &Document, pane: &PagePane, colors: &ThemeColors) {
+    fn paint_user_highlights(
+        &self,
+        painter: &egui::Painter,
+        doc: &Document,
+        pane: &PagePane,
+        colors: &ThemeColors,
+    ) {
         let highlights = self.annotations.highlights(&self.doc_key);
         if highlights.is_empty() || pane.screen.width() <= 0.0 || pane.screen.height() <= 0.0 {
             return;
@@ -5323,7 +5983,12 @@ impl Ketab {
             let paint = |rect: egui::Rect| {
                 if rect.width() > 0.2 && rect.height() > 0.2 {
                     p.rect_filled(rect, 2.0, wash);
-                    p.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, rim), egui::StrokeKind::Inside);
+                    p.rect_stroke(
+                        rect,
+                        2.0,
+                        egui::Stroke::new(1.0_f32, rim),
+                        egui::StrokeKind::Inside,
+                    );
                 }
             };
             match (&h.anchor, doc.kind) {
@@ -5343,8 +6008,10 @@ impl Ketab {
                     if cw > 0.0 && ch > 0.0 {
                         for r in doc.epub_range_rects(pane.page, range) {
                             paint(egui::Rect::from_min_max(
-                                pane.screen.min + egui::vec2(r[0] / cw * size.x, r[1] / ch * size.y),
-                                pane.screen.min + egui::vec2(r[2] / cw * size.x, r[3] / ch * size.y),
+                                pane.screen.min
+                                    + egui::vec2(r[0] / cw * size.x, r[1] / ch * size.y),
+                                pane.screen.min
+                                    + egui::vec2(r[2] / cw * size.x, r[3] / ch * size.y),
                             ));
                         }
                     }
@@ -5364,11 +6031,20 @@ impl Ketab {
         let paint_rect = |rect: egui::Rect| {
             if rect.width() > 0.2 && rect.height() > 0.2 {
                 p.rect_filled(rect, 2.0, fill);
-                p.rect_stroke(rect, 2.0, egui::Stroke::new(1.0_f32, edge), egui::StrokeKind::Inside);
+                p.rect_stroke(
+                    rect,
+                    2.0,
+                    egui::Stroke::new(1.0_f32, edge),
+                    egui::StrokeKind::Inside,
+                );
             }
         };
         match self.selection.as_ref() {
-            Some(Selection::Pdf(sel)) if doc.kind == crate::book::Kind::Pdf && sel.page == pane.page && pane.page & FLOW_PAGE_BIT as usize == 0 => {
+            Some(Selection::Pdf(sel))
+                if doc.kind == crate::book::Kind::Pdf
+                    && sel.page == pane.page
+                    && pane.page & FLOW_PAGE_BIT as usize == 0 =>
+            {
                 for r in &sel.rects {
                     paint_rect(egui::Rect::from_min_max(
                         pane.screen.min + egui::vec2(r[0] * size.x, r[1] * size.y),
@@ -5398,9 +6074,14 @@ impl Ketab {
     }
 
     fn paint_page_markers(&self, painter: &egui::Painter, pane: &PagePane, colors: &ThemeColors) {
-        let Some(doc) = self.annotations.doc(&self.doc_key) else { return };
+        let Some(doc) = self.annotations.doc(&self.doc_key) else {
+            return;
+        };
         let bookmarked = doc.bookmarks.contains(&pane.page);
-        let has_note = doc.notes.get(&pane.page).is_some_and(|n| !n.trim().is_empty());
+        let has_note = doc
+            .notes
+            .get(&pane.page)
+            .is_some_and(|n| !n.trim().is_empty());
         if !bookmarked && !has_note {
             return;
         }
@@ -5430,19 +6111,33 @@ impl Ketab {
         if has_note {
             let rect = egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(17.0, 17.0));
             p.rect_filled(rect, 4.0, ThemeColors::egui_color(colors.card));
-            p.rect_stroke(rect, 4.0, egui::Stroke::new(1.0_f32, ThemeColors::egui_color(colors.accent)), egui::StrokeKind::Inside);
+            p.rect_stroke(
+                rect,
+                4.0,
+                egui::Stroke::new(1.0_f32, ThemeColors::egui_color(colors.accent)),
+                egui::StrokeKind::Inside,
+            );
             let ink = ThemeColors::egui_color(colors.text);
             for k in 0..3 {
                 let y = rect.min.y + 5.0 + k as f32 * 3.2;
                 p.line_segment(
-                    [egui::pos2(rect.min.x + 4.0, y), egui::pos2(rect.max.x - 4.0, y)],
+                    [
+                        egui::pos2(rect.min.x + 4.0, y),
+                        egui::pos2(rect.max.x - 4.0, y),
+                    ],
                     egui::Stroke::new(1.0_f32, ink),
                 );
             }
         }
     }
 
-    fn paint_grid_chrome(&self, painter: &egui::Painter, panes: &[(PagePane, u32, bool)], colors: &ThemeColors, hovered_page: Option<usize>) {
+    fn paint_grid_chrome(
+        &self,
+        painter: &egui::Painter,
+        panes: &[(PagePane, u32, bool)],
+        colors: &ThemeColors,
+        hovered_page: Option<usize>,
+    ) {
         let border = ThemeColors::with_alpha(colors.muted, 70);
         let accent = ThemeColors::egui_color(colors.accent);
         for (pane, _, _) in panes {
@@ -5457,14 +6152,27 @@ impl Ketab {
             };
             painter.rect_stroke(cell.shrink(2.0), 6.0, stroke, egui::StrokeKind::Inside);
             let label = format!("Page {}  ·  {:.0}%", pane.page + 1, pane.zoom * 100.0);
-            let galley = painter.layout_no_wrap(label, egui::FontId::proportional(11.0), ThemeColors::egui_color(colors.text));
+            let galley = painter.layout_no_wrap(
+                label,
+                egui::FontId::proportional(11.0),
+                ThemeColors::egui_color(colors.text),
+            );
             let badge = egui::Rect::from_min_size(
                 egui::pos2(cell.min.x + 8.0, cell.max.y - 8.0 - galley.size().y - 6.0),
                 egui::vec2(galley.size().x + 14.0, galley.size().y + 6.0),
             );
             painter.rect_filled(badge, 5.0, ThemeColors::with_alpha(colors.card, 225));
-            painter.rect_stroke(badge, 5.0, egui::Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
-            painter.galley(egui::pos2(badge.min.x + 7.0, badge.min.y + 3.0), galley, ThemeColors::egui_color(colors.text));
+            painter.rect_stroke(
+                badge,
+                5.0,
+                egui::Stroke::new(1.0_f32, border),
+                egui::StrokeKind::Inside,
+            );
+            painter.galley(
+                egui::pos2(badge.min.x + 7.0, badge.min.y + 3.0),
+                galley,
+                ThemeColors::egui_color(colors.text),
+            );
         }
     }
 
@@ -5478,7 +6186,10 @@ impl Ketab {
         let v = value.clamp(0.0, 1.0);
         if self.is_flow() {
             let view_rect = self.view_rect;
-            let info = self.flow_state.as_ref().map(|st| (st.layout.clone(), st.layout.rows.max(1)));
+            let info = self
+                .flow_state
+                .as_ref()
+                .map(|st| (st.layout.clone(), st.layout.rows.max(1)));
             if let Some((layout, rows)) = info {
                 if layout.columns > 1 {
                     let target = (v * rows.saturating_sub(1) as f32).round() as usize;
@@ -5538,7 +6249,10 @@ fn page_tile_rect(q: u32, tx: u16, ty: u16, pw: f32, ph: f32) -> Option<egui::Re
     if !(x1 > x0 && y1 > y0) {
         return None;
     }
-    Some(egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1)))
+    Some(egui::Rect::from_min_max(
+        egui::pos2(x0, y0),
+        egui::pos2(x1, y1),
+    ))
 }
 
 fn full_uv() -> egui::Rect {
@@ -5547,7 +6261,11 @@ fn full_uv() -> egui::Rect {
 
 /// Crop a textured rectangle to the visible part of the window. The UVs are
 /// cropped by the same fraction as the screen rectangle.
-fn crop_to_view(screen: egui::Rect, view: egui::Rect, uv: egui::Rect) -> Option<(egui::Rect, egui::Rect)> {
+fn crop_to_view(
+    screen: egui::Rect,
+    view: egui::Rect,
+    uv: egui::Rect,
+) -> Option<(egui::Rect, egui::Rect)> {
     if screen.width() <= 0.0 || screen.height() <= 0.0 {
         return None;
     }
@@ -5862,10 +6580,18 @@ impl Ketab {
         let mut act = SearchAct::None;
         egui::TopBottomPanel::top("ketab-search")
             .show_separator_line(false)
-            .frame(egui::Frame::NONE.fill(ThemeColors::egui_color(colors.chrome)).inner_margin(egui::Margin::symmetric(10, 5)))
+            .frame(
+                egui::Frame::NONE
+                    .fill(ThemeColors::egui_color(colors.chrome))
+                    .inner_margin(egui::Margin::symmetric(10, 5)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new("Find in document").color(ThemeColors::egui_color(colors.muted)).small());
+                    ui.label(
+                        egui::RichText::new("Find in document")
+                            .color(ThemeColors::egui_color(colors.muted))
+                            .small(),
+                    );
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.search_query)
                             .hint_text("Search text...")
@@ -5890,31 +6616,62 @@ impl Ketab {
                         act = if q.is_empty() {
                             SearchAct::None
                         } else if self.search_for == q && !self.search_hits.is_empty() {
-                            if shift { SearchAct::Prev } else { SearchAct::Next }
+                            if shift {
+                                SearchAct::Prev
+                            } else {
+                                SearchAct::Next
+                            }
                         } else {
                             SearchAct::Fresh
                         };
                     }
-                    if ui.button("Find").on_hover_text("Find all occurrences (Enter)").clicked() {
+                    if ui
+                        .button("Find")
+                        .on_hover_text("Find all occurrences (Enter)")
+                        .clicked()
+                    {
                         act = SearchAct::Fresh;
                     }
-                    if ui.button("Next").on_hover_text("Jump to the next match (Enter / F3)").clicked() {
+                    if ui
+                        .button("Next")
+                        .on_hover_text("Jump to the next match (Enter / F3)")
+                        .clicked()
+                    {
                         act = SearchAct::Next;
                     }
-                    if ui.button("Previous").on_hover_text("Jump to the previous match (Shift+Enter / Shift+F3)").clicked() {
+                    if ui
+                        .button("Previous")
+                        .on_hover_text("Jump to the previous match (Shift+Enter / Shift+F3)")
+                        .clicked()
+                    {
                         act = SearchAct::Prev;
                     }
-                    if ui.button("Close").on_hover_text("Close search (Esc)").clicked() {
+                    if ui
+                        .button("Close")
+                        .on_hover_text("Close search (Esc)")
+                        .clicked()
+                    {
                         act = SearchAct::Close;
                     }
                     if !self.search_for.is_empty() {
                         if self.search_hits.is_empty() {
-                            ui.label(egui::RichText::new("No matches").color(ThemeColors::egui_color(colors.muted)));
+                            ui.label(
+                                egui::RichText::new("No matches")
+                                    .color(ThemeColors::egui_color(colors.muted)),
+                            );
                         } else {
-                            ui.label(format!("{} of {}", self.search_index.min(self.search_hits.len() - 1) + 1, self.search_hits.len()));
+                            ui.label(format!(
+                                "{} of {}",
+                                self.search_index.min(self.search_hits.len() - 1) + 1,
+                                self.search_hits.len()
+                            ));
                         }
                     } else {
-                        ui.label(egui::RichText::new("Type a word or phrase, then press Enter").color(ThemeColors::egui_color(colors.muted)).small());
+                        ui.label(
+                            egui::RichText::new("Type a word or phrase, then press Enter")
+                                .color(ThemeColors::egui_color(colors.muted))
+                                .small(),
+                        );
                     }
                 });
             });
@@ -5968,7 +6725,9 @@ impl Ketab {
         if q.is_empty() {
             return false;
         }
-        let Some(doc) = self.doc.clone() else { return false };
+        let Some(doc) = self.doc.clone() else {
+            return false;
+        };
         if !doc.supports_search() {
             self.notify("Text search is available for EPUB and PDF documents.");
             return false;
@@ -6031,8 +6790,13 @@ impl Ketab {
         } else if self.is_scroll() {
             let view = self.view_rect;
             let (_, ph) = self.page_size_of(page);
-            let cy = hit.rects.first().map(|r| (r[1] + r[3]) * 0.5).unwrap_or(ph * 0.5);
-            let top = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom + page as f32 * SCROLL_GAP;
+            let cy = hit
+                .rects
+                .first()
+                .map(|r| (r[1] + r[3]) * 0.5)
+                .unwrap_or(ph * 0.5);
+            let top = self.page_tops.get(page).copied().unwrap_or(0.0) * self.zoom
+                + page as f32 * SCROLL_GAP;
             let max = (self.scroll_total() - view.height()).max(0.0);
             self.scroll_y = (top + cy * self.zoom - view.height() * 0.5).clamp(0.0, max);
             self.clamp_scroll(view);
@@ -6047,9 +6811,21 @@ impl Ketab {
                 let z = self.zoom.max(1e-5);
                 let vis_w = view.width() / z;
                 let vis_h = view.height() / z;
-                let (hit_x, hit_y) = hit.rects.first().map(|r| ((r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5)).unwrap_or((pw * 0.5, ph * 0.5));
-                let x = if pw <= vis_w { pw * 0.5 } else { hit_x.clamp(vis_w * 0.5, pw - vis_w * 0.5) };
-                let y = if ph <= vis_h { ph * 0.5 } else { hit_y.clamp(vis_h * 0.5, ph - vis_h * 0.5) };
+                let (hit_x, hit_y) = hit
+                    .rects
+                    .first()
+                    .map(|r| ((r[0] + r[2]) * 0.5, (r[1] + r[3]) * 0.5))
+                    .unwrap_or((pw * 0.5, ph * 0.5));
+                let x = if pw <= vis_w {
+                    pw * 0.5
+                } else {
+                    hit_x.clamp(vis_w * 0.5, pw - vis_w * 0.5)
+                };
+                let y = if ph <= vis_h {
+                    ph * 0.5
+                } else {
+                    hit_y.clamp(vis_h * 0.5, ph - vis_h * 0.5)
+                };
                 self.center = egui::vec2(x, y);
                 self.slot.note_interaction(ctx);
                 self.clamp_pan(view);
@@ -6081,7 +6857,12 @@ impl Ketab {
         if hits.is_empty() {
             return;
         }
-        let idx = hits.iter().enumerate().min_by_key(|(_, h)| h.page.abs_diff(old_page)).map(|(i, _)| i).unwrap_or(0);
+        let idx = hits
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, h)| h.page.abs_diff(old_page))
+            .map(|(i, _)| i)
+            .unwrap_or(0);
         self.search_hits = hits;
         self.search_index = idx;
         self.jump_to_current_hit(ctx);
@@ -6231,7 +7012,10 @@ impl Ketab {
         let mut chosen: Option<PathBuf> = None;
         egui::Window::new("Open a book")
             .open(&mut open)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, crate::title_bar::TITLE_BAR_HEIGHT * 0.5])
+            .anchor(
+                egui::Align2::CENTER_CENTER,
+                [0.0, crate::title_bar::TITLE_BAR_HEIGHT * 0.5],
+            )
             .fixed_size(size)
             .resizable(false)
             .movable(true)
@@ -6255,10 +7039,17 @@ impl Ketab {
                         .allocate_ui_with_layout(
                             egui::vec2(edit_w, 24.0),
                             egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| ui.add(egui::TextEdit::singleline(&mut self.browser.path_text).desired_width(edit_w)),
+                            |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut self.browser.path_text)
+                                        .desired_width(edit_w),
+                                )
+                            },
                         )
                         .inner;
-                    if ui.add_sized([go_w, 24.0], egui::Button::new("Go")).clicked()
+                    if ui
+                        .add_sized([go_w, 24.0], egui::Button::new("Go"))
+                        .clicked()
                         || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     {
                         let p = PathBuf::from(self.browser.path_text.trim());
@@ -6273,12 +7064,19 @@ impl Ketab {
                     }
                 });
                 ui.horizontal(|ui| {
-                    if ui.checkbox(&mut self.browser.show_all, "Show all files").changed() {
+                    if ui
+                        .checkbox(&mut self.browser.show_all, "Show all files")
+                        .changed()
+                    {
                         self.browser.needs_refresh = true;
                     }
                     ui.add(
-                        egui::Label::new(egui::RichText::new(self.browser.dir.display().to_string()).color(ThemeColors::egui_color(colors.muted)).small())
-                            .truncate(),
+                        egui::Label::new(
+                            egui::RichText::new(self.browser.dir.display().to_string())
+                                .color(ThemeColors::egui_color(colors.muted))
+                                .small(),
+                        )
+                        .truncate(),
                     );
                 });
                 ui.separator();
@@ -6289,25 +7087,32 @@ impl Ketab {
                     ui.colored_label(ui.visuals().error_fg_color, err);
                 }
                 let list_h = ui.available_height().max(60.0);
-                egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
-                    let entries = self.browser.entries.clone();
-                    for (path, is_dir, size) in entries {
-                        let name = crate::util::file_name(&path);
-                        let label = if is_dir { format!("[DIR]  {name}") } else { format!("{name}    {}", crate::util::human_bytes(size)) };
-                        let resp = ui.selectable_label(false, label);
-                        if resp.clicked() && is_dir {
-                            self.browser.dir = path.clone();
-                            self.browser.path_text = path.display().to_string();
-                            self.browser.needs_refresh = true;
+                egui::ScrollArea::vertical()
+                    .max_height(list_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let entries = self.browser.entries.clone();
+                        for (path, is_dir, size) in entries {
+                            let name = crate::util::file_name(&path);
+                            let label = if is_dir {
+                                format!("[DIR]  {name}")
+                            } else {
+                                format!("{name}    {}", crate::util::human_bytes(size))
+                            };
+                            let resp = ui.selectable_label(false, label);
+                            if resp.clicked() && is_dir {
+                                self.browser.dir = path.clone();
+                                self.browser.path_text = path.display().to_string();
+                                self.browser.needs_refresh = true;
+                            }
+                            if resp.double_clicked() && !is_dir {
+                                chosen = Some(path.clone());
+                            }
+                            if resp.clicked() && !is_dir {
+                                self.browser.path_text = path.display().to_string();
+                            }
                         }
-                        if resp.double_clicked() && !is_dir {
-                            chosen = Some(path.clone());
-                        }
-                        if resp.clicked() && !is_dir {
-                            self.browser.path_text = path.display().to_string();
-                        }
-                    }
-                });
+                    });
             });
         if !open {
             self.show_browser = false;
@@ -6352,7 +7157,11 @@ impl Ketab {
         }
         let colors = self.active_colors();
         let flow_width_before = self.settings.flow_width;
-        let top_inset = if Self::is_fullscreen(ctx) { 0.0 } else { crate::title_bar::TITLE_BAR_HEIGHT };
+        let top_inset = if Self::is_fullscreen(ctx) {
+            0.0
+        } else {
+            crate::title_bar::TITLE_BAR_HEIGHT
+        };
         self.text_settings_ui.set_top_inset(top_inset);
         let outcome: TextSettingsOutcome = self.text_settings_ui.show(
             ctx,
@@ -6390,24 +7199,37 @@ impl Ketab {
         if !self.show_highlighter {
             return;
         }
-        if self.mode != AppMode::Reader || !self.doc.as_ref().is_some_and(|d| d.supports_text_selection()) {
+        if self.mode != AppMode::Reader
+            || !self
+                .doc
+                .as_ref()
+                .is_some_and(|d| d.supports_text_selection())
+        {
             self.show_highlighter = false;
             return;
         }
         let colors = self.active_colors();
         let selected = self.selection.as_ref().map(|s| s.text().to_owned());
-        let top_inset = if Self::is_fullscreen(ctx) { 0.0 } else { crate::title_bar::TITLE_BAR_HEIGHT };
+        let top_inset = if Self::is_fullscreen(ctx) {
+            0.0
+        } else {
+            crate::title_bar::TITLE_BAR_HEIGHT
+        };
         // Sit below the real (possibly wrapped) toolbar; when collapsed, sit
         // below the floating restore button instead of covering it. On very
         // short windows pull the card up just enough to remain fully visible.
         let desired = if self.top_collapsed {
             top_inset + 52.0
         } else {
-            self.top_ui_bottom.max(top_inset + crate::title_bar::TITLE_BAR_HEIGHT) + 8.0
+            self.top_ui_bottom
+                .max(top_inset + crate::title_bar::TITLE_BAR_HEIGHT)
+                + 8.0
         };
         let max_y = (ctx.screen_rect().bottom() - 250.0).max(top_inset + 44.0);
         let anchor_y = desired.min(max_y);
-        let outcome = self.highlighter.show(ctx, &colors, selected.as_deref(), anchor_y);
+        let outcome = self
+            .highlighter
+            .show(ctx, &colors, selected.as_deref(), anchor_y);
         if let Some(rgb) = outcome.chosen {
             self.highlighter.select(rgb);
             if self.selection.is_some() {
@@ -6428,13 +7250,26 @@ impl Ketab {
         }
         let colors = self.active_colors();
         let mut restore = false;
-        let top_inset = if Self::is_fullscreen(ctx) { 0.0 } else { crate::title_bar::TITLE_BAR_HEIGHT };
+        let top_inset = if Self::is_fullscreen(ctx) {
+            0.0
+        } else {
+            crate::title_bar::TITLE_BAR_HEIGHT
+        };
         egui::Area::new(egui::Id::new("ketab-restore-toolbar"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-10.0, top_inset + 10.0))
             .show(ctx, |ui| {
                 ui_kit::group(ui, &colors, |ui| {
-                    if ui_kit::icon_button(ui, Icon::CollapseDown, "Show toolbar (Esc)", false, true, &colors).clicked() {
+                    if ui_kit::icon_button(
+                        ui,
+                        Icon::CollapseDown,
+                        "Show toolbar (Esc)",
+                        false,
+                        true,
+                        &colors,
+                    )
+                    .clicked()
+                    {
                         restore = true;
                     }
                 });
@@ -6544,7 +7379,11 @@ impl Ketab {
             self.show_highlighter = !self.show_highlighter;
         }
         if k(egui::Key::C) {
-            let to_scroll = if self.is_multi() || self.is_flow() { true } else { !self.scroll };
+            let to_scroll = if self.is_multi() || self.is_flow() {
+                true
+            } else {
+                !self.scroll
+            };
             self.set_view_mode(to_scroll, ctx);
         }
         if self.is_flow() {
@@ -6673,7 +7512,8 @@ impl Ketab {
         crate::title_bar::show(ctx, &title_colors, &bar_title);
 
         // Drag and drop anywhere in the window opens the first dropped file.
-        let dropped: Option<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()));
+        let dropped: Option<PathBuf> =
+            ctx.input(|i| i.raw.dropped_files.iter().find_map(|f| f.path.clone()));
         if let Some(path) = dropped {
             self.open_path(&path);
         }
@@ -6697,7 +7537,9 @@ impl Ketab {
             if since >= min_wait {
                 self.apply_typography(ctx);
             } else {
-                let wait = min_wait.saturating_sub(since).max(Duration::from_millis(30));
+                let wait = min_wait
+                    .saturating_sub(since)
+                    .max(Duration::from_millis(30));
                 ctx.request_repaint_after(wait);
             }
         }
@@ -6708,7 +7550,11 @@ impl Ketab {
         if !self.top_collapsed {
             self.top_bar(ctx);
         }
-        if !self.top_collapsed && self.mode == AppMode::Reader && self.show_search && self.doc.is_some() {
+        if !self.top_collapsed
+            && self.mode == AppMode::Reader
+            && self.show_search
+            && self.doc.is_some()
+        {
             self.search_bar(ctx);
         }
         if !ctx.will_discard() {
@@ -6746,25 +7592,26 @@ impl Ketab {
         let mut library_actions: Vec<LibraryAction> = Vec::new();
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(ThemeColors::egui_color(colors.app_bg)))
-            .show(ctx, |ui| {
-                match self.mode {
-                    AppMode::Reader => self.draw_viewer(ui, ctx),
-                    AppMode::Library => {
-                        if self.settings.library_enabled {
-                            if self.library.is_none() {
-                                self.library = Some(Library::load_from(&self.data_dir));
-                            }
-                            if self.library.is_some() {
-                                let can_return = self.doc.is_some();
-                                library_actions = self
-                                    .library_ui
-                                    .show(ui, self.library.as_mut().unwrap(), &colors, can_return);
-                            } else {
-                                self.library_onboarding(ui, &colors);
-                            }
+            .show(ctx, |ui| match self.mode {
+                AppMode::Reader => self.draw_viewer(ui, ctx),
+                AppMode::Library => {
+                    if self.settings.library_enabled {
+                        if self.library.is_none() {
+                            self.library = Some(Library::load_from(&self.data_dir));
+                        }
+                        if self.library.is_some() {
+                            let can_return = self.doc.is_some();
+                            library_actions = self.library_ui.show(
+                                ui,
+                                self.library.as_mut().unwrap(),
+                                &colors,
+                                can_return,
+                            );
                         } else {
                             self.library_onboarding(ui, &colors);
                         }
+                    } else {
+                        self.library_onboarding(ui, &colors);
                     }
                 }
             });
@@ -6902,7 +7749,9 @@ mod tests {
 
     #[test]
     fn device_scale_quantization_is_exact_enough() {
-        for d in [0.15f32, 0.37, 0.556, 0.8, 1.0, 1.0694, 1.142, 1.25, 2.0, 7.9] {
+        for d in [
+            0.15f32, 0.37, 0.556, 0.8, 1.0, 1.0694, 1.142, 1.25, 2.0, 7.9,
+        ] {
             let back = tiles::scale_of(tiles::quantize(d));
             assert!((back - d).abs() / d < 5e-5, "scale {d} -> {back}");
             // Even 64 tiles away the cumulative drift stays far below 0.2 px.
@@ -6925,7 +7774,10 @@ mod tests {
         let (q, allow, switched) = slot.settle(2048, t0 + Duration::from_millis(200), &ctx);
         assert_eq!((q, allow, switched), (2048, true, true));
         // Staying at the target is stable.
-        assert_eq!(slot.settle(2048, t0 + Duration::from_millis(220), &ctx), (2048, true, false));
+        assert_eq!(
+            slot.settle(2048, t0 + Duration::from_millis(220), &ctx),
+            (2048, true, false)
+        );
     }
 
     #[test]
@@ -6936,7 +7788,10 @@ mod tests {
         let view = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 700.0));
         app.view_rect = view;
         app.apply_zoom_field(1.37, view, &ctx);
-        assert!((app.current_zoom_display() - 1.37).abs() < 1e-5, "edited zoom should be exact");
+        assert!(
+            (app.current_zoom_display() - 1.37).abs() < 1e-5,
+            "edited zoom should be exact"
+        );
         assert_eq!(app.fit, Fit::Free);
         app.apply_zoom_field(0.001, view, &ctx);
         assert!((app.current_zoom_display() - MIN_ZOOM).abs() < 1e-6);
@@ -6990,7 +7845,11 @@ mod tests {
             app.scroll_to_page(i);
             app.clamp_scroll(view);
             let under_centre = app.scroll_anchor(view.center(), view).map(|(p, _)| p);
-            assert_eq!(under_centre, Some(i), "page {i} should sit under the viewport centre");
+            assert_eq!(
+                under_centre,
+                Some(i),
+                "page {i} should sit under the viewport centre"
+            );
         }
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
@@ -7007,13 +7866,18 @@ mod tests {
         app.scroll_to_page(1);
         app.clamp_scroll(view);
         let anchor = view.center();
-        let before = app.scroll_anchor(anchor, view).expect("anchor before reset");
+        let before = app
+            .scroll_anchor(anchor, view)
+            .expect("anchor before reset");
         assert_eq!(before.0, 1, "test must start on page 2, not the first page");
         // Equivalent to a double-click in scroll mode.
         app.set_fit(Fit::Width, view, Some(anchor), &ctx);
         let after = app.scroll_anchor(anchor, view).expect("anchor after reset");
         assert_eq!(after.0, before.0, "reset must not jump to another page");
-        assert!((after.1 - before.1).abs() < 0.01, "page point under cursor should stay put: {before:?} -> {after:?}");
+        assert!(
+            (after.1 - before.1).abs() < 0.01,
+            "page point under cursor should stay put: {before:?} -> {after:?}"
+        );
         assert!(app.scroll_y > 0.0, "view must not jump back to the top");
         assert!((app.zoom - ((view.width() - 8.0) / app.page_size().0)).abs() < 1e-4);
         let _ = std::fs::remove_dir_all(&app.data_dir);
@@ -7038,25 +7902,51 @@ mod tests {
         app.refresh_current_page(view);
         let before_page = app.page;
         let pos = view.center();
-        let before = app.scroll_anchor(pos, view).expect("passage under viewport centre");
-        assert_eq!(before.0, before_page, "status page should match the passage at the centre");
+        let before = app
+            .scroll_anchor(pos, view)
+            .expect("passage under viewport centre");
+        assert_eq!(
+            before.0, before_page,
+            "status page should match the passage at the centre"
+        );
         assert_eq!(before_page, deep_page, "test must start deep in the book");
 
         // The top-bar zoom-out button: 73% -> 58.4%, anchored at viewport centre.
         app.scale_zoom(1.0 / 1.25, view, &ctx);
-        assert!((app.zoom - 0.584).abs() < 0.002, "zoom should decrease to ~58%, got {}", app.zoom);
-        let after = app.scroll_anchor(pos, view).expect("passage after zoom out");
-        assert_eq!(after.0, before_page, "zoom out must not jump to a later page");
-        assert!((after.1 - before.1).abs() < 0.002, "same passage must stay under centre: {before:?} -> {after:?}");
-        assert_eq!(app.page, before_page, "status page must stay on the passage being read");
+        assert!(
+            (app.zoom - 0.584).abs() < 0.002,
+            "zoom should decrease to ~58%, got {}",
+            app.zoom
+        );
+        let after = app
+            .scroll_anchor(pos, view)
+            .expect("passage after zoom out");
+        assert_eq!(
+            after.0, before_page,
+            "zoom out must not jump to a later page"
+        );
+        assert!(
+            (after.1 - before.1).abs() < 0.002,
+            "same passage must stay under centre: {before:?} -> {after:?}"
+        );
+        assert_eq!(
+            app.page, before_page,
+            "status page must stay on the passage being read"
+        );
 
         // Editable zoom field: 73% -> 58% anchored the same way.
         app.scroll_set_zoom(0.73, Some(pos), view);
         let at73 = app.scroll_anchor(pos, view).unwrap();
         app.apply_zoom_field(0.58, view, &ctx);
         let at58 = app.scroll_anchor(pos, view).unwrap();
-        assert_eq!(at58.0, at73.0, "typing 58% from 73% must keep the same page");
-        assert!((at58.1 - at73.1).abs() < 0.002, "typed zoom must keep the passage fixed");
+        assert_eq!(
+            at58.0, at73.0,
+            "typing 58% from 73% must keep the same page"
+        );
+        assert!(
+            (at58.1 - at73.1).abs() < 0.002,
+            "typed zoom must keep the passage fixed"
+        );
         assert_eq!(app.page, at73.0);
 
         // Zoom in again from 58% -> 73% also stays on the passage.
@@ -7122,7 +8012,10 @@ mod tests {
         let base1 = app.pane_base_zoom(1);
         app.zoom_pane_by(0, 2.0, Some(app.pane_cell(0).center()), &ctx);
         assert!((app.pane_zoom[0] - 2.0).abs() < 1e-5);
-        assert!((app.pane_zoom[1] - 1.0).abs() < 1e-5, "other panes must keep their own zoom");
+        assert!(
+            (app.pane_zoom[1] - 1.0).abs() < 1e-5,
+            "other panes must keep their own zoom"
+        );
         assert!((app.pane_effective_zoom(0) - base0 * 2.0).abs() < 1e-4);
         app.zoom_pane_by(1, 1.5, None, &ctx);
         assert!((app.pane_zoom[1] - 1.5).abs() < 1e-5);
@@ -7147,7 +8040,12 @@ mod tests {
         assert!(total >= 2);
         app.jump_to_current_hit(&ctx);
         assert_eq!(app.search_index, 0);
-        assert_eq!(app.page, app.search_hits[0].page.min(app.doc.as_ref().unwrap().page_count() - 1));
+        assert_eq!(
+            app.page,
+            app.search_hits[0]
+                .page
+                .min(app.doc.as_ref().unwrap().page_count() - 1)
+        );
         app.step_search(1, &ctx);
         assert_eq!(app.search_index, 1);
         app.step_search(-1, &ctx);
@@ -7165,11 +8063,17 @@ mod tests {
         let mut x = 0.0f32;
         for tx in 0..cols {
             let b = page_tile_rect(tiles::quantize(1.0), tx, 0, page_w, page_h).unwrap();
-            assert!((b.min.x - x).abs() < 0.01, "tile {tx} must start where the previous ended");
+            assert!(
+                (b.min.x - x).abs() < 0.01,
+                "tile {tx} must start where the previous ended"
+            );
             assert!(b.min.y == 0.0 && b.max.y > 0.0 && b.max.y <= page_h + 0.01);
             x = b.max.x;
         }
-        assert!((x - page_w).abs() < 0.01, "last tile must reach the page edge");
+        assert!(
+            (x - page_w).abs() < 0.01,
+            "last tile must reach the page edge"
+        );
     }
 
     #[test]
@@ -7189,8 +8093,14 @@ mod tests {
         app.clamp_scroll(view);
         app.refresh_current_page(view);
         let pointer = egui::pos2(450.0, 350.0);
-        let before = app.scroll_anchor(pointer, view).expect("anchor deep in the book");
-        assert!(before.0 >= 4, "test must not start near page one: {:?}", before);
+        let before = app
+            .scroll_anchor(pointer, view)
+            .expect("anchor deep in the book");
+        assert!(
+            before.0 >= 4,
+            "test must not start near page one: {:?}",
+            before
+        );
 
         let press = egui::Event::PointerButton {
             pos: pointer,
@@ -7213,7 +8123,8 @@ mod tests {
             };
             let _ = ctx.run(raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
-                    let (rect, response) = ui.allocate_exact_size(view.size(), egui::Sense::click_and_drag());
+                    let (rect, response) =
+                        ui.allocate_exact_size(view.size(), egui::Sense::click_and_drag());
                     app.scroll_input(&response, rect, ctx);
                 });
             });
@@ -7227,13 +8138,30 @@ mod tests {
         run(vec![release], 1.24);
         run(vec![], 1.30);
 
-        assert_eq!(app.fit, Fit::Width, "rapid clicks must trigger the fit-width reset");
+        assert_eq!(
+            app.fit,
+            Fit::Width,
+            "rapid clicks must trigger the fit-width reset"
+        );
         let fitted = (view.width() - 8.0) / app.page_size().0;
-        assert!((app.zoom - fitted).abs() < 0.01, "zoom should reset to fit width: {} vs {}", app.zoom, fitted);
-        assert!(app.scroll_y > 0.0, "scroll offset must never reset to the top");
-        let after = app.scroll_anchor(pointer, view).expect("anchor after reset");
+        assert!(
+            (app.zoom - fitted).abs() < 0.01,
+            "zoom should reset to fit width: {} vs {}",
+            app.zoom,
+            fitted
+        );
+        assert!(
+            app.scroll_y > 0.0,
+            "scroll offset must never reset to the top"
+        );
+        let after = app
+            .scroll_anchor(pointer, view)
+            .expect("anchor after reset");
         assert_eq!(after.0, before.0, "the page under the cursor must stay put");
-        assert!((after.1 - before.1).abs() < 0.02, "reading point must stay put: {before:?} -> {after:?}");
+        assert!(
+            (after.1 - before.1).abs() < 0.02,
+            "reading point must stay put: {before:?} -> {after:?}"
+        );
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -7245,7 +8173,11 @@ mod tests {
         assert!(low_tiles < bal_tiles && bal_tiles < high_tiles);
         assert!(low_keep < bal_keep);
         assert_eq!(low_tiles, 96, "low-memory tile budget stays around 25 MB");
-        assert_eq!(worker_count(EffPerf::Low), 1, "low-memory mode leaves CPU for the UI");
+        assert_eq!(
+            worker_count(EffPerf::Low),
+            1,
+            "low-memory mode leaves CPU for the UI"
+        );
     }
 
     #[test]
@@ -7261,12 +8193,18 @@ mod tests {
         app.settings.font.paragraph_spacing = 10.0;
         app.apply_typography(&ctx);
         let new_count = app.doc.as_ref().unwrap().page_count();
-        assert!(new_count > old_count, "larger text should need more pages: {old_count} -> {new_count}");
+        assert!(
+            new_count > old_count,
+            "larger text should need more pages: {old_count} -> {new_count}"
+        );
         assert!((app.epub_style.font_size - 40.0).abs() < 1e-6);
         assert!((app.epub_style.line_spacing - 1.8).abs() < 1e-6);
         assert!((app.epub_style.letter_spacing - 0.4).abs() < 1e-6);
         let ratio = app.page as f32 / (new_count.saturating_sub(1)) as f32;
-        assert!((ratio - 0.5).abs() < 0.08, "reading position should stay near the middle, got {ratio}");
+        assert!(
+            (ratio - 0.5).abs() < 0.08,
+            "reading position should stay near the middle, got {ratio}"
+        );
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -7303,19 +8241,38 @@ mod tests {
         let layout_before = app.doc.clone().unwrap();
         app.settings.text_contrast = 50;
         app.sync_theme(&ctx);
-        assert!(app.epoch > before, "a contrast-only edit must regenerate cached tiles");
+        assert!(
+            app.epoch > before,
+            "a contrast-only edit must regenerate cached tiles"
+        );
         assert_eq!(app.applied_style, app.settings.render_style());
-        assert_eq!(app.applied_theme, theme_before, "the chrome theme itself did not change");
-        assert_eq!(app.settings.colors(), ThemeColors::preset(crate::theme::ThemePreset::Day));
-        assert_eq!(app.doc.as_ref().unwrap().page_count(), pages_before, "contrast is rendering-only, never a reflow");
+        assert_eq!(
+            app.applied_theme, theme_before,
+            "the chrome theme itself did not change"
+        );
+        assert_eq!(
+            app.settings.colors(),
+            ThemeColors::preset(crate::theme::ThemePreset::Day)
+        );
+        assert_eq!(
+            app.doc.as_ref().unwrap().page_count(),
+            pages_before,
+            "contrast is rendering-only, never a reflow"
+        );
         assert!(Arc::ptr_eq(&layout_before, app.doc.as_ref().unwrap()));
         let stable = app.epoch;
         app.sync_theme(&ctx);
-        assert_eq!(app.epoch, stable, "identical contrast must not invalidate twice");
+        assert_eq!(
+            app.epoch, stable,
+            "identical contrast must not invalidate twice"
+        );
         // Dimming is a paint overlay and needs no tile work.
         app.settings.dim_percent = 40;
         app.sync_theme(&ctx);
-        assert_eq!(app.epoch, stable, "dimmer alone must never clear rendered tiles");
+        assert_eq!(
+            app.epoch, stable,
+            "dimmer alone must never clear rendered tiles"
+        );
         // Raising to pure-black ink at full strength invalidates once more.
         app.settings.text_contrast = 100;
         app.sync_theme(&ctx);
@@ -7340,7 +8297,10 @@ mod tests {
     fn flow_world_at_screen(app: &Ketab, view: egui::Rect, point: egui::Pos2) -> (f32, f32) {
         let st = app.flow_state.as_ref().expect("flow state");
         let z = app.zoom.max(1e-5);
-        (st.camera_x + (point.x - view.min.x) / z, st.camera_y + (point.y - view.min.y) / z)
+        (
+            st.camera_x + (point.x - view.min.x) / z,
+            st.camera_y + (point.y - view.min.y) / z,
+        )
     }
 
     fn flow_ptr(app: &Ketab) -> usize {
@@ -7373,7 +8333,10 @@ mod tests {
             view.min.x + (world_x - st.camera_x) * z,
             view.min.y + (world_y - st.camera_y) * z,
         );
-        Some(egui::Rect::from_min_size(min, egui::vec2(layout.col_w * z, pos.height.max(1.0) * z)))
+        Some(egui::Rect::from_min_size(
+            min,
+            egui::vec2(layout.col_w * z, pos.height.max(1.0) * z),
+        ))
     }
 
     /// True when two Flow layouts differ in pagination or in at least one
@@ -7392,7 +8355,9 @@ mod tests {
             let b = after.locate_word(word);
             match (a, b) {
                 (Some(a), Some(b)) => {
-                    a.column != b.column || (a.y - b.y).abs() > 0.01 || (a.height - b.height).abs() > 0.01
+                    a.column != b.column
+                        || (a.y - b.y).abs() > 0.01
+                        || (a.height - b.height).abs() > 0.01
                 }
                 (None, None) => false,
                 _ => true,
@@ -7408,13 +8373,25 @@ mod tests {
         assert!(app.is_flow() && !app.is_multi() && !app.is_scroll());
         let st = app.flow_state.as_ref().expect("flow layout built");
         assert_eq!(st.layout.columns, 1);
-        assert_eq!(st.layout.rows, st.layout.column_count, "one column per row in single-column Flow");
-        assert!(st.layout.column_count > 3, "fixture book creates several screen blocks");
+        assert_eq!(
+            st.layout.rows, st.layout.column_count,
+            "one column per row in single-column Flow"
+        );
+        assert!(
+            st.layout.column_count > 3,
+            "fixture book creates several screen blocks"
+        );
         assert!(st.layout.total_words > 500);
         assert!((st.fit_zoom - FLOW_DEFAULT_ZOOM_SINGLE).abs() < 0.01);
-        assert!((app.zoom - st.fit_zoom).abs() < 1e-5, "initial camera is fitted");
+        assert!(
+            (app.zoom - st.fit_zoom).abs() < 1e-5,
+            "initial camera is fitted"
+        );
         let doc = app.doc.clone().unwrap();
-        assert!(doc.current_flow_layout().is_some(), "layout is published for worker tiles");
+        assert!(
+            doc.current_flow_layout().is_some(),
+            "layout is published for worker tiles"
+        );
         let (col_w, col_h) = (st.layout.col_w, st.layout.col_h);
         let single_column_count = st.layout.column_count;
         let single_layout = st.layout.clone();
@@ -7427,7 +8404,10 @@ mod tests {
             (col_h * 0.35) as usize,
             RenderStyle::default(),
         );
-        assert!(c.px.iter().any(|&p| p != u32::MAX), "flow column tile must contain rendered content");
+        assert!(
+            c.px.iter().any(|&p| p != u32::MAX),
+            "flow column tile must contain rendered content"
+        );
 
         // The bottom-right dial controls parallel columns in Flow mode.
         app.set_flow_columns(3, &ctx);
@@ -7435,8 +8415,14 @@ mod tests {
         assert_eq!(st3.layout.columns, 3);
         assert_eq!(st3.layout.rows, st3.layout.column_count.div_ceil(3));
         assert_eq!(app.settings.flow_columns, 3);
-        assert_eq!(app.settings.pages_per_view, 1, "Flow columns must not silently enable the page grid");
-        assert!(!Arc::ptr_eq(&st3.layout, &single_layout), "column change builds a new layout while the old one is alive");
+        assert_eq!(
+            app.settings.pages_per_view, 1,
+            "Flow columns must not silently enable the page grid"
+        );
+        assert!(
+            !Arc::ptr_eq(&st3.layout, &single_layout),
+            "column change builds a new layout while the old one is alive"
+        );
         // More narrow parallel columns than a single full-width column; a
         // non-custom column change starts at the new fitted scale.
         assert!(st3.layout.column_count >= single_column_count);
@@ -7455,13 +8441,26 @@ mod tests {
         let view = app.view_rect;
         app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() * 2 / 3);
         let st = app.flow_state.as_ref().unwrap();
-        assert!((app.zoom - FLOW_DEFAULT_ZOOM_SINGLE).abs() < 0.01, "single Flow defaults to a comfortable fitted size");
+        assert!(
+            (app.zoom - FLOW_DEFAULT_ZOOM_SINGLE).abs() < 0.01,
+            "single Flow defaults to a comfortable fitted size"
+        );
         let layout_ptr = flow_ptr(&app);
-        let (col_w, col_h, columns, rows, col_count) =
-            (st.layout.col_w, st.layout.col_h, st.layout.columns, st.layout.rows, st.layout.column_count);
+        let (col_w, col_h, columns, rows, col_count) = (
+            st.layout.col_w,
+            st.layout.col_h,
+            st.layout.columns,
+            st.layout.rows,
+            st.layout.column_count,
+        );
         let fit = st.fit_zoom;
-        let cursor = st.cursor.clone().expect("jumped Flow has a semantic cursor");
-        let token = app.current_epub_anchor().expect("cursor supplies canonical anchor");
+        let cursor = st
+            .cursor
+            .clone()
+            .expect("jumped Flow has a semantic cursor");
+        let token = app
+            .current_epub_anchor()
+            .expect("cursor supplies canonical anchor");
         assert_eq!(token, cursor.token);
         let page = app.page;
         let epoch = app.epoch;
@@ -7475,27 +8474,68 @@ mod tests {
         };
         let marker_tex = ctx.load_texture(
             "flow-zoom-cache-marker",
-            egui::ColorImage { size: [1, 1], pixels: vec![egui::Color32::WHITE] },
+            egui::ColorImage {
+                size: [1, 1],
+                pixels: vec![egui::Color32::WHITE],
+            },
             egui::TextureOptions::LINEAR,
         );
-        app.tiles.insert(marker_key, TileEntry { tex: marker_tex, used: app.tick });
+        app.tiles.insert(
+            marker_key,
+            TileEntry {
+                tex: marker_tex,
+                used: app.tick,
+            },
+        );
         assert!(cursor.pos.word > 300, "jump should land deep in the book");
         let initial_progress = app.view_progress(view);
 
         for target in [fit * 1.8, fit * 0.55, fit * 2.4, fit * 0.8, fit * 1.25] {
             app.flow_set_zoom(target, view, &ctx);
-            assert!((app.zoom - target).abs() < 1e-4, "zoom {target} lands immediately without a reflow delay");
+            assert!(
+                (app.zoom - target).abs() < 1e-4,
+                "zoom {target} lands immediately without a reflow delay"
+            );
             app.flow_update(view, &ctx, Instant::now() + Duration::from_millis(250));
             let st = app.flow_state.as_ref().unwrap();
-            assert_eq!(flow_ptr(&app), layout_ptr, "zoom must reuse the exact layout allocation");
-            assert_eq!((st.layout.col_w, st.layout.col_h, st.layout.columns, st.layout.rows, st.layout.column_count), (col_w, col_h, columns, rows, col_count));
+            assert_eq!(
+                flow_ptr(&app),
+                layout_ptr,
+                "zoom must reuse the exact layout allocation"
+            );
+            assert_eq!(
+                (
+                    st.layout.col_w,
+                    st.layout.col_h,
+                    st.layout.columns,
+                    st.layout.rows,
+                    st.layout.column_count
+                ),
+                (col_w, col_h, columns, rows, col_count)
+            );
             assert_eq!(st.fit_zoom, fit, "the fitted baseline is fixed");
-            assert_eq!(app.epoch, epoch, "pure zoom never invalidates the tile generation");
-            assert!(app.tiles.contains_key(&marker_key), "pure zoom must not clear cached tiles");
-            assert_eq!(st.cursor.as_ref(), Some(&cursor), "logical cursor is unchanged by magnification");
-            assert_eq!(app.page, page, "displayed source page is stable while zooming");
+            assert_eq!(
+                app.epoch, epoch,
+                "pure zoom never invalidates the tile generation"
+            );
+            assert!(
+                app.tiles.contains_key(&marker_key),
+                "pure zoom must not clear cached tiles"
+            );
+            assert_eq!(
+                st.cursor.as_ref(),
+                Some(&cursor),
+                "logical cursor is unchanged by magnification"
+            );
+            assert_eq!(
+                app.page, page,
+                "displayed source page is stable while zooming"
+            );
             assert_eq!(app.current_epub_anchor().as_deref(), Some(token.as_str()));
-            assert!((app.view_progress(view) - initial_progress).abs() < 1e-6, "progress follows the cursor, not the camera");
+            assert!(
+                (app.view_progress(view) - initial_progress).abs() < 1e-6,
+                "progress follows the cursor, not the camera"
+            );
             assert!(app.flow_zoom_custom);
         }
 
@@ -7504,7 +8544,10 @@ mod tests {
         app.flow_reset_default_zoom(view, &ctx);
         app.flow_update(view, &ctx, Instant::now() + Duration::from_millis(250));
         let st = app.flow_state.as_ref().unwrap();
-        assert!((app.zoom - fit).abs() < 1e-6, "Reset returns to the layout's fitted scale");
+        assert!(
+            (app.zoom - fit).abs() < 1e-6,
+            "Reset returns to the layout's fitted scale"
+        );
         assert_eq!(flow_ptr(&app), before_reset_ptr, "Reset is camera-only");
         assert_eq!(st.cursor, before_reset_cursor);
         assert_eq!(app.page, page);
@@ -7536,7 +8579,10 @@ mod tests {
 
             // Pointer-centred magnification (wheel/pinch focal path). Pick an
             // interior point so the camera does not hit a clamp.
-            let pointer = egui::pos2(view.min.x + view.width() * 0.56, view.min.y + view.height() * 0.46);
+            let pointer = egui::pos2(
+                view.min.x + view.width() * 0.56,
+                view.min.y + view.height() * 0.46,
+            );
             let world_before = flow_world_at_screen(&app, view, pointer);
             app.flow_zoom_at(app.zoom * 1.8, Some(pointer), view, &ctx);
             assert!(app.zoom > fit * 1.7);
@@ -7545,14 +8591,20 @@ mod tests {
                 "column {columns}: world point under pointer must stay fixed: {world_before:?} -> {world_after:?}");
             assert_eq!(flow_ptr(&app), ptr);
             assert_eq!(app.epoch, epoch);
-            assert_eq!(app.flow_state.as_ref().unwrap().cursor.as_ref(), Some(&cursor));
+            assert_eq!(
+                app.flow_state.as_ref().unwrap().cursor.as_ref(),
+                Some(&cursor)
+            );
             assert_eq!(app.page, page);
 
             // Reset is camera-only and homes the cursor. Toolbar/keyboard zoom
             // then pivots on the visible reading focus, not on a rebuilt layout.
             app.flow_reset_default_zoom(view, &ctx);
             assert!((app.zoom - fit).abs() < 1e-6);
-            assert_eq!(app.flow_state.as_ref().unwrap().cursor.as_ref(), Some(&cursor));
+            assert_eq!(
+                app.flow_state.as_ref().unwrap().cursor.as_ref(),
+                Some(&cursor)
+            );
             assert_eq!(app.page, page);
             let focus = app.flow_reading_focus_screen(app.flow_state.as_ref().unwrap(), view);
             let focus_world_before = flow_world_at_screen(&app, view, focus);
@@ -7563,14 +8615,20 @@ mod tests {
                 "column {columns}: toolbar zoom keeps the reading focus fixed: {focus_world_before:?} -> {focus_world_after:?}");
             assert_eq!(flow_ptr(&app), ptr);
             assert_eq!(app.epoch, epoch);
-            assert_eq!(app.flow_state.as_ref().unwrap().cursor.as_ref(), Some(&cursor));
+            assert_eq!(
+                app.flow_state.as_ref().unwrap().cursor.as_ref(),
+                Some(&cursor)
+            );
             assert_eq!(app.page, page);
             // Any later reading movement may replace the cursor; a pure zoom
             // immediately after it must preserve the new cursor and layout.
             let moved_cursor = app.flow_state.as_ref().unwrap().cursor.clone().unwrap();
             let moved_page = app.page;
             app.flow_set_zoom(fit * 0.7, view, &ctx);
-            assert_eq!(app.flow_state.as_ref().unwrap().cursor.as_ref(), Some(&moved_cursor));
+            assert_eq!(
+                app.flow_state.as_ref().unwrap().cursor.as_ref(),
+                Some(&moved_cursor)
+            );
             assert_eq!(app.page, moved_page);
             assert_eq!(flow_ptr(&app), ptr);
             let _ = std::fs::remove_dir_all(&app.data_dir);
@@ -7586,7 +8644,12 @@ mod tests {
         let token = app.current_epub_anchor().expect("Flow cursor token");
         let original_ptr = flow_ptr(&app);
         // Magnification never alters block geometry or spacing.
-        for target in [app.zoom * 1.7, app.zoom * 0.65, app.zoom * 2.2, app.zoom * 0.9] {
+        for target in [
+            app.zoom * 1.7,
+            app.zoom * 0.65,
+            app.zoom * 2.2,
+            app.zoom * 0.9,
+        ] {
             app.flow_set_zoom(target, view, &ctx);
             assert_eq!(flow_ptr(&app), original_ptr);
             assert_eq!(app.current_epub_anchor().as_deref(), Some(token.as_str()));
@@ -7607,29 +8670,71 @@ mod tests {
             app.apply_typography(&ctx);
             assert!(app.is_flow());
             let st = app.flow_state.as_ref().unwrap();
-            assert!(!Arc::ptr_eq(&st.layout, &previous_layout), "{name}: typography must publish a fresh layout");
-            assert!(app.epoch > before_epoch, "{name}: typography invalidates old raster tiles");
-            assert!(flow_layout_moved(&previous_layout, &st.layout), "{name}: typography must change pagination or block spacing");
-            assert!(st.layout.column_count >= previous_layout.column_count,
-                "{name}: larger spacing/type never needs fewer blocks: {} -> {}", previous_layout.column_count, st.layout.column_count);
-            assert!((app.zoom - custom_zoom).abs() < 1e-4, "{name}: custom physical zoom survives reflow ({before_zoom} -> {})", app.zoom);
+            assert!(
+                !Arc::ptr_eq(&st.layout, &previous_layout),
+                "{name}: typography must publish a fresh layout"
+            );
+            assert!(
+                app.epoch > before_epoch,
+                "{name}: typography invalidates old raster tiles"
+            );
+            assert!(
+                flow_layout_moved(&previous_layout, &st.layout),
+                "{name}: typography must change pagination or block spacing"
+            );
+            assert!(
+                st.layout.column_count >= previous_layout.column_count,
+                "{name}: larger spacing/type never needs fewer blocks: {} -> {}",
+                previous_layout.column_count,
+                st.layout.column_count
+            );
+            assert!(
+                (app.zoom - custom_zoom).abs() < 1e-4,
+                "{name}: custom physical zoom survives reflow ({before_zoom} -> {})",
+                app.zoom
+            );
             assert!(app.flow_zoom_custom);
-            assert_eq!(st.cursor.as_ref().map(|c| c.token.as_str()), Some(token.as_str()), "{name}: canonical reading cursor survives");
+            assert_eq!(
+                st.cursor.as_ref().map(|c| c.token.as_str()),
+                Some(token.as_str()),
+                "{name}: canonical reading cursor survives"
+            );
             assert_eq!(app.current_epub_anchor().as_deref(), Some(token.as_str()));
-            let pos = st.layout.locate_anchor(&token).expect("token locates in reflowed layout");
-            assert!((app.page as isize - pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1) as isize).abs() <= 2,
-                "{name}: page follows the relocated passage");
+            let pos = st
+                .layout
+                .locate_anchor(&token)
+                .expect("token locates in reflowed layout");
+            assert!(
+                (app.page as isize
+                    - pos
+                        .source_page
+                        .min(app.doc.as_ref().unwrap().page_count() - 1)
+                        as isize)
+                    .abs()
+                    <= 2,
+                "{name}: page follows the relocated passage"
+            );
             // The fitted frame width still comes from viewport/fit_zoom, not
             // from the custom camera zoom.
             let expected_col_w = ((view.width() - 2.0 * FLOW_SIDE_PAD).max(100.0) / st.fit_zoom)
-                .clamp(FLOW_MIN_COL_W, app.flow_max_col_w_for(view, st.layout.columns));
-            assert!((st.layout.col_w - expected_col_w).abs() < 0.02, "{name}: measure was not reflowed using camera zoom");
+                .clamp(
+                    FLOW_MIN_COL_W,
+                    app.flow_max_col_w_for(view, st.layout.columns),
+                );
+            assert!(
+                (st.layout.col_w - expected_col_w).abs() < 0.02,
+                "{name}: measure was not reflowed using camera zoom"
+            );
             previous_layout = st.layout.clone();
             let preserved_ptr = flow_ptr(&app);
             let preserved_cursor = st.cursor.clone();
             let preserved_page = app.page;
             app.flow_set_zoom(app.zoom * 0.72, view, &ctx);
-            assert_eq!(flow_ptr(&app), preserved_ptr, "{name}: zooming after typography reuses that layout");
+            assert_eq!(
+                flow_ptr(&app),
+                preserved_ptr,
+                "{name}: zooming after typography reuses that layout"
+            );
             assert_eq!(app.flow_state.as_ref().unwrap().cursor, preserved_cursor);
             assert_eq!(app.page, preserved_page);
             app.flow_set_zoom(custom_zoom, view, &ctx);
@@ -7655,41 +8760,83 @@ mod tests {
                 let st = app.flow_state.as_ref().unwrap();
                 assert_eq!(st.layout.columns, n);
                 assert_eq!(st.layout.rows, st.layout.column_count.div_ceil(n));
-                assert!((app.zoom - st.fit_zoom).abs() < 1e-5, "{n} columns start fitted");
-                (st.fit_zoom, flow_ptr(&app), app.epoch, st.cursor.clone(), app.page)
+                assert!(
+                    (app.zoom - st.fit_zoom).abs() < 1e-5,
+                    "{n} columns start fitted"
+                );
+                (
+                    st.fit_zoom,
+                    flow_ptr(&app),
+                    app.epoch,
+                    st.cursor.clone(),
+                    app.page,
+                )
             };
             let (min_x, max_x, min_y, max_y) = flow_limits(&app, view);
-            assert!((max_x - min_x).abs() < 0.05, "{n}: fitted horizontal measure spans the viewport: {}", max_x - min_x);
+            assert!(
+                (max_x - min_x).abs() < 0.05,
+                "{n}: fitted horizontal measure spans the viewport: {}",
+                max_x - min_x
+            );
             if n > 1 {
-                assert!((max_y - min_y).abs() < 0.05, "{n}: a fitted spread fits vertically: {}", max_y - min_y);
+                assert!(
+                    (max_y - min_y).abs() < 0.05,
+                    "{n}: a fitted spread fits vertically: {}",
+                    max_y - min_y
+                );
             } else {
-                assert!(max_y - min_y > view.height(), "single-column fitted Flow is a continuous vertical strip");
+                assert!(
+                    max_y - min_y > view.height(),
+                    "single-column fitted Flow is a continuous vertical strip"
+                );
             }
             let target = fit * 2.0;
             app.flow_set_zoom(target, view, &ctx);
-            assert!((app.zoom - target).abs() < 1e-4, "{n}: can magnify to 200% of fit");
+            assert!(
+                (app.zoom - target).abs() < 1e-4,
+                "{n}: can magnify to 200% of fit"
+            );
             if n == 8 {
-                assert!(app.zoom > fit * 1.99, "eight columns must zoom in freely, not stay capped at the fitted scale");
-                assert!(app.zoom > 1.4, "eight-column camera zoom exceeds the old fit cap: {}", app.zoom);
+                assert!(
+                    app.zoom > fit * 1.99,
+                    "eight columns must zoom in freely, not stay capped at the fitted scale"
+                );
+                assert!(
+                    app.zoom > 1.4,
+                    "eight-column camera zoom exceeds the old fit cap: {}",
+                    app.zoom
+                );
             }
             assert_eq!(flow_ptr(&app), fit_ptr, "{n}: zoom preserved layout");
             assert_eq!(app.epoch, epoch, "{n}: zoom preserved tile epoch");
             assert_eq!(app.flow_state.as_ref().unwrap().cursor, epoch_cursor);
             assert_eq!(app.page, epoch_page);
             let (min_x, max_x, min_y, max_y) = flow_limits(&app, view);
-            assert!(max_x - min_x > 1.0 && max_y - min_y > 1.0, "{n}: 200% content overflows both axes");
+            assert!(
+                max_x - min_x > 1.0 && max_y - min_y > 1.0,
+                "{n}: 200% content overflows both axes"
+            );
             // Negative content movement pulls the camera toward its maxima.
             let applied = app.flow_pan_by(-100_000.0, -100_000.0, view);
-            assert!(applied.x < -100.0 && applied.y < -100.0, "{n}: drag translates across both axes");
+            assert!(
+                applied.x < -100.0 && applied.y < -100.0,
+                "{n}: drag translates across both axes"
+            );
             let (active_row, rows) = {
                 let st = app.flow_state.as_ref().unwrap();
-                assert!((st.camera_x - max_x).abs() < 0.02 && (st.camera_y - max_y).abs() < 0.02, "{n}: pan clamps at bottom-right padding");
+                assert!(
+                    (st.camera_x - max_x).abs() < 0.02 && (st.camera_y - max_y).abs() < 0.02,
+                    "{n}: pan clamps at bottom-right padding"
+                );
                 (st.row, st.layout.rows.max(1))
             };
             assert_eq!(app.epoch, epoch);
             assert_eq!(flow_ptr(&app), fit_ptr);
             let beyond = app.flow_pan_by(-500.0, -500.0, view);
-            assert!(beyond.x.abs() + beyond.y.abs() < 1e-4, "{n}: no overscroll past the clamp");
+            assert!(
+                beyond.x.abs() + beyond.y.abs() < 1e-4,
+                "{n}: no overscroll past the clamp"
+            );
             let panes = app.flow_visible_panes(view, 1.0);
             assert!(!panes.is_empty());
             for pane in &panes {
@@ -7710,7 +8857,10 @@ mod tests {
                     let st1 = app.flow_state.as_ref().unwrap();
                     assert_eq!(st1.row, 1);
                     let (_, _, home_min_y, _) = flow_limits(&app, view);
-                    assert!((st1.camera_y - home_min_y).abs() < 0.02, "{n}: magnified next spread starts at its top");
+                    assert!(
+                        (st1.camera_y - home_min_y).abs() < 0.02,
+                        "{n}: magnified next spread starts at its top"
+                    );
                     assert_eq!(st1.cursor.as_ref().unwrap().pos.column / n, 1);
                     app.flow_turn_spread(-1);
                     assert_eq!(app.flow_state.as_ref().unwrap().row, 0);
@@ -7719,7 +8869,10 @@ mod tests {
                 let before_y = app.flow_state.as_ref().unwrap().camera_y;
                 app.flow_scroll_by(-100_000.0);
                 let st_top = app.flow_state.as_ref().unwrap();
-                assert!(st_top.camera_y < before_y, "single Flow scrolls continuously back through its strip");
+                assert!(
+                    st_top.camera_y < before_y,
+                    "single Flow scrolls continuously back through its strip"
+                );
                 assert!((st_top.camera_y - min_y).abs() < 0.02);
             }
             // Reset is a fitted camera view of the still-identical layout.
@@ -7744,22 +8897,42 @@ mod tests {
         let rows = st.layout.rows;
         let fit_ptr = flow_ptr(&app);
         let fitted_limits = flow_limits(&app, view);
-        assert!((fitted_limits.1 - fitted_limits.0).abs() < 0.02 && (fitted_limits.3 - fitted_limits.2).abs() < 0.02,
-            "a fitted spread fills the viewport exactly within its camera limits");
+        assert!(
+            (fitted_limits.1 - fitted_limits.0).abs() < 0.02
+                && (fitted_limits.3 - fitted_limits.2).abs() < 0.02,
+            "a fitted spread fills the viewport exactly within its camera limits"
+        );
         // Move to a known middle screen by jumping to the middle of the book.
         app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
         let (row0, _, _) = app.flow_current_row().expect("current paged row");
-        assert!(row0 > 0 && row0 + 1 < rows, "middle jump should land inside the book: row {row0}/{rows}");
+        assert!(
+            row0 > 0 && row0 + 1 < rows,
+            "middle jump should land inside the book: row {row0}/{rows}"
+        );
         let st = app.flow_state.as_ref().unwrap();
         let cursor0 = st.cursor.clone().expect("jump updates cursor");
-        assert_eq!(cursor0.pos.column / 3, row0, "cursor belongs to the displayed spread");
-        assert_eq!(app.page, cursor0.pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
+        assert_eq!(
+            cursor0.pos.column / 3,
+            row0,
+            "cursor belongs to the displayed spread"
+        );
+        assert_eq!(
+            app.page,
+            cursor0
+                .pos
+                .source_page
+                .min(app.doc.as_ref().unwrap().page_count() - 1)
+        );
         let (min_y, max_y) = (fitted_limits.2, fitted_limits.3);
         assert!(st.camera_y >= min_y - 0.02 && st.camera_y <= max_y + 0.02);
         // Next/previous are discrete whole-screen turns.
         app.turn(1);
         let (row1, _, _) = app.flow_current_row().unwrap();
-        assert_eq!(row1, row0 + 1, "one next turns exactly one screenful of columns");
+        assert_eq!(
+            row1,
+            row0 + 1,
+            "one next turns exactly one screenful of columns"
+        );
         let st = app.flow_state.as_ref().unwrap();
         assert_eq!(st.row, row1);
         assert_eq!(st.cursor.as_ref().unwrap().pos.column / 3, row1);
@@ -7788,7 +8961,10 @@ mod tests {
         let st = app.flow_state.as_ref().unwrap();
         assert_eq!(st.layout.columns, 1);
         let (_, _, cmin, cmax) = flow_limits(&app, view);
-        assert!(cmax - cmin > view.height(), "single-column Flow keeps continuous scrolling");
+        assert!(
+            cmax - cmin > view.height(),
+            "single-column Flow keeps continuous scrolling"
+        );
         app.flow_jump_to_page(0);
         assert!(!app.can_turn(-1));
         app.turn(1);
@@ -7808,7 +8984,11 @@ mod tests {
         assert!(rows > 2);
         // At fit, plain wheel retains its accumulated whole-spread paging.
         app.flow_paged_wheel(-(FLOW_WHEEL_TURN + 0.25), 0.0, false, view, 1.0);
-        assert_eq!(app.flow_state.as_ref().unwrap().row, 1, "fitted wheel turns a whole spread");
+        assert_eq!(
+            app.flow_state.as_ref().unwrap().row,
+            1,
+            "fitted wheel turns a whole spread"
+        );
         app.flow_jump_to_page(0);
         assert_eq!(app.flow_state.as_ref().unwrap().row, 0);
         app.flow_wheel_accum = 0.0;
@@ -7817,15 +8997,24 @@ mod tests {
         let st_ptr = flow_ptr(&app);
         let epoch = app.epoch;
         let (min_x, max_x, min_y, max_y) = flow_limits(&app, view);
-        assert!(max_x - min_x > 100.0 && max_y - min_y > 100.0, "magnified spread overflows both axes");
+        assert!(
+            max_x - min_x > 100.0 && max_y - min_y > 100.0,
+            "magnified spread overflows both axes"
+        );
         let start_x = app.flow_state.as_ref().unwrap().camera_x;
         let start_y = app.flow_state.as_ref().unwrap().camera_y;
         // A small vertical notch pans down within the current spread, no turn.
         app.flow_paged_wheel(-20.0, 0.0, false, view, 1.0);
         let st = app.flow_state.as_ref().unwrap();
         assert_eq!(st.row, 0, "zoomed wheel must pan before turning");
-        assert!(st.camera_y > start_y + 1.0, "wheel down advances inside the magnified spread");
-        assert_eq!(app.flow_wheel_accum, 0.0, "travel consumed by panning does not accumulate for a turn");
+        assert!(
+            st.camera_y > start_y + 1.0,
+            "wheel down advances inside the magnified spread"
+        );
+        assert_eq!(
+            app.flow_wheel_accum, 0.0,
+            "travel consumed by panning does not accumulate for a turn"
+        );
         assert_eq!(flow_ptr(&app), st_ptr);
         assert_eq!(app.epoch, epoch);
         // Horizontal trackpad travel and Shift+wheel pan x without changing
@@ -7833,11 +9022,17 @@ mod tests {
         // so negative x moves the camera right toward later columns.
         app.flow_paged_wheel(0.0, -20.0, false, view, 1.0);
         let after_trackpad_x = app.flow_state.as_ref().unwrap().camera_x;
-        assert!(after_trackpad_x > start_x + 1.0, "horizontal wheel delta pans the spread");
+        assert!(
+            after_trackpad_x > start_x + 1.0,
+            "horizontal wheel delta pans the spread"
+        );
         assert_eq!(app.flow_state.as_ref().unwrap().row, 0);
         app.flow_paged_wheel(-15.0, 0.0, true, view, 1.0);
         let after_shift_x = app.flow_state.as_ref().unwrap().camera_x;
-        assert!(after_shift_x > after_trackpad_x + 1.0, "Shift+wheel pans horizontally");
+        assert!(
+            after_shift_x > after_trackpad_x + 1.0,
+            "Shift+wheel pans horizontally"
+        );
         assert_eq!(app.flow_state.as_ref().unwrap().row, 0);
         app.flow_wheel_accum = 0.0;
         // Exhaust downward travel; until the row actually turns, the active
@@ -7847,7 +9042,10 @@ mod tests {
             app.flow_paged_wheel(-20.0, 0.0, false, view, 1.0);
             let st = app.flow_state.as_ref().unwrap();
             if st.row != 0 {
-                assert_eq!(st.row, 1, "one residual threshold moves exactly one spread forward");
+                assert_eq!(
+                    st.row, 1,
+                    "one residual threshold moves exactly one spread forward"
+                );
                 turned_at = Some(step);
                 break;
             }
@@ -7856,16 +9054,30 @@ mod tests {
             assert!(st.camera_y >= min_y - 0.02 && st.camera_y <= max_y + 0.02);
             for pane in app.flow_visible_panes(view, 1.0) {
                 let col = pane.page & !(FLOW_PAGE_BIT as usize);
-                assert_eq!(col / 3, 0, "panning the magnified spread never bleeds row 1 into view");
+                assert_eq!(
+                    col / 3,
+                    0,
+                    "panning the magnified spread never bleeds row 1 into view"
+                );
                 assert_eq!(pane.clip, view);
             }
         }
-        assert!(turned_at.is_some(), "residual wheel travel reaches the next spread after panning to the bottom");
+        assert!(
+            turned_at.is_some(),
+            "residual wheel travel reaches the next spread after panning to the bottom"
+        );
         let st = app.flow_state.as_ref().unwrap();
         let (_, _, new_min_y, _) = flow_limits(&app, view);
-        assert!((st.camera_y - new_min_y).abs() < 0.02, "the next magnified spread starts at its top");
+        assert!(
+            (st.camera_y - new_min_y).abs() < 0.02,
+            "the next magnified spread starts at its top"
+        );
         assert_eq!(st.cursor.as_ref().unwrap().pos.column / 3, 1);
-        assert_eq!(flow_ptr(&app), st_ptr, "paged wheel panning/turning never reflows");
+        assert_eq!(
+            flow_ptr(&app),
+            st_ptr,
+            "paged wheel panning/turning never reflows"
+        );
         assert_eq!(app.epoch, epoch);
         for pane in app.flow_visible_panes(view, 1.0) {
             let col = pane.page & !(FLOW_PAGE_BIT as usize);
@@ -7883,7 +9095,13 @@ mod tests {
         app.set_flow_columns(2, &ctx);
         app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 3);
         let old_layout = app.flow_state.as_ref().unwrap().layout.clone();
-        let cursor = app.flow_state.as_ref().unwrap().cursor.clone().expect("Flow cursor");
+        let cursor = app
+            .flow_state
+            .as_ref()
+            .unwrap()
+            .cursor
+            .clone()
+            .expect("Flow cursor");
         let token = cursor.token.clone();
         let word = cursor.pos.word;
         let old_page = app.page;
@@ -7891,20 +9109,43 @@ mod tests {
         app.set_flow_columns(4, &ctx);
         let st = app.flow_state.as_ref().unwrap();
         assert_eq!(st.layout.columns, 4);
-        assert!(!Arc::ptr_eq(&st.layout, &old_layout), "changing columns is a real reflow");
-        let pos = st.layout.locate_word(word).expect("passage survives column reflow");
-        let located = st.layout.locate_anchor(&token).expect("canonical Flow token relocates");
+        assert!(
+            !Arc::ptr_eq(&st.layout, &old_layout),
+            "changing columns is a real reflow"
+        );
+        let pos = st
+            .layout
+            .locate_word(word)
+            .expect("passage survives column reflow");
+        let located = st
+            .layout
+            .locate_anchor(&token)
+            .expect("canonical Flow token relocates");
         let expected_row = pos.column / 4;
         let (actual_row, _, _) = app.flow_current_row().unwrap();
-        assert_eq!(actual_row, expected_row, "the spread holding the passage is shown");
+        assert_eq!(
+            actual_row, expected_row,
+            "the spread holding the passage is shown"
+        );
         assert_eq!(actual_row, located.column / 4);
-        assert_eq!(st.cursor.as_ref().map(|c| c.token.as_str()), Some(token.as_str()));
+        assert_eq!(
+            st.cursor.as_ref().map(|c| c.token.as_str()),
+            Some(token.as_str())
+        );
         assert_eq!(st.cursor.as_ref().map(|c| c.pos), Some(located));
         let (min_x, max_x, min_y, max_y) = flow_limits(&app, view);
         assert!(st.camera_x >= min_x - 0.02 && st.camera_x <= max_x + 0.02);
         assert!(st.camera_y >= min_y - 0.02 && st.camera_y <= max_y + 0.02);
-        assert_eq!(app.page, pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1), "source page follows the passage");
-        assert!(app.page + 40 >= old_page, "reflow does not send the reader back to page one");
+        assert_eq!(
+            app.page,
+            pos.source_page
+                .min(app.doc.as_ref().unwrap().page_count() - 1),
+            "source page follows the passage"
+        );
+        assert!(
+            app.page + 40 >= old_page,
+            "reflow does not send the reader back to page one"
+        );
         // Turning works from the reflowed columns and keeps the same layout.
         let before = app.flow_current_row().unwrap().0;
         let ptr_after = flow_ptr(&app);
@@ -7938,20 +9179,53 @@ mod tests {
         app.settings.font.line_spacing = 1.8;
         app.apply_typography(&ctx);
         assert!(app.is_flow(), "typography changes keep Flow mode active");
-        let st = app.flow_state.as_ref().expect("new Flow layout is built immediately around the passage");
-        assert!(!Arc::ptr_eq(&st.layout, &old_layout), "typography builds a new layout while the old one is alive");
+        let st = app
+            .flow_state
+            .as_ref()
+            .expect("new Flow layout is built immediately around the passage");
+        assert!(
+            !Arc::ptr_eq(&st.layout, &old_layout),
+            "typography builds a new layout while the old one is alive"
+        );
         assert_eq!(st.layout.columns, 2);
-        assert!(st.layout.column_count > old_columns, "larger text needs more columns: {old_columns} -> {}", st.layout.column_count);
+        assert!(
+            st.layout.column_count > old_columns,
+            "larger text needs more columns: {old_columns} -> {}",
+            st.layout.column_count
+        );
         assert!((app.epub_style.font_size - 40.0).abs() < 1e-6);
         assert!(app.doc.as_ref().unwrap().current_flow_layout().is_some());
-        let pos = st.layout.locate_anchor(&token).expect("same canonical passage resolves in the new style");
-        assert_eq!(st.cursor.as_ref().map(|c| c.token.as_str()), Some(token.as_str()));
+        let pos = st
+            .layout
+            .locate_anchor(&token)
+            .expect("same canonical passage resolves in the new style");
+        assert_eq!(
+            st.cursor.as_ref().map(|c| c.token.as_str()),
+            Some(token.as_str())
+        );
         assert_eq!(st.cursor.as_ref().map(|c| c.pos), Some(pos));
-        assert_eq!(app.flow_current_row().unwrap().0, pos.column / 2, "new layout shows the screen holding the passage");
-        assert_eq!(app.page, pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
-        assert!(app.page + 40 >= old_page, "reading position stays in the same part of the book");
-        assert!((app.zoom - st.fit_zoom).abs() < 1e-5, "non-custom zoom follows the new fitted baseline");
-        assert!((st.fit_zoom - fit_before).abs() < 1e-4, "fit baseline depends on view/columns, not font size");
+        assert_eq!(
+            app.flow_current_row().unwrap().0,
+            pos.column / 2,
+            "new layout shows the screen holding the passage"
+        );
+        assert_eq!(
+            app.page,
+            pos.source_page
+                .min(app.doc.as_ref().unwrap().page_count() - 1)
+        );
+        assert!(
+            app.page + 40 >= old_page,
+            "reading position stays in the same part of the book"
+        );
+        assert!(
+            (app.zoom - st.fit_zoom).abs() < 1e-5,
+            "non-custom zoom follows the new fitted baseline"
+        );
+        assert!(
+            (st.fit_zoom - fit_before).abs() < 1e-4,
+            "fit baseline depends on view/columns, not font size"
+        );
         let (min_x, max_x, min_y, max_y) = flow_limits(&app, view);
         assert!(st.camera_x >= min_x - 0.02 && st.camera_x <= max_x + 0.02);
         assert!(st.camera_y >= min_y - 0.02 && st.camera_y <= max_y + 0.02);
@@ -7982,31 +9256,60 @@ mod tests {
             app.flow_zoom_at(fit * 2.5, Some(pointer), view, &ctx);
             let st = app.flow_state.as_ref().unwrap();
             let stored = st.cursor.clone().expect("stored cursor from the jump");
-            let live = app.flow_cursor_from_view(st, view).expect("live passage at the reading focus line");
+            let live = app
+                .flow_cursor_from_view(st, view)
+                .expect("live passage at the reading focus line");
             assert_ne!(stored.token, live.token, "{columns} columns: pointer-focal zoom moves a different passage under the reading focus line");
-            let before_rect = flow_pos_rect(&app, view, live.pos).expect("live passage is on the active row");
-            assert!(before_rect.intersect(view).width() > 1.0 && before_rect.intersect(view).height() > 1.0);
+            let before_rect =
+                flow_pos_rect(&app, view, live.pos).expect("live passage is on the active row");
+            assert!(
+                before_rect.intersect(view).width() > 1.0
+                    && before_rect.intersect(view).height() > 1.0
+            );
             let zoom_before = app.zoom;
             let epoch_before = app.epoch;
             let focus_y = view.min.y + view.height() * FLOW_ANCHOR_FRAC;
 
             // The anchor used by a typography change is the live focus passage.
-            assert_eq!(app.current_epub_anchor().as_deref(), Some(live.token.as_str()));
+            assert_eq!(
+                app.current_epub_anchor().as_deref(),
+                Some(live.token.as_str())
+            );
             app.settings.font.family = "mono".into();
             app.apply_typography(&ctx);
 
             assert!(app.is_flow());
             assert!(app.epoch > epoch_before, "typography publishes fresh tiles");
-            assert!((app.zoom - zoom_before).abs() < 1e-4, "{columns} columns: custom physical zoom survives the font change");
+            assert!(
+                (app.zoom - zoom_before).abs() < 1e-4,
+                "{columns} columns: custom physical zoom survives the font change"
+            );
             assert!(app.flow_zoom_custom);
             let st = app.flow_state.as_ref().unwrap();
-            let cursor = st.cursor.as_ref().expect("font change relocated the live passage");
+            let cursor = st
+                .cursor
+                .as_ref()
+                .expect("font change relocated the live passage");
             assert_eq!(cursor.token, live.token, "{columns} columns: anchored token is the passage that was at the reading focus, not the stale pre-zoom cursor");
-            assert_eq!(Some(cursor.pos), st.layout.locate_anchor(&live.token), "{columns} columns: cursor position matches the reflowed token");
-            assert_eq!(app.page, cursor.pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
-            let after_rect = flow_pos_rect(&app, view, cursor.pos).expect("anchored passage is on the active row after reflow");
+            assert_eq!(
+                Some(cursor.pos),
+                st.layout.locate_anchor(&live.token),
+                "{columns} columns: cursor position matches the reflowed token"
+            );
+            assert_eq!(
+                app.page,
+                cursor
+                    .pos
+                    .source_page
+                    .min(app.doc.as_ref().unwrap().page_count() - 1)
+            );
+            let after_rect = flow_pos_rect(&app, view, cursor.pos)
+                .expect("anchored passage is on the active row after reflow");
             let visible = after_rect.intersect(view);
-            assert!(visible.width() > 1.0 && visible.height() > 1.0, "{columns} columns: anchored passage remains visible: {after_rect:?} in {view:?}");
+            assert!(
+                visible.width() > 1.0 && visible.height() > 1.0,
+                "{columns} columns: anchored passage remains visible: {after_rect:?} in {view:?}"
+            );
             assert!(
                 (after_rect.min.y - focus_y).abs() < 1.0,
                 "{columns} columns: the anchored passage returns to the reading focus line ({focus_y}), got {}",
@@ -8046,7 +9349,11 @@ mod tests {
         let pointer = egui::pos2(view.center().x, view.min.y + 24.0);
         headless_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(pointer)], t);
         t += 0.05;
-        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
         headless_frame(
             &ctx,
             &mut app,
@@ -8071,17 +9378,28 @@ mod tests {
         }
         let view = app.view_rect;
         let zoom_before = app.zoom;
-        assert!(zoom_before > fit * 1.8, "real Ctrl+wheel magnified the camera: {zoom_before} vs fit {fit}");
+        assert!(
+            zoom_before > fit * 1.8,
+            "real Ctrl+wheel magnified the camera: {zoom_before} vs fit {fit}"
+        );
         assert!(app.flow_zoom_custom);
         let (stored_token, live_token, live_pos) = {
             let st = app.flow_state.as_ref().unwrap();
             let stored = st.cursor.clone().expect("cursor from the jump").token;
-            let live = app.flow_cursor_from_view(st, view).expect("passage at the reading focus line");
+            let live = app
+                .flow_cursor_from_view(st, view)
+                .expect("passage at the reading focus line");
             (stored, live.token, live.pos)
         };
-        assert_ne!(stored_token, live_token, "pointer-focal zoom moved the focus line to another passage");
-        let before_rect = flow_pos_rect(&app, view, live_pos).expect("live passage visible before the font change");
-        assert!(before_rect.intersect(view).width() > 1.0 && before_rect.intersect(view).height() > 1.0);
+        assert_ne!(
+            stored_token, live_token,
+            "pointer-focal zoom moved the focus line to another passage"
+        );
+        let before_rect = flow_pos_rect(&app, view, live_pos)
+            .expect("live passage visible before the font change");
+        assert!(
+            before_rect.intersect(view).width() > 1.0 && before_rect.intersect(view).height() > 1.0
+        );
         let epoch_before = app.epoch;
         let focus_y = view.min.y + view.height() * FLOW_ANCHOR_FRAC;
 
@@ -8089,7 +9407,9 @@ mod tests {
         // choose the installed Monospace family with real pointer clicks.
         let output = headless_frame_out(&ctx, &mut app, vec![], t);
         t += 0.05;
-        let text_btn = *text_centers(&output, "Text settings").first().expect("Text settings toolbar label");
+        let text_btn = *text_centers(&output, "Text settings")
+            .first()
+            .expect("Text settings toolbar label");
         t = headless_click(&ctx, &mut app, text_btn, t);
         for _ in 0..5 {
             headless_frame(&ctx, &mut app, vec![], t);
@@ -8106,11 +9426,22 @@ mod tests {
         }
         let output = headless_frame_out(&ctx, &mut app, vec![], t);
         t += 0.05;
-        let mono = *text_centers(&output, "Monospace").first().expect("Monospace item");
+        let mono = *text_centers(&output, "Monospace")
+            .first()
+            .expect("Monospace item");
         t = headless_click(&ctx, &mut app, mono, t);
-        assert_eq!(app.settings.font.family, "mono", "clicking the real font item selects Monospace");
-        assert!(app.typography_dirty_since.is_some(), "font selection schedules the typography reflow");
-        assert!(app.flow_state.is_some(), "Flow stays active while the font change is pending");
+        assert_eq!(
+            app.settings.font.family, "mono",
+            "clicking the real font item selects Monospace"
+        );
+        assert!(
+            app.typography_dirty_since.is_some(),
+            "font selection schedules the typography reflow"
+        );
+        assert!(
+            app.flow_state.is_some(),
+            "Flow stays active while the font change is pending"
+        );
         // Let the 220 ms debounce fire on the next real UI frame without
         // sleeping the test: age only the pending timestamp.
         app.typography_dirty_since = Some(Instant::now() - Duration::from_millis(500));
@@ -8121,20 +9452,44 @@ mod tests {
                 break;
             }
         }
-        assert!(app.typography_dirty_since.is_none(), "idle UI frame applied the typography");
-        assert_eq!(app.font_label, "Monospace", "the new family was resolved and applied");
+        assert!(
+            app.typography_dirty_since.is_none(),
+            "idle UI frame applied the typography"
+        );
+        assert_eq!(
+            app.font_label, "Monospace",
+            "the new family was resolved and applied"
+        );
         assert!(app.epoch > epoch_before, "font change reflowed the EPUB");
         assert!(app.is_flow(), "Flow mode survived the font change");
-        assert!((app.zoom - zoom_before).abs() < 1e-4, "custom Flow zoom is preserved across the font change: {zoom_before} -> {}", app.zoom);
+        assert!(
+            (app.zoom - zoom_before).abs() < 1e-4,
+            "custom Flow zoom is preserved across the font change: {zoom_before} -> {}",
+            app.zoom
+        );
         assert!(app.flow_zoom_custom);
         let st = app.flow_state.as_ref().unwrap();
         let cursor = st.cursor.as_ref().expect("cursor after font change");
         assert_eq!(cursor.token, live_token, "font change anchors the passage that was at the reading focus line, not the stale pre-zoom cursor");
-        assert_eq!(Some(cursor.pos), st.layout.locate_anchor(&live_token), "cursor position matches the reflowed canonical token");
-        assert_eq!(app.page, cursor.pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
-        let after_rect = flow_pos_rect(&app, view, cursor.pos).expect("anchored passage is on the active row");
+        assert_eq!(
+            Some(cursor.pos),
+            st.layout.locate_anchor(&live_token),
+            "cursor position matches the reflowed canonical token"
+        );
+        assert_eq!(
+            app.page,
+            cursor
+                .pos
+                .source_page
+                .min(app.doc.as_ref().unwrap().page_count() - 1)
+        );
+        let after_rect =
+            flow_pos_rect(&app, view, cursor.pos).expect("anchored passage is on the active row");
         let visible = after_rect.intersect(view);
-        assert!(visible.width() > 1.0 && visible.height() > 1.0, "anchored passage stays visible after the UI font change: {after_rect:?} in {view:?}");
+        assert!(
+            visible.width() > 1.0 && visible.height() > 1.0,
+            "anchored passage stays visible after the UI font change: {after_rect:?} in {view:?}"
+        );
         assert!(
             (after_rect.min.y - focus_y).abs() < 1.0,
             "anchored passage sits at the reading focus line ({focus_y}), got {}",
@@ -8170,7 +9525,11 @@ mod tests {
         let pointer = egui::pos2(view.center().x, view.min.y + 24.0);
         headless_frame(&ctx, &mut app, vec![egui::Event::PointerMoved(pointer)], t);
         t += 0.05;
-        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
         headless_frame(
             &ctx,
             &mut app,
@@ -8198,7 +9557,9 @@ mod tests {
         let (stored_token, live_token, live_pos) = {
             let st = app.flow_state.as_ref().unwrap();
             let stored = st.cursor.clone().expect("cursor from the jump").token;
-            let live = app.flow_cursor_from_view(st, view).expect("live reading focus passage");
+            let live = app
+                .flow_cursor_from_view(st, view)
+                .expect("live reading focus passage");
             (stored, live.token, live.pos)
         };
         assert_ne!(stored_token, live_token);
@@ -8209,22 +9570,49 @@ mod tests {
 
         // Optional downloadable family selected through the real worker path,
         // with a local fixture transport (never the network).
-        app.start_optional_font_download_with("lora", true, OptionalFixtureTransport::new("lora", None, Duration::from_millis(5)), &ctx);
+        app.start_optional_font_download_with(
+            "lora",
+            true,
+            OptionalFixtureTransport::new("lora", None, Duration::from_millis(5)),
+            &ctx,
+        );
         assert_eq!(app.pending_font_select.as_deref(), Some("lora"));
-        let done = pump_optional_download(&ctx, &mut app, |app| !app.font_downloads.is_active() && app.settings.font.family == "lora");
+        let done = pump_optional_download(&ctx, &mut app, |app| {
+            !app.font_downloads.is_active() && app.settings.font.family == "lora"
+        });
         assert!(done, "fixture download completed and selected Lora");
         assert_eq!(app.font_label, "Lora");
-        assert!(app.epoch > epoch_before, "selecting the downloaded font reflowed the EPUB");
-        assert!(app.is_flow(), "Flow stays active after the optional font is applied");
-        assert!((app.zoom - zoom_before).abs() < 1e-4, "custom zoom survives the downloaded font selection: {zoom_before} -> {}", app.zoom);
+        assert!(
+            app.epoch > epoch_before,
+            "selecting the downloaded font reflowed the EPUB"
+        );
+        assert!(
+            app.is_flow(),
+            "Flow stays active after the optional font is applied"
+        );
+        assert!(
+            (app.zoom - zoom_before).abs() < 1e-4,
+            "custom zoom survives the downloaded font selection: {zoom_before} -> {}",
+            app.zoom
+        );
         assert!(app.flow_zoom_custom);
-        let st = app.flow_state.as_ref().expect("Flow layout after optional font apply");
-        let cursor = st.cursor.as_ref().expect("cursor after optional font apply");
+        let st = app
+            .flow_state
+            .as_ref()
+            .expect("Flow layout after optional font apply");
+        let cursor = st
+            .cursor
+            .as_ref()
+            .expect("cursor after optional font apply");
         assert_eq!(cursor.token, live_token, "downloaded font selection anchors the passage at the reading focus line, not the stale cursor");
         assert_eq!(Some(cursor.pos), st.layout.locate_anchor(&live_token));
-        let after_rect = flow_pos_rect(&app, view, cursor.pos).expect("anchored passage on the active row");
+        let after_rect =
+            flow_pos_rect(&app, view, cursor.pos).expect("anchored passage on the active row");
         let visible = after_rect.intersect(view);
-        assert!(visible.width() > 1.0 && visible.height() > 1.0, "passage remains visible after optional font selection");
+        assert!(
+            visible.width() > 1.0 && visible.height() > 1.0,
+            "passage remains visible after optional font selection"
+        );
         assert!(
             (after_rect.min.y - focus_y).abs() < 1.0,
             "downloaded font selection returns the passage to the reading focus line ({focus_y}), got {}",
@@ -8253,7 +9641,11 @@ mod tests {
         // Changing only device pixel ratio is not a layout input.
         ctx.set_pixels_per_point(1.5);
         app.flow_update(wide, &ctx, Instant::now());
-        assert_eq!(flow_ptr(&app), old_ptr, "DPI-only change must not rebuild Flow geometry");
+        assert_eq!(
+            flow_ptr(&app),
+            old_ptr,
+            "DPI-only change must not rebuild Flow geometry"
+        );
         assert_eq!(app.epoch, old_epoch);
         // A custom camera choice survives an orientation/aspect change as the
         // same physical zoom; the layout still reflows to the new measure.
@@ -8263,16 +9655,34 @@ mod tests {
         app.view_rect = portrait;
         app.flow_update(portrait, &ctx, Instant::now());
         let st = app.flow_state.as_ref().unwrap();
-        assert!(!Arc::ptr_eq(&st.layout, &old_layout), "viewport/orientation change rebuilds the measure");
+        assert!(
+            !Arc::ptr_eq(&st.layout, &old_layout),
+            "viewport/orientation change rebuilds the measure"
+        );
         assert!(app.epoch > old_epoch);
-        assert!(st.layout.col_w < old_col_w, "portrait measure is narrower: {} -> {}", old_col_w, st.layout.col_w);
+        assert!(
+            st.layout.col_w < old_col_w,
+            "portrait measure is narrower: {} -> {}",
+            old_col_w,
+            st.layout.col_w
+        );
         assert!(st.layout.column_count > 3);
-        assert!((app.zoom - custom_zoom).abs() < 1e-4, "custom physical zoom preserved across resize");
-        assert_eq!(st.cursor.as_ref().map(|c| c.token.as_str()), Some(token.as_str()));
+        assert!(
+            (app.zoom - custom_zoom).abs() < 1e-4,
+            "custom physical zoom preserved across resize"
+        );
+        assert_eq!(
+            st.cursor.as_ref().map(|c| c.token.as_str()),
+            Some(token.as_str())
+        );
         let pos = st.layout.locate_anchor(&token).unwrap();
-        let shown = flow_pos_rect(&app, portrait, pos).expect("resized Flow shows the cursor's row");
+        let shown =
+            flow_pos_rect(&app, portrait, pos).expect("resized Flow shows the cursor's row");
         let visible = shown.intersect(portrait);
-        assert!(visible.width() > 1.0 && visible.height() > 1.0, "relocated passage is visible after resize");
+        assert!(
+            visible.width() > 1.0 && visible.height() > 1.0,
+            "relocated passage is visible after resize"
+        );
         let (min_x, max_x, min_y, max_y) = flow_limits(&app, portrait);
         assert!(st.camera_x >= min_x - 0.02 && st.camera_x <= max_x + 0.02);
         assert!(st.camera_y >= min_y - 0.02 && st.camera_y <= max_y + 0.02);
@@ -8280,12 +9690,19 @@ mod tests {
         app.flow_reset_default_zoom(portrait, &ctx);
         let fit_layout = app.flow_state.as_ref().unwrap().layout.clone();
         let fit = app.flow_state.as_ref().unwrap().fit_zoom;
-        let landscape_small = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 620.0));
+        let landscape_small =
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 620.0));
         app.view_rect = landscape_small;
         app.flow_update(landscape_small, &ctx, Instant::now());
         let st = app.flow_state.as_ref().unwrap();
-        assert!(!Arc::ptr_eq(&st.layout, &fit_layout), "smaller landscape rebuilds the measure");
-        assert!((app.zoom - st.fit_zoom).abs() < 1e-5, "default camera refits after reflow");
+        assert!(
+            !Arc::ptr_eq(&st.layout, &fit_layout),
+            "smaller landscape rebuilds the measure"
+        );
+        assert!(
+            (app.zoom - st.fit_zoom).abs() < 1e-5,
+            "default camera refits after reflow"
+        );
         assert!((st.layout.col_w - (1000.0 - 2.0 * FLOW_SIDE_PAD) / st.fit_zoom).abs() < 0.05);
         let _ = (page, fit);
         let _ = std::fs::remove_dir_all(&app.data_dir);
@@ -8302,7 +9719,12 @@ mod tests {
         app.flow_set_zoom(fit * 3.2, view, &ctx);
         let doc = app.doc.clone().unwrap();
         let st = app.flow_state.as_ref().unwrap();
-        let (col_w, col_h, cols, rows) = (st.layout.col_w, st.layout.col_h, st.layout.columns, st.layout.rows);
+        let (col_w, col_h, cols, rows) = (
+            st.layout.col_w,
+            st.layout.col_h,
+            st.layout.columns,
+            st.layout.rows,
+        );
         let active_row = st.row;
         let mut checked = 0usize;
         for ppp in [1.0f32, 1.25, 1.5, 2.0] {
@@ -8315,22 +9737,45 @@ mod tests {
                 * (col_h * dev / tiles::TILE_PX as f32).ceil().max(1.0) as usize;
             let mut visible_tiles = 0usize;
             for pane in &panes {
-                assert_eq!(pane.clip, view, "Flow pane clip is the whole viewport, not the overflowing screen rect");
+                assert_eq!(
+                    pane.clip, view,
+                    "Flow pane clip is the whole viewport, not the overflowing screen rect"
+                );
                 let col = pane.page & !(FLOW_PAGE_BIT as usize);
                 assert!((pane.page & FLOW_PAGE_BIT as usize) != 0);
-                assert_eq!(col / cols, active_row, "only active-row virtual pages are in the draw list");
-                assert!(pane.screen.intersect(view).width() > 0.0 && pane.screen.intersect(view).height() > 0.0);
-                assert_eq!(pane.screen.size(), egui::vec2(col_w * app.zoom, col_h * app.zoom), "destination size is the uniform camera scale");
+                assert_eq!(
+                    col / cols,
+                    active_row,
+                    "only active-row virtual pages are in the draw list"
+                );
+                assert!(
+                    pane.screen.intersect(view).width() > 0.0
+                        && pane.screen.intersect(view).height() > 0.0
+                );
+                assert_eq!(
+                    pane.screen.size(),
+                    egui::vec2(col_w * app.zoom, col_h * app.zoom),
+                    "destination size is the uniform camera scale"
+                );
                 // Only the origin is snapped to a physical pixel; width and
                 // height stay the exact scaled layout size.
-                assert!(((pane.screen.min.x * ppp).round() / ppp - pane.screen.min.x).abs() < 1e-3, "ppp {ppp}: x origin on pixel grid");
-                assert!(((pane.screen.min.y * ppp).round() / ppp - pane.screen.min.y).abs() < 1e-3, "ppp {ppp}: y origin on pixel grid");
+                assert!(
+                    ((pane.screen.min.x * ppp).round() / ppp - pane.screen.min.x).abs() < 1e-3,
+                    "ppp {ppp}: x origin on pixel grid"
+                );
+                assert!(
+                    ((pane.screen.min.y * ppp).round() / ppp - pane.screen.min.y).abs() < 1e-3,
+                    "ppp {ppp}: y origin on pixel grid"
+                );
                 let ts = app.visible_layer_tiles(&doc, pane, q, false);
                 assert!(!ts.is_empty());
                 visible_tiles += ts.len();
                 for t in &ts {
-                    assert!(t.screen.intersect(view).width() > 0.0 && t.screen.intersect(view).height() > 0.0,
-                        "ppp {ppp}: requested tile must intersect the viewport");
+                    assert!(
+                        t.screen.intersect(view).width() > 0.0
+                            && t.screen.intersect(view).height() > 0.0,
+                        "ppp {ppp}: requested tile must intersect the viewport"
+                    );
                     assert!(t.key.epoch == app.epoch && t.key.scale_q == q);
                 }
             }
@@ -8349,7 +9794,11 @@ mod tests {
         let st = app.flow_state.as_ref().unwrap();
         let total_rows = st.layout.rows;
         let panes = app.flow_visible_panes(view, 1.25);
-        assert!(!panes.is_empty() && panes.len() < total_rows, "single Flow walks only visible rows: {} of {total_rows}", panes.len());
+        assert!(
+            !panes.is_empty() && panes.len() < total_rows,
+            "single Flow walks only visible rows: {} of {total_rows}",
+            panes.len()
+        );
         for pane in &panes {
             assert_eq!(pane.clip, view);
             assert!(pane.screen.intersect(view).height() > 0.0);
@@ -8367,7 +9816,11 @@ mod tests {
         app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
         let token = app.current_epub_anchor().expect("Flow canonical anchor");
         let mark_ctx = app.current_mark_context();
-        assert_eq!(mark_ctx.anchor.as_deref(), Some(token.as_str()), "note/bookmark context stores the cursor token");
+        assert_eq!(
+            mark_ctx.anchor.as_deref(),
+            Some(token.as_str()),
+            "note/bookmark context stores the cursor token"
+        );
         let saved_cursor = app.flow_state.as_ref().unwrap().cursor.clone().unwrap();
         let saved_page = app.page;
         let saved_ptr = flow_ptr(&app);
@@ -8388,14 +9841,31 @@ mod tests {
         assert!(app.navigate_to_anchor(&token, None, &ctx));
         let st = app.flow_state.as_ref().unwrap();
         let pos = st.layout.locate_anchor(&token).unwrap();
-        assert_eq!(flow_ptr(&app), saved_ptr, "anchor navigation at zoom does not rebuild");
+        assert_eq!(
+            flow_ptr(&app),
+            saved_ptr,
+            "anchor navigation at zoom does not rebuild"
+        );
         assert_eq!(app.epoch, epoch);
-        assert!(st.cursor.as_ref().is_some_and(|c| c.token == token && c.pos == pos));
+        assert!(st
+            .cursor
+            .as_ref()
+            .is_some_and(|c| c.token == token && c.pos == pos));
         assert_eq!(st.row, pos.column / 2);
-        assert_eq!(app.page, pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
+        assert_eq!(
+            app.page,
+            pos.source_page
+                .min(app.doc.as_ref().unwrap().page_count() - 1)
+        );
         let target_rect = flow_pos_rect(&app, view, pos).expect("anchor target is on active row");
-        assert!(target_rect.intersect(view).width() > 1.0 && target_rect.intersect(view).height() > 1.0, "anchor target is visible at custom zoom");
-        assert!((app.zoom - fit * 2.4).abs() < 1e-4, "navigation keeps the reader's zoom");
+        assert!(
+            target_rect.intersect(view).width() > 1.0 && target_rect.intersect(view).height() > 1.0,
+            "anchor target is visible at custom zoom"
+        );
+        assert!(
+            (app.zoom - fit * 2.4).abs() < 1e-4,
+            "navigation keeps the reader's zoom"
+        );
 
         // Search jumps map a fixed source page through FlowLayout::locate_page
         // to the right spread/column and respect the same zoom/camera.
@@ -8405,16 +9875,33 @@ mod tests {
         let hit_page = hit.page.min(app.doc.as_ref().unwrap().page_count() - 1);
         app.flow_jump_to_page(hit_page);
         let st = app.flow_state.as_ref().unwrap();
-        let mapped = st.layout.locate_page(hit_page).expect("search page has a Flow block");
-        let cur = st.cursor.as_ref().expect("search jump sets semantic cursor");
+        let mapped = st
+            .layout
+            .locate_page(hit_page)
+            .expect("search page has a Flow block");
+        let cur = st
+            .cursor
+            .as_ref()
+            .expect("search jump sets semantic cursor");
         assert_eq!(cur.pos, mapped);
         assert_eq!(st.row, mapped.column / 2);
-        assert_eq!(app.page, mapped.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
+        assert_eq!(
+            app.page,
+            mapped
+                .source_page
+                .min(app.doc.as_ref().unwrap().page_count() - 1)
+        );
         let hit_rect = flow_pos_rect(&app, view, mapped).unwrap();
-        assert!(hit_rect.intersect(view).width() > 1.0 && hit_rect.intersect(view).height() > 1.0, "search target visible after magnified jump");
+        assert!(
+            hit_rect.intersect(view).width() > 1.0 && hit_rect.intersect(view).height() > 1.0,
+            "search target visible after magnified jump"
+        );
         // Current source page is always the cursor's mapped page after a
         // reading movement, never an artifact of camera zoom.
-        let expected = cur.pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1);
+        let expected = cur
+            .pos
+            .source_page
+            .min(app.doc.as_ref().unwrap().page_count() - 1);
         assert_eq!(app.page, expected);
         let _ = (saved_cursor, saved_page, moved_cursor, moved_page);
         let _ = std::fs::remove_dir_all(&app.data_dir);
@@ -8436,19 +9923,34 @@ mod tests {
         let page = app.page;
         let row = app.flow_state.as_ref().unwrap().row;
         let center = view.center();
-        flow_input_frame(&ctx, &mut app, view, vec![egui::Event::PointerMoved(center)], 1.0);
+        flow_input_frame(
+            &ctx,
+            &mut app,
+            view,
+            vec![egui::Event::PointerMoved(center)],
+            1.0,
+        );
         flow_input_frame(&ctx, &mut app, view, vec![], 1.05);
 
         // A real plain wheel event pans down within the magnified spread.
         let cam_y = app.flow_state.as_ref().unwrap().camera_y;
-        flow_input_frame(&ctx, &mut app, view, vec![egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -20.0),
-            modifiers: egui::Modifiers::default(),
-        }], 1.10);
+        flow_input_frame(
+            &ctx,
+            &mut app,
+            view,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -20.0),
+                modifiers: egui::Modifiers::default(),
+            }],
+            1.10,
+        );
         let st = app.flow_state.as_ref().unwrap();
         assert_eq!(st.row, row);
-        assert!(st.camera_y > cam_y + 1.0, "real wheel down pans within the active spread");
+        assert!(
+            st.camera_y > cam_y + 1.0,
+            "real wheel down pans within the active spread"
+        );
         assert_eq!(app.flow_wheel_accum, 0.0);
         assert_eq!(flow_ptr(&app), ptr);
         assert_eq!(app.epoch, epoch);
@@ -8457,13 +9959,26 @@ mod tests {
         let cursor_after_wheel = app.flow_state.as_ref().unwrap().cursor.clone();
         let page_after_wheel = app.page;
         let zoom_before = app.zoom;
-        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
-        flow_input_frame(&ctx, &mut app, view, vec![egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, 18.0),
-            modifiers: ctrl,
-        }], 1.15);
-        assert!(app.zoom > zoom_before, "real Ctrl+wheel magnifies the camera");
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        flow_input_frame(
+            &ctx,
+            &mut app,
+            view,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 18.0),
+                modifiers: ctrl,
+            }],
+            1.15,
+        );
+        assert!(
+            app.zoom > zoom_before,
+            "real Ctrl+wheel magnifies the camera"
+        );
         assert_eq!(flow_ptr(&app), ptr, "Ctrl+wheel never reflows");
         assert_eq!(app.epoch, epoch);
         assert_eq!(app.flow_state.as_ref().unwrap().cursor, cursor_after_wheel);
@@ -8473,14 +9988,26 @@ mod tests {
 
         // Shift+wheel arrives as horizontal raw scrolling in egui.
         let cam_x = app.flow_state.as_ref().unwrap().camera_x;
-        let shift = egui::Modifiers { shift: true, ..Default::default() };
-        flow_input_frame(&ctx, &mut app, view, vec![egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -24.0),
-            modifiers: shift,
-        }], 1.20);
+        let shift = egui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        flow_input_frame(
+            &ctx,
+            &mut app,
+            view,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -24.0),
+                modifiers: shift,
+            }],
+            1.20,
+        );
         let st = app.flow_state.as_ref().unwrap();
-        assert!(st.camera_x > cam_x + 1.0, "real Shift+wheel pans horizontally");
+        assert!(
+            st.camera_x > cam_x + 1.0,
+            "real Shift+wheel pans horizontally"
+        );
         assert_eq!(st.row, row);
         assert_eq!(flow_ptr(&app), ptr);
         assert_eq!(app.epoch, epoch);
@@ -8503,7 +10030,13 @@ mod tests {
             pressed: false,
             modifiers: egui::Modifiers::default(),
         };
-        flow_input_frame(&ctx, &mut app, view, vec![egui::Event::PointerMoved(center)], 1.25);
+        flow_input_frame(
+            &ctx,
+            &mut app,
+            view,
+            vec![egui::Event::PointerMoved(center)],
+            1.25,
+        );
         flow_input_frame(&ctx, &mut app, view, vec![down], 1.30);
         flow_input_frame(&ctx, &mut app, view, vec![moved], 1.33);
         flow_input_frame(&ctx, &mut app, view, vec![], 1.36);
@@ -8518,7 +10051,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
-    fn flow_input_frame(ctx: &egui::Context, app: &mut Ketab, view: egui::Rect, events: Vec<egui::Event>, time: f64) {
+    fn flow_input_frame(
+        ctx: &egui::Context,
+        app: &mut Ketab,
+        view: egui::Rect,
+        events: Vec<egui::Event>,
+        time: f64,
+    ) {
         let raw = egui::RawInput {
             screen_rect: Some(view),
             time: Some(time),
@@ -8529,7 +10068,11 @@ mod tests {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show(ctx, |ui| {
-                    let response = ui.interact(view, egui::Id::new("flow-real-input-view"), egui::Sense::click_and_drag());
+                    let response = ui.interact(
+                        view,
+                        egui::Id::new("flow-real-input-view"),
+                        egui::Sense::click_and_drag(),
+                    );
                     app.flow_input(&response, view, ctx);
                 });
         });
@@ -8546,7 +10089,10 @@ mod tests {
         time: f64,
     ) -> egui::FullOutput {
         let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 803.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1440.0, 803.0),
+            )),
             time: Some(time),
             events,
             ..Default::default()
@@ -8561,7 +10107,12 @@ mod tests {
         events: Vec<egui::Event>,
         time: f64,
     ) -> egui::FullOutput {
-        let raw = egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() };
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
         ctx.run(raw, |ctx| app.ui_frame(ctx))
     }
 
@@ -8569,19 +10120,26 @@ mod tests {
     fn open_browser_geometry_is_compact_and_always_fits_the_window() {
         let normal = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1150.0, 820.0));
         let compact = open_dialog_size(normal);
-        assert_eq!(compact, egui::vec2(528.0, 424.0), "browser opens as a compact centred dialog");
+        assert_eq!(
+            compact,
+            egui::vec2(528.0, 424.0),
+            "browser opens as a compact centred dialog"
+        );
         assert!(compact.x < normal.width() * 0.5 && compact.y < normal.height() * 0.6);
         // It shrinks on the app's minimum-size window instead of running off-screen.
         let tiny = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(420.0, 420.0));
         let small = open_dialog_size(tiny);
         assert!(small.x < compact.x && small.y < compact.y);
-        assert!(small.x + 24.0 <= tiny.width(), "inner width plus window frame must fit: {small:?}");
-        assert!(small.y + 52.0 <= tiny.height(), "inner height plus title bar/frame must fit: {small:?}");
+        assert!(
+            small.x + 24.0 <= tiny.width(),
+            "inner width plus window frame must fit: {small:?}"
+        );
+        assert!(
+            small.y + 52.0 <= tiny.height(),
+            "inner height plus title bar/frame must fit: {small:?}"
+        );
 
-        for (tag, screen) in [
-            ("open-size-normal", normal),
-            ("open-size-tiny", tiny),
-        ] {
+        for (tag, screen) in [("open-size-normal", normal), ("open-size-tiny", tiny)] {
             let ctx = egui::Context::default();
             ctx.set_pixels_per_point(1.0);
             let mut app = app_with(Some(book_path()), tag);
@@ -8594,9 +10152,19 @@ mod tests {
                 rect = ctx.memory(|m| m.area_rect(egui::Id::new("Open a book")));
             }
             let rect = rect.expect("Open dialog must be laid out");
-            assert!(rect.width() <= compact.x + 20.0, "{tag}: dialog stretched to width {} on {screen:?}", rect.width());
-            assert!(rect.left() >= screen.left() && rect.right() <= screen.right(), "{tag}: dialog {rect:?} leaves the window horizontally");
-            assert!(rect.top() >= screen.top() && rect.bottom() <= screen.bottom(), "{tag}: dialog {rect:?} leaves the window vertically");
+            assert!(
+                rect.width() <= compact.x + 20.0,
+                "{tag}: dialog stretched to width {} on {screen:?}",
+                rect.width()
+            );
+            assert!(
+                rect.left() >= screen.left() && rect.right() <= screen.right(),
+                "{tag}: dialog {rect:?} leaves the window horizontally"
+            );
+            assert!(
+                rect.top() >= screen.top() && rect.bottom() <= screen.bottom(),
+                "{tag}: dialog {rect:?} leaves the window vertically"
+            );
             let _ = std::fs::remove_dir_all(&app.data_dir);
         }
     }
@@ -8613,19 +10181,38 @@ mod tests {
             let _ = headless_frame_in(&ctx, &mut app, screen, vec![], t);
             t += 0.05;
         }
-        let rect = ctx.memory(|m| m.area_rect(egui::Id::new("Open a book"))).expect("Open dialog rect");
+        let rect = ctx
+            .memory(|m| m.area_rect(egui::Id::new("Open a book")))
+            .expect("Open dialog rect");
         // egui paints the title-bar close X at the top-right of the window.
         let close = egui::pos2(rect.right() - 12.0, rect.top() + 18.0);
-        assert!(screen.contains(close), "Close button must be on-screen: {close:?} in {screen:?}");
-        let press = |pressed| egui::Event::PointerButton { pos: close, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::default() };
-        let _ = headless_frame_in(&ctx, &mut app, screen, vec![egui::Event::PointerMoved(close)], t);
+        assert!(
+            screen.contains(close),
+            "Close button must be on-screen: {close:?} in {screen:?}"
+        );
+        let press = |pressed| egui::Event::PointerButton {
+            pos: close,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = headless_frame_in(
+            &ctx,
+            &mut app,
+            screen,
+            vec![egui::Event::PointerMoved(close)],
+            t,
+        );
         t += 0.04;
         let _ = headless_frame_in(&ctx, &mut app, screen, vec![press(true)], t);
         t += 0.04;
         let _ = headless_frame_in(&ctx, &mut app, screen, vec![press(false)], t);
         t += 0.08;
         let _ = headless_frame_in(&ctx, &mut app, screen, vec![], t);
-        assert!(!app.show_browser, "clicking the visible title-bar X must close the compact browser");
+        assert!(
+            !app.show_browser,
+            "clicking the visible title-bar X must close the compact browser"
+        );
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -8650,10 +10237,18 @@ mod tests {
                 _ => None,
             })
             .collect();
-        let dimmer = rects.iter().find(|(_, rect, fill)| *rect == screen && *fill == dim).expect("full-window dimmer rectangle must be painted");
+        let dimmer = rects
+            .iter()
+            .find(|(_, rect, fill)| *rect == screen && *fill == dim)
+            .expect("full-window dimmer rectangle must be painted");
         assert_eq!(dimmer.0, output.shapes.len() - 1, "the dimmer must be the topmost painted shape, above title bar, toolbar, sidebars, page overlays and popups");
         // Chrome is actually painted underneath it, not skipped.
-        assert!(rects.iter().any(|(i, rect, _)| *i < dimmer.0 && rect.width() == screen.width() && rect.height() < 120.0), "title bar/toolbar panels should sit below the dimmer");
+        assert!(
+            rects.iter().any(|(i, rect, _)| *i < dimmer.0
+                && rect.width() == screen.width()
+                && rect.height() < 120.0),
+            "title bar/toolbar panels should sit below the dimmer"
+        );
 
         // 0% is completely transparent: no dim rectangle is emitted.
         app.settings.dim_percent = 0;
@@ -8691,9 +10286,14 @@ mod tests {
         for (points, stroke) in lines {
             let dx = (points[1].x - points[0].x).abs();
             let dy = (points[1].y - points[0].y).abs();
-            let near_top = points[0].y.min(points[1].y) <= crate::title_bar::TITLE_BAR_HEIGHT + 130.0;
+            let near_top =
+                points[0].y.min(points[1].y) <= crate::title_bar::TITLE_BAR_HEIGHT + 130.0;
             assert!(
-                !(near_top && dy < 0.05 && dx >= screen.width() * 0.8 && stroke.width > 0.0 && stroke.color.a() > 0),
+                !(near_top
+                    && dy < 0.05
+                    && dx >= screen.width() * 0.8
+                    && stroke.width > 0.0
+                    && stroke.color.a() > 0),
                 "visible full-width rule at the title bar/toolbar boundary: {points:?} {stroke:?}"
             );
         }
@@ -8783,13 +10383,23 @@ mod tests {
 
     /// Centres of the real top-bar Previous/Next pill buttons in Flow, found
     /// from the painted 30x30 button backgrounds flanking the "/ N" label.
-    fn flow_toolbar_turn_buttons(output: &egui::FullOutput, page_count: usize) -> (egui::Pos2, egui::Pos2) {
+    fn flow_toolbar_turn_buttons(
+        output: &egui::FullOutput,
+        page_count: usize,
+    ) -> (egui::Pos2, egui::Pos2) {
         let label = format!("/ {page_count}");
-        let page_label = painted_text_rects(output, &label).into_iter().next().expect("page count label is painted");
+        let page_label = painted_text_rects(output, &label)
+            .into_iter()
+            .next()
+            .expect("page count label is painted");
         let row_y = page_label.center().y;
         let mut pills: Vec<egui::Rect> = painted_rects(output)
             .into_iter()
-            .filter(|r| (r.width() - 30.0).abs() < 1.0 && (r.height() - 30.0).abs() < 1.0 && (r.center().y - row_y).abs() < 3.0)
+            .filter(|r| {
+                (r.width() - 30.0).abs() < 1.0
+                    && (r.height() - 30.0).abs() < 1.0
+                    && (r.center().y - row_y).abs() < 3.0
+            })
             .collect();
         pills.sort_by(|a, b| a.min.x.partial_cmp(&b.min.x).unwrap());
         pills.dedup_by(|a, b| (a.min.x - b.min.x).abs() < 0.5 && (a.min.y - b.min.y).abs() < 0.5);
@@ -8823,13 +10433,18 @@ mod tests {
             // Enter Flow through the real toolbar button.
             let output = headless_frame_out(&ctx, &mut app, vec![], t);
             t += 0.05;
-            let flow_pos = *text_centers(&output, "Flow").first().expect("Flow toolbar label");
+            let flow_pos = *text_centers(&output, "Flow")
+                .first()
+                .expect("Flow toolbar label");
             t = headless_click(&ctx, &mut app, flow_pos, t);
             for _ in 0..4 {
                 headless_frame(&ctx, &mut app, vec![], t);
                 t += 0.05;
             }
-            assert!(app.is_flow() && app.flow_state.is_some(), "Flow mode entered through the real UI");
+            assert!(
+                app.is_flow() && app.flow_state.is_some(),
+                "Flow mode entered through the real UI"
+            );
 
             // Start mid-book with a custom camera zoom so any reset is visible.
             app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
@@ -8859,7 +10474,8 @@ mod tests {
             pause(&mut app, &mut t);
             let output = headless_frame_out(&ctx, &mut app, vec![], t);
             t += 0.05;
-            let (top_prev, top_next) = flow_toolbar_turn_buttons(&output, app.doc.as_ref().unwrap().page_count());
+            let (top_prev, top_next) =
+                flow_toolbar_turn_buttons(&output, app.doc.as_ref().unwrap().page_count());
 
             // 1) Top-bar Next clicked twice with real pointer events.
             let before_row = row(&app);
@@ -8868,13 +10484,31 @@ mod tests {
             let mid_row = row(&app);
             let mid_y = camera_y(&app);
             t = headless_click(&ctx, &mut app, top_next, t);
-            assert!((app.zoom - zoom).abs() < 1e-5, "{columns} columns: top-bar Next double-click must not reset zoom ({zoom} -> {})", app.zoom);
+            assert!(
+                (app.zoom - zoom).abs() < 1e-5,
+                "{columns} columns: top-bar Next double-click must not reset zoom ({zoom} -> {})",
+                app.zoom
+            );
             if columns > 1 {
-                assert_eq!(mid_row, before_row + 1, "{columns} columns: first top-bar Next turns one spread");
-                assert_eq!(row(&app), before_row + 2, "{columns} columns: second top-bar Next turns one more spread");
+                assert_eq!(
+                    mid_row,
+                    before_row + 1,
+                    "{columns} columns: first top-bar Next turns one spread"
+                );
+                assert_eq!(
+                    row(&app),
+                    before_row + 2,
+                    "{columns} columns: second top-bar Next turns one more spread"
+                );
             } else {
-                assert!(mid_y > before_y + 1.0, "first top-bar Next scrolls single-column Flow forward");
-                assert!(camera_y(&app) > mid_y + 1.0, "second top-bar Next scrolls single-column Flow forward again");
+                assert!(
+                    mid_y > before_y + 1.0,
+                    "first top-bar Next scrolls single-column Flow forward"
+                );
+                assert!(
+                    camera_y(&app) > mid_y + 1.0,
+                    "second top-bar Next scrolls single-column Flow forward again"
+                );
             }
 
             // 2) Top-bar Prev clicked twice.
@@ -8885,13 +10519,31 @@ mod tests {
             let mid_row = row(&app);
             let mid_y = camera_y(&app);
             t = headless_click(&ctx, &mut app, top_prev, t);
-            assert!((app.zoom - zoom).abs() < 1e-5, "{columns} columns: top-bar Prev double-click must not reset zoom ({zoom} -> {})", app.zoom);
+            assert!(
+                (app.zoom - zoom).abs() < 1e-5,
+                "{columns} columns: top-bar Prev double-click must not reset zoom ({zoom} -> {})",
+                app.zoom
+            );
             if columns > 1 {
-                assert_eq!(mid_row, before_row - 1, "{columns} columns: first top-bar Prev turns back one spread");
-                assert_eq!(row(&app), before_row - 2, "{columns} columns: second top-bar Prev turns back one more spread");
+                assert_eq!(
+                    mid_row,
+                    before_row - 1,
+                    "{columns} columns: first top-bar Prev turns back one spread"
+                );
+                assert_eq!(
+                    row(&app),
+                    before_row - 2,
+                    "{columns} columns: second top-bar Prev turns back one more spread"
+                );
             } else {
-                assert!(mid_y < before_y - 1.0, "first top-bar Prev scrolls single-column Flow back");
-                assert!(camera_y(&app) < mid_y - 1.0, "second top-bar Prev scrolls single-column Flow back again");
+                assert!(
+                    mid_y < before_y - 1.0,
+                    "first top-bar Prev scrolls single-column Flow back"
+                );
+                assert!(
+                    camera_y(&app) < mid_y - 1.0,
+                    "second top-bar Prev scrolls single-column Flow back again"
+                );
             }
 
             // 3) In-viewer edge Next clicked twice. These painted turners live
@@ -8903,14 +10555,35 @@ mod tests {
             let mid_row = row(&app);
             let mid_y = camera_y(&app);
             t = headless_click(&ctx, &mut app, edge_next, t);
-            assert!((app.zoom - zoom).abs() < 1e-4, "{columns} columns: double-clicking edge Next must not zoom/reset ({zoom} -> {})", app.zoom);
-            assert!(app.flow_zoom_custom, "{columns} columns: custom zoom stays active after edge Next double-click");
+            assert!(
+                (app.zoom - zoom).abs() < 1e-4,
+                "{columns} columns: double-clicking edge Next must not zoom/reset ({zoom} -> {})",
+                app.zoom
+            );
+            assert!(
+                app.flow_zoom_custom,
+                "{columns} columns: custom zoom stays active after edge Next double-click"
+            );
             if columns > 1 {
-                assert_eq!(mid_row, before_row + 1, "{columns} columns: first edge Next turns one spread");
-                assert_eq!(row(&app), before_row + 2, "{columns} columns: second edge Next turns one more spread instead of zooming");
+                assert_eq!(
+                    mid_row,
+                    before_row + 1,
+                    "{columns} columns: first edge Next turns one spread"
+                );
+                assert_eq!(
+                    row(&app),
+                    before_row + 2,
+                    "{columns} columns: second edge Next turns one more spread instead of zooming"
+                );
             } else {
-                assert!(mid_y > before_y + 1.0, "first edge Next scrolls single-column Flow forward");
-                assert!(camera_y(&app) > mid_y + 1.0, "second edge Next scrolls single-column Flow forward instead of zooming");
+                assert!(
+                    mid_y > before_y + 1.0,
+                    "first edge Next scrolls single-column Flow forward"
+                );
+                assert!(
+                    camera_y(&app) > mid_y + 1.0,
+                    "second edge Next scrolls single-column Flow forward instead of zooming"
+                );
             }
 
             // 4) In-viewer edge Prev clicked twice.
@@ -8921,23 +10594,46 @@ mod tests {
             let mid_row = row(&app);
             let mid_y = camera_y(&app);
             t = headless_click(&ctx, &mut app, edge_prev, t);
-            assert!((app.zoom - zoom).abs() < 1e-4, "{columns} columns: double-clicking edge Prev must not zoom/reset ({zoom} -> {})", app.zoom);
-            assert!(app.flow_zoom_custom, "{columns} columns: custom zoom stays active after edge Prev double-click");
+            assert!(
+                (app.zoom - zoom).abs() < 1e-4,
+                "{columns} columns: double-clicking edge Prev must not zoom/reset ({zoom} -> {})",
+                app.zoom
+            );
+            assert!(
+                app.flow_zoom_custom,
+                "{columns} columns: custom zoom stays active after edge Prev double-click"
+            );
             if columns > 1 {
-                assert_eq!(mid_row, before_row - 1, "{columns} columns: first edge Prev turns back one spread");
+                assert_eq!(
+                    mid_row,
+                    before_row - 1,
+                    "{columns} columns: first edge Prev turns back one spread"
+                );
                 assert_eq!(row(&app), before_row - 2, "{columns} columns: second edge Prev turns back one more spread instead of zooming");
             } else {
-                assert!(mid_y < before_y - 1.0, "first edge Prev scrolls single-column Flow back");
-                assert!(camera_y(&app) < mid_y - 1.0, "second edge Prev scrolls single-column Flow back instead of zooming");
+                assert!(
+                    mid_y < before_y - 1.0,
+                    "first edge Prev scrolls single-column Flow back"
+                );
+                assert!(
+                    camera_y(&app) < mid_y - 1.0,
+                    "second edge Prev scrolls single-column Flow back instead of zooming"
+                );
             }
 
             // 5) A genuine double-click on the reading surface still resets to fit.
             pause(&mut app, &mut t);
-            assert!((app.zoom - zoom).abs() < 1e-4, "buttons left the custom zoom intact before the surface test");
+            assert!(
+                (app.zoom - zoom).abs() < 1e-4,
+                "buttons left the custom zoom intact before the surface test"
+            );
             t = headless_click(&ctx, &mut app, view.center(), t);
             let _ = headless_click(&ctx, &mut app, view.center(), t);
             assert!((app.zoom - fit).abs() < 1e-5, "{columns} columns: genuine surface double-click resets zoom to fit (got {} expected {fit})", app.zoom);
-            assert!(!app.flow_zoom_custom, "{columns} columns: surface double-click returns to fitted Flow");
+            assert!(
+                !app.flow_zoom_custom,
+                "{columns} columns: surface double-click returns to fitted Flow"
+            );
             let _ = std::fs::remove_dir_all(&app.data_dir);
         }
     }
@@ -8961,7 +10657,10 @@ mod tests {
         // Click Flow in the second row.
         let flow_pos = *flow_centers.first().expect("Flow label must be rendered");
         t = headless_click(&ctx, &mut app, flow_pos, t);
-        assert!(app.is_flow(), "clicking the real Flow button must enter Flow mode");
+        assert!(
+            app.is_flow(),
+            "clicking the real Flow button must enter Flow mode"
+        );
         assert!(app.flow_state.is_some());
         headless_frame(&ctx, &mut app, vec![], t);
         t += 0.05;
@@ -8969,7 +10668,10 @@ mod tests {
         // Click the dedicated Text settings button in the pinned top-right cluster.
         let text_pos = *text_centers_v.first().expect("Text label must be rendered");
         t = headless_click(&ctx, &mut app, text_pos, t);
-        assert!(app.show_text_settings, "Text button must open the compact text settings window");
+        assert!(
+            app.show_text_settings,
+            "Text button must open the compact text settings window"
+        );
         headless_frame(&ctx, &mut app, vec![], t);
         t += 0.05;
 
@@ -8979,8 +10681,14 @@ mod tests {
         let settings_c = *settings_centers.first().expect("Settings label");
         let collapse_pos = egui::pos2(settings_c.x - 118.0, settings_c.y);
         t = headless_click(&ctx, &mut app, collapse_pos, t);
-        assert!(app.top_collapsed, "collapse button must hide the top toolbar");
-        assert!(!app.show_text_settings, "collapsing also closes floating text settings");
+        assert!(
+            app.top_collapsed,
+            "collapse button must hide the top toolbar"
+        );
+        assert!(
+            !app.show_text_settings,
+            "collapsing also closes floating text settings"
+        );
         // Esc restores the toolbar.
         let esc = egui::Event::Key {
             key: egui::Key::Escape,
@@ -9001,7 +10709,10 @@ mod tests {
         headless_frame(&ctx, &mut app, vec![], t);
         t += 0.05;
         let _ = headless_click(&ctx, &mut app, egui::pos2(1412.0, 64.0), t);
-        assert!(!app.top_collapsed, "the same small button at top-right must restore the toolbar");
+        assert!(
+            !app.top_collapsed,
+            "the same small button at top-right must restore the toolbar"
+        );
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -9047,7 +10758,10 @@ mod tests {
             change(&mut app.settings.font);
             app.apply_typography(&ctx);
             let new_count = app.doc.as_ref().unwrap().page_count();
-            assert!(new_count > old_count, "{name} must reflow the book: {old_count} -> {new_count}");
+            assert!(
+                new_count > old_count,
+                "{name} must reflow the book: {old_count} -> {new_count}"
+            );
             if name == "font size" {
                 assert!((app.epub_style.font_size - 44.0).abs() < 1e-6);
                 assert!((app.epub_style.font_size - old.font_size).abs() > 1.0);
@@ -9061,7 +10775,10 @@ mod tests {
                 assert!((app.epub_style.paragraph_spacing - 24.0).abs() < 1e-6);
                 assert!((app.epub_style.paragraph_spacing - old.paragraph_spacing).abs() > 5.0);
             }
-            assert!(app.text_status.as_deref().is_some_and(|s| s.contains("Applied")));
+            assert!(app
+                .text_status
+                .as_deref()
+                .is_some_and(|s| s.contains("Applied")));
             let _ = std::fs::remove_dir_all(&app.data_dir);
         }
     }
@@ -9083,12 +10800,18 @@ mod tests {
         app.typography_dirty_since = Some(Instant::now() - Duration::from_millis(260));
         headless_frame(&ctx, &mut app, vec![], 1.0);
         let new_count = app.doc.as_ref().unwrap().page_count();
-        assert!(new_count > old_count, "idle frame should apply pending text settings: {old_count} -> {new_count}");
+        assert!(
+            new_count > old_count,
+            "idle frame should apply pending text settings: {old_count} -> {new_count}"
+        );
         assert!((app.epub_style.font_size - 42.0).abs() < 1e-6);
         assert!((app.epub_style.line_spacing - 1.7).abs() < 1e-6);
         assert!((app.epub_style.letter_spacing - 0.6).abs() < 1e-6);
         assert!((app.epub_style.paragraph_spacing - 10.0).abs() < 1e-6);
-        assert!(app.text_status.as_deref().is_some_and(|s| s.contains("Applied")));
+        assert!(app
+            .text_status
+            .as_deref()
+            .is_some_and(|s| s.contains("Applied")));
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -9102,29 +10825,57 @@ mod tests {
             let st = app.flow_state.as_ref().unwrap();
             assert_eq!(app.settings.flow_width, 0);
             assert_eq!(st.flow_width, 0);
-            assert_eq!(st.layout.columns, n, "0% width keeps exactly the columns chosen on the dial");
+            assert_eq!(
+                st.layout.columns, n,
+                "0% width keeps exactly the columns chosen on the dial"
+            );
             let fit = st.fit_zoom;
             assert!((fit - app.flow_fit_zoom_for(view, n)).abs() < 1e-6);
             let pad_x = FLOW_SIDE_PAD;
             let pad_y = FLOW_TOP_PAD;
             let avail = (view.width() - 2.0 * pad_x - (n as f32 - 1.0) * FLOW_GUTTER).max(100.0);
             let expected_col_w = (avail / (n as f32 * fit)).clamp(FLOW_MIN_COL_W, FLOW_MAX_COL_W);
-            assert!((st.layout.col_w - expected_col_w).abs() < 0.02, "n={n}: classic column measure");
-            assert!((st.layout.col_h - (view.height() - 2.0 * pad_y) / fit).abs() < 0.02, "n={n}: classic column height");
+            assert!(
+                (st.layout.col_w - expected_col_w).abs() < 0.02,
+                "n={n}: classic column measure"
+            );
+            assert!(
+                (st.layout.col_h - (view.height() - 2.0 * pad_y) / fit).abs() < 0.02,
+                "n={n}: classic column height"
+            );
             let panes = app.flow_visible_panes(view, 1.0);
-            assert_eq!(panes.len(), n, "n={n}: fitted screen shows all parallel columns");
+            assert_eq!(
+                panes.len(),
+                n,
+                "n={n}: fitted screen shows all parallel columns"
+            );
             let mut sorted: Vec<_> = panes.iter().collect();
             sorted.sort_by(|a, b| a.screen.min.x.partial_cmp(&b.screen.min.x).unwrap());
             let first = sorted.first().unwrap();
-            assert!((first.screen.min.x - (view.min.x + pad_x)).abs() <= 0.55, "n={n}: classic left margin is {pad_x}px");
-            assert!((first.screen.min.y - (view.min.y + pad_y)).abs() <= 0.55, "n={n}: classic top margin is {pad_y}px");
+            assert!(
+                (first.screen.min.x - (view.min.x + pad_x)).abs() <= 0.55,
+                "n={n}: classic left margin is {pad_x}px"
+            );
+            assert!(
+                (first.screen.min.y - (view.min.y + pad_y)).abs() <= 0.55,
+                "n={n}: classic top margin is {pad_y}px"
+            );
             if n > 1 {
-                assert!((first.screen.max.y - (view.max.y - pad_y)).abs() <= 0.55, "n={n}: fitted spread keeps classic bottom margin");
+                assert!(
+                    (first.screen.max.y - (view.max.y - pad_y)).abs() <= 0.55,
+                    "n={n}: fitted spread keeps classic bottom margin"
+                );
                 for pair in sorted.windows(2) {
                     let gap = pair[1].screen.min.x - pair[0].screen.max.x;
-                    assert!((gap - FLOW_GUTTER).abs() <= 1.05, "n={n}: classic gutter {FLOW_GUTTER}, got {gap}");
+                    assert!(
+                        (gap - FLOW_GUTTER).abs() <= 1.05,
+                        "n={n}: classic gutter {FLOW_GUTTER}, got {gap}"
+                    );
                 }
-                assert!((sorted.last().unwrap().screen.max.x - (view.max.x - pad_x)).abs() <= 0.55, "n={n}: classic right margin");
+                assert!(
+                    (sorted.last().unwrap().screen.max.x - (view.max.x - pad_x)).abs() <= 0.55,
+                    "n={n}: classic right margin"
+                );
             }
             let _ = std::fs::remove_dir_all(&app.data_dir);
         }
@@ -9151,15 +10902,24 @@ mod tests {
             app.flow_update(view, &ctx, Instant::now());
             app.flow_jump_to_page(app.doc.as_ref().unwrap().page_count() / 2);
             let st = app.flow_state.as_ref().unwrap();
-            assert_eq!(st.layout.columns, n, "n={n}: default width respects the dial");
+            assert_eq!(
+                st.layout.columns, n,
+                "n={n}: default width respects the dial"
+            );
             let mut line_px = st.layout.col_w * app.zoom;
             if n == 1 {
                 assert!((line_px - FLOW_MAX_COL_W * st.fit_zoom).abs() < 0.05, "wide single column starts at the classic readable cap, not the full page: {line_px}");
-                assert!(line_px < view.width() * 0.75, "classic single-column cap leaves real room to widen: {line_px} of {}", view.width());
+                assert!(
+                    line_px < view.width() * 0.75,
+                    "classic single-column cap leaves real room to widen: {line_px} of {}",
+                    view.width()
+                );
             }
             let mut previous_columns = n;
             for width in [25u8, 50, 75, 100] {
-                let anchor = app.current_epub_anchor().expect("anchor before width change");
+                let anchor = app
+                    .current_epub_anchor()
+                    .expect("anchor before width change");
                 let old_layout = app.flow_state.as_ref().unwrap().layout.clone();
                 let old_epoch = app.epoch;
                 app.settings.flow_width = width;
@@ -9167,37 +10927,93 @@ mod tests {
                 // changes for every column count with no special branch.
                 app.flow_update(view, &ctx, Instant::now());
                 let st = app.flow_state.as_ref().unwrap();
-                assert!(!Arc::ptr_eq(&st.layout, &old_layout), "n={n} width {width}% must publish a new layout");
-                assert!(app.epoch > old_epoch, "n={n} width {width}% invalidates old raster tiles");
+                assert!(
+                    !Arc::ptr_eq(&st.layout, &old_layout),
+                    "n={n} width {width}% must publish a new layout"
+                );
+                assert!(
+                    app.epoch > old_epoch,
+                    "n={n} width {width}% invalidates old raster tiles"
+                );
                 assert_eq!(st.flow_width, width);
                 let expected_columns = flow_effective_columns(n, width);
-                assert_eq!(st.columns, expected_columns, "n={n} width {width}%: stored effective columns");
-                assert_eq!(st.layout.columns, expected_columns, "n={n} width {width}%: layout parallel columns");
-                assert!(expected_columns <= previous_columns, "n={n}: width freedom never adds columns");
+                assert_eq!(
+                    st.columns, expected_columns,
+                    "n={n} width {width}%: stored effective columns"
+                );
+                assert_eq!(
+                    st.layout.columns, expected_columns,
+                    "n={n} width {width}%: layout parallel columns"
+                );
+                assert!(
+                    expected_columns <= previous_columns,
+                    "n={n}: width freedom never adds columns"
+                );
                 previous_columns = expected_columns;
-                assert!((app.zoom - st.fit_zoom).abs() < 1e-5, "n={n} width {width}%: default camera refits");
+                assert!(
+                    (app.zoom - st.fit_zoom).abs() < 1e-5,
+                    "n={n} width {width}%: default camera refits"
+                );
                 let cursor = st.cursor.as_ref().expect("cursor survives width reflow");
-                assert_eq!(cursor.token, anchor, "n={n} width {width}%: reading passage anchored");
-                assert_eq!(Some(cursor.pos), st.layout.locate_anchor(&anchor), "n={n} width {width}%: cursor relocated");
-                assert_eq!(app.page, cursor.pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
+                assert_eq!(
+                    cursor.token, anchor,
+                    "n={n} width {width}%: reading passage anchored"
+                );
+                assert_eq!(
+                    Some(cursor.pos),
+                    st.layout.locate_anchor(&anchor),
+                    "n={n} width {width}%: cursor relocated"
+                );
+                assert_eq!(
+                    app.page,
+                    cursor
+                        .pos
+                        .source_page
+                        .min(app.doc.as_ref().unwrap().page_count() - 1)
+                );
                 let new_line_px = st.layout.col_w * app.zoom;
-                assert!(new_line_px > line_px + 0.5, "n={n} width {width}%: lines grow monotonically: {line_px} -> {new_line_px}");
+                assert!(
+                    new_line_px > line_px + 0.5,
+                    "n={n} width {width}%: lines grow monotonically: {line_px} -> {new_line_px}"
+                );
                 line_px = new_line_px;
-                let rect = flow_pos_rect(&app, view, cursor.pos).expect("anchored block on the active row");
-                assert!(rect.intersect(view).width() > 1.0 && rect.intersect(view).height() > 1.0, "n={n} width {width}%: anchored passage remains visible");
+                let rect = flow_pos_rect(&app, view, cursor.pos)
+                    .expect("anchored block on the active row");
+                assert!(
+                    rect.intersect(view).width() > 1.0 && rect.intersect(view).height() > 1.0,
+                    "n={n} width {width}%: anchored passage remains visible"
+                );
             }
             let st = app.flow_state.as_ref().unwrap();
-            assert_eq!(st.layout.columns, 1, "n={n}: 100% width reaches one full-page column");
+            assert_eq!(
+                st.layout.columns, 1,
+                "n={n}: 100% width reaches one full-page column"
+            );
             assert_eq!(st.flow_width, 100);
-            assert!((st.layout.col_w * app.zoom - view.width()).abs() < 0.05, "n={n}: full-page line spans the complete viewport width: {}", st.layout.col_w * app.zoom);
+            assert!(
+                (st.layout.col_w * app.zoom - view.width()).abs() < 0.05,
+                "n={n}: full-page line spans the complete viewport width: {}",
+                st.layout.col_w * app.zoom
+            );
             let (min_x, _, min_y, _) = flow_limits(&app, view);
-            assert!(min_x.abs() < 0.01 && min_y.abs() < 0.01, "n={n}: maximum width removes outer margins");
+            assert!(
+                min_x.abs() < 0.01 && min_y.abs() < 0.01,
+                "n={n}: maximum width removes outer margins"
+            );
             let panes = app.flow_visible_panes(view, 1.0);
             assert!(!panes.is_empty());
             for pane in &panes {
                 assert_eq!(pane.clip, view);
-                assert!((pane.screen.min.x - view.min.x).abs() <= 0.01, "n={n}: full-page text starts at the viewport's left edge: {}", pane.screen.min.x);
-                assert!((pane.screen.max.x - view.max.x).abs() <= 0.55, "n={n}: full-page text reaches the viewport's right edge: {}", pane.screen.max.x);
+                assert!(
+                    (pane.screen.min.x - view.min.x).abs() <= 0.01,
+                    "n={n}: full-page text starts at the viewport's left edge: {}",
+                    pane.screen.min.x
+                );
+                assert!(
+                    (pane.screen.max.x - view.max.x).abs() <= 0.55,
+                    "n={n}: full-page text reaches the viewport's right edge: {}",
+                    pane.screen.max.x
+                );
             }
             // Maximum width is baked into the fitted layout: pure zoom still
             // never reflows, and Reset returns to the same full-page fit.
@@ -9210,8 +11026,15 @@ mod tests {
             app.flow_update(view, &ctx, Instant::now());
             let st = app.flow_state.as_ref().unwrap();
             assert!((app.zoom - full_fit * 1.7).abs() < 1e-4);
-            assert_eq!(flow_ptr(&app), full_ptr, "n={n}: zoom after width change reuses the exact layout");
-            assert_eq!(app.epoch, full_epoch, "n={n}: zoom after width change keeps the tile generation");
+            assert_eq!(
+                flow_ptr(&app),
+                full_ptr,
+                "n={n}: zoom after width change reuses the exact layout"
+            );
+            assert_eq!(
+                app.epoch, full_epoch,
+                "n={n}: zoom after width change keeps the tile generation"
+            );
             assert_eq!(st.cursor, full_cursor);
             assert_eq!(app.page, full_page);
             app.flow_reset_default_zoom(view, &ctx);
@@ -9241,41 +11064,94 @@ mod tests {
             app.flow_update(view, &ctx, Instant::now());
             let st = app.flow_state.as_ref().unwrap();
             assert_eq!(st.flow_width, 100);
-            assert_eq!(st.layout.columns, 1, "n={n}: maximum width merges parallel columns into one full-page column");
-            assert!(!Arc::ptr_eq(&st.layout, &old_layout), "n={n}: maximum width publishes new fitted geometry even with custom zoom");
-            assert_eq!(app.epoch, old_epoch + 1, "n={n}: maximum width invalidates old tiles once");
-            assert!((app.zoom - custom_zoom).abs() < 1e-4, "n={n}: custom physical zoom preserved across the width change");
+            assert_eq!(
+                st.layout.columns, 1,
+                "n={n}: maximum width merges parallel columns into one full-page column"
+            );
+            assert!(
+                !Arc::ptr_eq(&st.layout, &old_layout),
+                "n={n}: maximum width publishes new fitted geometry even with custom zoom"
+            );
+            assert_eq!(
+                app.epoch,
+                old_epoch + 1,
+                "n={n}: maximum width invalidates old tiles once"
+            );
+            assert!(
+                (app.zoom - custom_zoom).abs() < 1e-4,
+                "n={n}: custom physical zoom preserved across the width change"
+            );
             assert!(app.flow_zoom_custom);
-            let cursor = st.cursor.as_ref().expect("cursor survives the width change");
+            let cursor = st
+                .cursor
+                .as_ref()
+                .expect("cursor survives the width change");
             assert_eq!(cursor.token, canonical);
             assert_eq!(st.layout.locate_anchor(&canonical), Some(cursor.pos));
-            assert_eq!(app.page, cursor.pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
+            assert_eq!(
+                app.page,
+                cursor
+                    .pos
+                    .source_page
+                    .min(app.doc.as_ref().unwrap().page_count() - 1)
+            );
             let fit = st.fit_zoom;
             let (min_x, max_x, min_y, max_y) = flow_limits(&app, view);
-            assert!(min_x.abs() < 0.01 && min_y.abs() < 0.01, "n={n}: maximum width has zero outer camera bounds");
+            assert!(
+                min_x.abs() < 0.01 && min_y.abs() < 0.01,
+                "n={n}: maximum width has zero outer camera bounds"
+            );
             assert!(st.camera_x >= min_x - 0.02 && st.camera_x <= max_x + 0.02);
             assert!(st.camera_y >= min_y - 0.02 && st.camera_y <= max_y + 0.02);
             let custom_ptr = flow_ptr(&app);
             app.flow_reset_default_zoom(view, &ctx);
             let st = app.flow_state.as_ref().unwrap();
-            assert_eq!(flow_ptr(&app), custom_ptr, "n={n}: Reset returns to the fitted full-page camera without reflow");
+            assert_eq!(
+                flow_ptr(&app),
+                custom_ptr,
+                "n={n}: Reset returns to the fitted full-page camera without reflow"
+            );
             assert_eq!(app.epoch, old_epoch + 1);
-            assert_eq!(st.cursor.as_ref().map(|c| c.token.as_str()), Some(canonical.as_str()));
-            assert!((app.zoom - fit).abs() < 1e-5, "n={n}: Reset restores the fitted single-column scale");
-            assert!(st.camera_x.abs() < 0.01, "n={n}: fitted full-page camera is horizontally edge-to-edge");
+            assert_eq!(
+                st.cursor.as_ref().map(|c| c.token.as_str()),
+                Some(canonical.as_str())
+            );
+            assert!(
+                (app.zoom - fit).abs() < 1e-5,
+                "n={n}: Reset restores the fitted single-column scale"
+            );
+            assert!(
+                st.camera_x.abs() < 0.01,
+                "n={n}: fitted full-page camera is horizontally edge-to-edge"
+            );
             let panes = app.flow_visible_panes(view, 1.0);
             assert!(!panes.is_empty());
-            let left = panes.iter().map(|p| p.screen.min.x).fold(f32::INFINITY, f32::min);
-            let right = panes.iter().map(|p| p.screen.max.x).fold(f32::NEG_INFINITY, f32::max);
+            let left = panes
+                .iter()
+                .map(|p| p.screen.min.x)
+                .fold(f32::INFINITY, f32::min);
+            let right = panes
+                .iter()
+                .map(|p| p.screen.max.x)
+                .fold(f32::NEG_INFINITY, f32::max);
             assert!((left - view.min.x).abs() <= 0.55 && (right - view.max.x).abs() <= 0.55, "n={n}: fitted full-page column reaches both viewport edges: {left}..{right} in {view:?}");
             app.flow_set_zoom(fit * 1.7, view, &ctx);
             // Start at the top of the continuous single-column strip.
             assert!(app.flow_goto_row(0, view));
             let (min_x, max_x, min_y, max_y) = flow_limits(&app, view);
-            assert!(min_x.abs() < 0.01 && min_y.abs() < 0.01, "n={n}: maximum width leaves zero top-left camera margin: ({min_x}, {min_y})");
-            assert!(max_x > 10.0 && max_y > 10.0, "n={n}: magnified full-width content pans on both axes");
+            assert!(
+                min_x.abs() < 0.01 && min_y.abs() < 0.01,
+                "n={n}: maximum width leaves zero top-left camera margin: ({min_x}, {min_y})"
+            );
+            assert!(
+                max_x > 10.0 && max_y > 10.0,
+                "n={n}: magnified full-width content pans on both axes"
+            );
             let st = app.flow_state.as_ref().unwrap();
-            assert!(st.camera_x.abs() < 0.01 && st.camera_y.abs() < 0.01, "n={n}: magnified home hugs the top-left viewport edges");
+            assert!(
+                st.camera_x.abs() < 0.01 && st.camera_y.abs() < 0.01,
+                "n={n}: magnified home hugs the top-left viewport edges"
+            );
             let home = app.flow_visible_panes(view, 1.0);
             assert!(!home.is_empty());
             assert!((home[0].screen.min.x - view.min.x).abs() < 0.55);
@@ -9284,17 +11160,35 @@ mod tests {
             let applied = app.flow_pan_by(-1_000_000.0, -1_000_000.0, view);
             assert!(applied.x < -10.0 && applied.y < -10.0);
             let st = app.flow_state.as_ref().unwrap();
-            assert!((st.camera_x - max_x).abs() < 0.02 && (st.camera_y - max_y).abs() < 0.02, "n={n}: camera reaches the maximum-width camera bounds exactly");
+            assert!(
+                (st.camera_x - max_x).abs() < 0.02 && (st.camera_y - max_y).abs() < 0.02,
+                "n={n}: camera reaches the maximum-width camera bounds exactly"
+            );
             let mut panes = app.flow_visible_panes(view, 1.0);
             panes.sort_by(|a, b| a.screen.max.x.partial_cmp(&b.screen.max.x).unwrap());
             let rightmost = panes.last().unwrap();
-            assert!((rightmost.screen.max.x - view.max.x).abs() <= 0.55, "n={n}: at the right camera bound the last column touches the right edge: {} vs {}", rightmost.screen.max.x, view.max.x);
+            assert!(
+                (rightmost.screen.max.x - view.max.x).abs() <= 0.55,
+                "n={n}: at the right camera bound the last column touches the right edge: {} vs {}",
+                rightmost.screen.max.x,
+                view.max.x
+            );
             let mut by_bottom = panes.clone();
             by_bottom.sort_by(|a, b| a.screen.max.y.partial_cmp(&b.screen.max.y).unwrap());
             let bottommost = by_bottom.last().unwrap();
             assert!((bottommost.screen.max.y - view.max.y).abs() <= 0.55, "n={n}: at the bottom camera bound the last visible row touches the bottom edge: {} vs {}", bottommost.screen.max.y, view.max.y);
-            let last_col = app.flow_state.as_ref().unwrap().layout.column_count.saturating_sub(1);
-            assert_eq!(bottommost.page & !(FLOW_PAGE_BIT as usize), last_col, "n={n}: single full-width Flow reaches its last continuation column at the bottom");
+            let last_col = app
+                .flow_state
+                .as_ref()
+                .unwrap()
+                .layout
+                .column_count
+                .saturating_sub(1);
+            assert_eq!(
+                bottommost.page & !(FLOW_PAGE_BIT as usize),
+                last_col,
+                "n={n}: single full-width Flow reaches its last continuation column at the bottom"
+            );
             let _ = std::fs::remove_dir_all(&app.data_dir);
         }
     }
@@ -9316,7 +11210,10 @@ mod tests {
         let mut output = output.expect("headless frame output");
         let view = app.view_rect;
         assert!(app.is_flow() && app.show_text_settings);
-        let st = app.flow_state.as_ref().expect("Flow layout built by the real UI");
+        let st = app
+            .flow_state
+            .as_ref()
+            .expect("Flow layout built by the real UI");
         assert_eq!(st.layout.columns, 3);
         assert_eq!(st.flow_width, 0);
         assert_eq!(app.settings.flow_width, 0);
@@ -9342,17 +11239,32 @@ mod tests {
             t += 0.05;
             label_center = text_centers(&output, "Flow width").into_iter().next();
         }
-        let label_center = label_center.expect("real Text settings popup paints the Flow width row");
+        let label_center =
+            label_center.expect("real Text settings popup paints the Flow width row");
         let popup = ctx
             .memory(|m| m.area_rect(egui::Id::new("Text settings")))
             .expect("Text settings popup rect");
-        assert!(popup.contains(label_center), "Flow width label inside popup: {label_center:?} in {popup:?}");
+        assert!(
+            popup.contains(label_center),
+            "Flow width label inside popup: {label_center:?} in {popup:?}"
+        );
         let content_left = popup.left() + 13.0;
         let slider_width = 344.0 - 120.0 - 6.0 - 64.0 - 6.0;
-        let slider_pos = egui::pos2(content_left + 120.0 + 6.0 + slider_width * 0.5, label_center.y);
-        let target = egui::pos2((ctx.screen_rect().right() - 2.0).min(popup.right() + 90.0), label_center.y);
+        let slider_pos = egui::pos2(
+            content_left + 120.0 + 6.0 + slider_width * 0.5,
+            label_center.y,
+        );
+        let target = egui::pos2(
+            (ctx.screen_rect().right() - 2.0).min(popup.right() + 90.0),
+            label_center.y,
+        );
         assert!(popup.contains(slider_pos) && !popup.contains(target));
-        headless_frame_out(&ctx, &mut app, vec![egui::Event::PointerMoved(slider_pos)], t);
+        headless_frame_out(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(slider_pos)],
+            t,
+        );
         t += 0.04;
         let press = egui::Event::PointerButton {
             pos: slider_pos,
@@ -9362,10 +11274,16 @@ mod tests {
         };
         headless_frame_out(&ctx, &mut app, vec![press], t);
         t += 0.04;
-        assert!(app.show_text_settings, "pressing the width slider must not dismiss the popup");
+        assert!(
+            app.show_text_settings,
+            "pressing the width slider must not dismiss the popup"
+        );
         assert!(app.is_flow());
         let mid_width = app.settings.flow_width;
-        assert!((25..=75).contains(&mid_width), "pressing the slider midpoint sets a middle width, got {mid_width}");
+        assert!(
+            (25..=75).contains(&mid_width),
+            "pressing the slider midpoint sets a middle width, got {mid_width}"
+        );
         headless_frame_out(&ctx, &mut app, vec![egui::Event::PointerMoved(target)], t);
         t += 0.04;
         let release = egui::Event::PointerButton {
@@ -9380,34 +11298,88 @@ mod tests {
             headless_frame_out(&ctx, &mut app, vec![], t);
             t += 0.04;
         }
-        assert_eq!(app.settings.flow_width, 100, "dragging the real slider to the far right reaches 100%");
+        assert_eq!(
+            app.settings.flow_width, 100,
+            "dragging the real slider to the far right reaches 100%"
+        );
         assert!(app.show_text_settings, "real slider drag stays open");
         assert!(app.is_flow());
         let st = app.flow_state.as_ref().expect("Flow layout still active");
-        assert_eq!(st.flow_width, 100, "real UI width-only outcome reflowed Flow live");
-        assert_eq!(st.layout.columns, 1, "3-column Flow merges to one full-page column at 100% width");
-        assert!(!Arc::ptr_eq(&st.layout, &old_layout), "live slider edit publishes new geometry");
-        assert!(app.epoch > old_epoch, "old Flow tiles invalidated after live width reflow");
-        assert!(st.layout.col_w * app.zoom > old_col_w * old_fit, "Flow text lines widen substantially as width is dragged to 100%");
-        assert!((app.zoom - st.fit_zoom).abs() < 1e-5, "non-custom layout refits to the new single-column baseline");
-        assert!((st.fit_zoom - old_fit).abs() > 0.01, "merging to one column uses the single-column fitted scale");
-        let cursor = st.cursor.as_ref().expect("canonical cursor survives live UI reflow");
+        assert_eq!(
+            st.flow_width, 100,
+            "real UI width-only outcome reflowed Flow live"
+        );
+        assert_eq!(
+            st.layout.columns, 1,
+            "3-column Flow merges to one full-page column at 100% width"
+        );
+        assert!(
+            !Arc::ptr_eq(&st.layout, &old_layout),
+            "live slider edit publishes new geometry"
+        );
+        assert!(
+            app.epoch > old_epoch,
+            "old Flow tiles invalidated after live width reflow"
+        );
+        assert!(
+            st.layout.col_w * app.zoom > old_col_w * old_fit,
+            "Flow text lines widen substantially as width is dragged to 100%"
+        );
+        assert!(
+            (app.zoom - st.fit_zoom).abs() < 1e-5,
+            "non-custom layout refits to the new single-column baseline"
+        );
+        assert!(
+            (st.fit_zoom - old_fit).abs() > 0.01,
+            "merging to one column uses the single-column fitted scale"
+        );
+        let cursor = st
+            .cursor
+            .as_ref()
+            .expect("canonical cursor survives live UI reflow");
         assert_eq!(cursor.token, canonical);
         assert_eq!(st.layout.locate_anchor(&canonical), Some(cursor.pos));
-        assert_eq!(app.page, cursor.pos.source_page.min(app.doc.as_ref().unwrap().page_count() - 1));
-        assert_eq!(app.page, page, "live UI width reflow preserves the mapped source page");
-        assert!(app.typography_dirty_since.is_none(), "width-only slider edit must not schedule a full EPUB typography reload");
+        assert_eq!(
+            app.page,
+            cursor
+                .pos
+                .source_page
+                .min(app.doc.as_ref().unwrap().page_count() - 1)
+        );
+        assert_eq!(
+            app.page, page,
+            "live UI width reflow preserves the mapped source page"
+        );
+        assert!(
+            app.typography_dirty_since.is_none(),
+            "width-only slider edit must not schedule a full EPUB typography reload"
+        );
         // Real UI's fitted maximum-width draw list spans the complete viewport.
         let viewport = app.view_rect;
         assert!((viewport.width() - view.width()).abs() < 1.0);
         let panes = app.flow_visible_panes(viewport, 1.0);
         assert!(!panes.is_empty());
-        let left = panes.iter().map(|p| p.screen.min.x).fold(f32::INFINITY, f32::min);
-        let right = panes.iter().map(|p| p.screen.max.x).fold(f32::NEG_INFINITY, f32::max);
-        assert!((left - viewport.min.x).abs() < 0.55, "full-page column starts at the left edge: {left}");
-        assert!((right - viewport.max.x).abs() < 0.55, "full-page column reaches the right edge: {right}");
+        let left = panes
+            .iter()
+            .map(|p| p.screen.min.x)
+            .fold(f32::INFINITY, f32::min);
+        let right = panes
+            .iter()
+            .map(|p| p.screen.max.x)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(
+            (left - viewport.min.x).abs() < 0.55,
+            "full-page column starts at the left edge: {left}"
+        );
+        assert!(
+            (right - viewport.max.x).abs() < 0.55,
+            "full-page column reaches the right edge: {right}"
+        );
         let (min_x, _, min_y, _) = flow_limits(&app, viewport);
-        assert!(min_x.abs() < 0.01 && min_y.abs() < 0.01, "maximum width leaves zero camera margins");
+        assert!(
+            min_x.abs() < 0.01 && min_y.abs() < 0.01,
+            "maximum width leaves zero camera margins"
+        );
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -9437,42 +11409,83 @@ mod tests {
         for (name, change) in changes {
             let token_before = app.current_epub_anchor().expect("scroll anchor token");
             let doc_before = app.doc.clone().unwrap();
-            let loc_before = doc_before.locate_anchor_fixed(&token_before).expect("token locates before");
-            assert_eq!(loc_before.page, app.page, "{name}: anchor starts on the current page");
+            let loc_before = doc_before
+                .locate_anchor_fixed(&token_before)
+                .expect("token locates before");
+            assert_eq!(
+                loc_before.page, app.page,
+                "{name}: anchor starts on the current page"
+            );
             change(&mut app.settings.font);
             app.apply_typography(&ctx);
             let doc = app.doc.clone().unwrap();
-            let loc = doc.locate_anchor_fixed(&token_before).expect("same token resolves in new typography");
-            assert_eq!(app.page, loc.page, "{name}: scroll status follows the anchored passage");
-            let (page, fy) = app.scroll_anchor(view.center(), view).expect("centre anchor after reflow");
-            assert_eq!(page, loc.page, "{name}: the anchored line is on the page under the viewport centre");
+            let loc = doc
+                .locate_anchor_fixed(&token_before)
+                .expect("same token resolves in new typography");
+            assert_eq!(
+                app.page, loc.page,
+                "{name}: scroll status follows the anchored passage"
+            );
+            let (page, fy) = app
+                .scroll_anchor(view.center(), view)
+                .expect("centre anchor after reflow");
+            assert_eq!(
+                page, loc.page,
+                "{name}: the anchored line is on the page under the viewport centre"
+            );
             let (_, ph) = doc.page_size(page);
-            assert!((fy * ph - loc.y).abs() < 2.5, "{name}: anchored line should stay at viewport centre: {} vs {}", fy * ph, loc.y);
+            assert!(
+                (fy * ph - loc.y).abs() < 2.5,
+                "{name}: anchored line should stay at viewport centre: {} vs {}",
+                fy * ph,
+                loc.y
+            );
             let token_after = app.current_epub_anchor().expect("anchor after reflow");
-            assert_eq!(doc.locate_anchor_fixed(&token_after).unwrap().page, loc.page, "{name}: new anchor is on the same page");
-            assert!(app.scroll_y > 0.0, "{name}: we did not jump to the top of the book");
+            assert_eq!(
+                doc.locate_anchor_fixed(&token_after).unwrap().page,
+                loc.page,
+                "{name}: new anchor is on the same page"
+            );
+            assert!(
+                app.scroll_y > 0.0,
+                "{name}: we did not jump to the top of the book"
+            );
         }
         let _ = std::fs::remove_dir_all(&app.data_dir);
 
         // --- Single page mode: loaded page contains the anchored passage after growth.
         let mut single = app_with(Some(book_path()), "typo-anchor-single");
-        single.view_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 720.0));
+        single.view_rect =
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 720.0));
         single.page = (single.doc.as_ref().unwrap().page_count() / 3).max(2);
         single.zoom = 1.0;
         single.fit = Fit::Free;
         let (pw, ph) = single.page_size_of(single.page);
         single.center = egui::vec2(pw * 0.5, ph * 0.5);
-        let token = single.current_epub_anchor().expect("single-page anchor token");
+        let token = single
+            .current_epub_anchor()
+            .expect("single-page anchor token");
         let old_page = single.page;
         single.settings.font.size = 44.0;
         single.settings.font.line_spacing = 1.8;
         single.apply_typography(&ctx);
         let doc = single.doc.clone().unwrap();
-        let loc = doc.locate_anchor_fixed(&token).expect("anchor locates in larger type");
-        assert_eq!(single.page, loc.page, "single mode displays the page holding the anchored passage");
-        assert_ne!(single.page, old_page, "larger type paginates differently yet keeps the passage");
+        let loc = doc
+            .locate_anchor_fixed(&token)
+            .expect("anchor locates in larger type");
+        assert_eq!(
+            single.page, loc.page,
+            "single mode displays the page holding the anchored passage"
+        );
+        assert_ne!(
+            single.page, old_page,
+            "larger type paginates differently yet keeps the passage"
+        );
         let token_after = single.current_epub_anchor().expect("displayed-page anchor");
-        assert_eq!(doc.locate_anchor_fixed(&token_after).unwrap().page, single.page);
+        assert_eq!(
+            doc.locate_anchor_fixed(&token_after).unwrap().page,
+            single.page
+        );
         let _ = std::fs::remove_dir_all(&single.data_dir);
     }
 
@@ -9499,23 +11512,43 @@ mod tests {
         app.settings.font.paragraph_spacing = 10.0;
         app.apply_typography(&ctx);
         let mark_ctx = app.current_mark_context();
-        let saved_t = mark_ctx.typography.clone().expect("EPUB bookmark saves typography");
-        let saved_anchor = mark_ctx.anchor.clone().expect("EPUB bookmark saves semantic anchor");
+        let saved_t = mark_ctx
+            .typography
+            .clone()
+            .expect("EPUB bookmark saves typography");
+        let saved_anchor = mark_ctx
+            .anchor
+            .clone()
+            .expect("EPUB bookmark saves semantic anchor");
         let saved_page = app.page;
         let key = app.doc_key.clone();
-        assert!(app.annotations.add_bookmark_with_context(&key, saved_page, &mark_ctx));
+        assert!(app
+            .annotations
+            .add_bookmark_with_context(&key, saved_page, &mark_ctx));
         assert!(app.annotations.is_bookmarked(&key, saved_page));
-        let stored = app.annotations.bookmark_context(&key, saved_page).cloned().expect("bookmark context stored");
+        let stored = app
+            .annotations
+            .bookmark_context(&key, saved_page)
+            .cloned()
+            .expect("bookmark context stored");
         assert_eq!(stored.typography.as_ref(), Some(&saved_t));
         assert_eq!(stored.anchor.as_deref(), Some(saved_anchor.as_str()));
-        let loc_saved = app.doc.as_ref().unwrap().locate_anchor_fixed(&saved_anchor).unwrap();
+        let loc_saved = app
+            .doc
+            .as_ref()
+            .unwrap()
+            .locate_anchor_fixed(&saved_anchor)
+            .unwrap();
         assert_eq!(loc_saved.page, saved_page);
 
         // Somebody changes text settings and moves elsewhere in the book.
         app.settings.font = FontSettings::default();
         app.apply_typography(&ctx);
         app.go_to_document_page(5, &ctx);
-        assert_ne!(SavedTypography::from_font_settings(&app.settings.font), saved_t);
+        assert_ne!(
+            SavedTypography::from_font_settings(&app.settings.font),
+            saved_t
+        );
         assert_ne!(app.page, saved_page);
 
         // Clicking the bookmark in Notes/Bookmarks hands this payload to the app.
@@ -9526,18 +11559,32 @@ mod tests {
             anchor: Some(saved_anchor.clone()),
         };
         app.handle_doc_jump(jump, &ctx);
-        assert_eq!(SavedTypography::from_font_settings(&app.settings.font), saved_t, "saved text settings were restored");
+        assert_eq!(
+            SavedTypography::from_font_settings(&app.settings.font),
+            saved_t,
+            "saved text settings were restored"
+        );
         assert!((app.epub_style.font_size - 36.0).abs() < 1e-6);
         assert!((app.epub_style.line_spacing - 1.7).abs() < 1e-6);
         assert!((app.epub_style.letter_spacing - 0.5).abs() < 1e-6);
         assert!((app.epub_style.paragraph_spacing - 10.0).abs() < 1e-6);
         let doc = app.doc.clone().unwrap();
-        let loc = doc.locate_anchor_fixed(&saved_anchor).expect("passage resolves under saved typography");
-        assert_eq!(app.page, loc.page, "restored layout lands on the saved passage's page");
-        let (page, fy) = app.scroll_anchor(view.center(), view).expect("centre after mark jump");
+        let loc = doc
+            .locate_anchor_fixed(&saved_anchor)
+            .expect("passage resolves under saved typography");
+        assert_eq!(
+            app.page, loc.page,
+            "restored layout lands on the saved passage's page"
+        );
+        let (page, fy) = app
+            .scroll_anchor(view.center(), view)
+            .expect("centre after mark jump");
         assert_eq!(page, loc.page);
         let (_, ph) = doc.page_size(page);
-        assert!((fy * ph - loc.y).abs() < 2.5, "marked passage sits under the viewport centre");
+        assert!(
+            (fy * ph - loc.y).abs() < 2.5,
+            "marked passage sits under the viewport centre"
+        );
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -9561,7 +11608,11 @@ mod tests {
             frame(&mut app, t);
             t += 0.05;
         }
-        assert!((app.view_rect.width() - 1538.0).abs() < 2.0, "full viewer before sidebar: {}", app.view_rect.width());
+        assert!(
+            (app.view_rect.width() - 1538.0).abs() < 2.0,
+            "full viewer before sidebar: {}",
+            app.view_rect.width()
+        );
         app.set_view_mode(true, &ctx);
         for _ in 0..4 {
             frame(&mut app, t);
@@ -9573,7 +11624,10 @@ mod tests {
             t += 0.05;
         }
         let reset_zoom = app.zoom;
-        assert!((reset_zoom - 1.53).abs() < 0.01, "Reset at 1538 px should be ~153%, got {reset_zoom}");
+        assert!(
+            (reset_zoom - 1.53).abs() < 0.01,
+            "Reset at 1538 px should be ~153%, got {reset_zoom}"
+        );
 
         // Open Contents: the sidebar narrows the viewer, but Reset's zoom must stay the same.
         app.toggle_panel(PanelTab::Contents, &ctx);
@@ -9582,8 +11636,17 @@ mod tests {
             t += 0.05;
         }
         assert!(app.doc_panel.open);
-        assert!(app.view_rect.width() < 1350.0, "sidebar really narrowed the viewer: {}", app.view_rect.width());
-        assert!((app.zoom - reset_zoom).abs() < 1e-4, "opening Contents must not change the Reset zoom: {} vs {}", app.zoom, reset_zoom);
+        assert!(
+            app.view_rect.width() < 1350.0,
+            "sidebar really narrowed the viewer: {}",
+            app.view_rect.width()
+        );
+        assert!(
+            (app.zoom - reset_zoom).abs() < 1e-4,
+            "opening Contents must not change the Reset zoom: {} vs {}",
+            app.zoom,
+            reset_zoom
+        );
 
         // Jump to a chapter far away while Contents is open.
         let target = app.doc.as_ref().unwrap().page_count().saturating_sub(2);
@@ -9593,9 +11656,16 @@ mod tests {
             t += 0.05;
         }
         assert_eq!(app.page, target);
-        let anchor_open = app.scroll_anchor(app.view_rect.center(), app.view_rect).expect("anchor with sidebar open");
+        let anchor_open = app
+            .scroll_anchor(app.view_rect.center(), app.view_rect)
+            .expect("anchor with sidebar open");
         assert_eq!(anchor_open.0, target);
-        assert_eq!(app.scroll_anchor(app.view_rect.min + egui::vec2(0.0, 1.0), app.view_rect).map(|a| a.0), Some(target), "target chapter starts at the top of the viewer");
+        assert_eq!(
+            app.scroll_anchor(app.view_rect.min + egui::vec2(0.0, 1.0), app.view_rect)
+                .map(|a| a.0),
+            Some(target),
+            "target chapter starts at the top of the viewer"
+        );
 
         // Close Contents: zoom, scroll and status must stay exactly where the reader was.
         app.toggle_panel(PanelTab::Contents, &ctx);
@@ -9604,13 +11674,31 @@ mod tests {
             t += 0.05;
         }
         assert!(!app.doc_panel.open);
-        assert!((app.view_rect.width() - 1538.0).abs() < 2.0, "full viewer restored: {}", app.view_rect.width());
-        assert!((app.zoom - reset_zoom).abs() < 1e-4, "closing Contents keeps the same Reset zoom: {} vs {}", app.zoom, reset_zoom);
-        assert_eq!(app.page, target, "closing Contents must not jump to another chapter");
-        let anchor_closed = app.scroll_anchor(app.view_rect.center(), app.view_rect).expect("anchor with sidebar closed");
+        assert!(
+            (app.view_rect.width() - 1538.0).abs() < 2.0,
+            "full viewer restored: {}",
+            app.view_rect.width()
+        );
+        assert!(
+            (app.zoom - reset_zoom).abs() < 1e-4,
+            "closing Contents keeps the same Reset zoom: {} vs {}",
+            app.zoom,
+            reset_zoom
+        );
+        assert_eq!(
+            app.page, target,
+            "closing Contents must not jump to another chapter"
+        );
+        let anchor_closed = app
+            .scroll_anchor(app.view_rect.center(), app.view_rect)
+            .expect("anchor with sidebar closed");
         assert_eq!(anchor_closed.0, target);
         assert!((anchor_closed.1 - anchor_open.1).abs() < 0.002, "same passage stays at viewport centre after closing: {anchor_open:?} -> {anchor_closed:?}");
-        assert_eq!(app.scroll_anchor(app.view_rect.min + egui::vec2(0.0, 1.0), app.view_rect).map(|a| a.0), Some(target));
+        assert_eq!(
+            app.scroll_anchor(app.view_rect.min + egui::vec2(0.0, 1.0), app.view_rect)
+                .map(|a| a.0),
+            Some(target)
+        );
 
         // Reopening Contents shows the same place and passage, without teleporting.
         app.toggle_panel(PanelTab::Contents, &ctx);
@@ -9621,9 +11709,14 @@ mod tests {
         assert!(app.doc_panel.open);
         assert_eq!(app.page, target);
         assert!((app.zoom - reset_zoom).abs() < 1e-4);
-        let anchor_reopen = app.scroll_anchor(app.view_rect.center(), app.view_rect).expect("anchor after reopening");
+        let anchor_reopen = app
+            .scroll_anchor(app.view_rect.center(), app.view_rect)
+            .expect("anchor after reopening");
         assert_eq!(anchor_reopen.0, target);
-        assert!((anchor_reopen.1 - anchor_closed.1).abs() < 0.002, "reopening does not move the reader: {anchor_closed:?} -> {anchor_reopen:?}");
+        assert!(
+            (anchor_reopen.1 - anchor_closed.1).abs() < 0.002,
+            "reopening does not move the reader: {anchor_closed:?} -> {anchor_reopen:?}"
+        );
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -9636,7 +11729,10 @@ mod tests {
         app.fit = Fit::Free;
         app.settings.show_scrubber = false;
         let (left, right) = controls::nav_button_rects(view);
-        assert!(left.width() >= 50.0 && left.height() >= 88.0, "turners are larger and easier to see");
+        assert!(
+            left.width() >= 50.0 && left.height() >= 88.0,
+            "turners are larger and easier to see"
+        );
         // A click clearly outside the painted pill but inside its generous hit zone turns the page.
         let near_next = egui::pos2(right.min.x - 14.0, right.max.y + 16.0);
         assert!(!right.contains(near_next));
@@ -9661,7 +11757,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
-
     // -- Optional downloadable reading fonts (offline fixture transports) -----
 
     struct OptionalFixtureTransport {
@@ -9676,16 +11771,27 @@ mod tests {
             let assets = crate::fonts::FACE_ROLES
                 .iter()
                 .map(|role| {
-                    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("assets/fonts/{key}/{role}.deflate"));
+                    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join(format!("assets/fonts/{key}/{role}.deflate"));
                     std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
                 })
                 .collect();
-            Self { key, assets, tamper_role, delay }
+            Self {
+                key,
+                assets,
+                tamper_role,
+                delay,
+            }
         }
     }
 
     impl crate::font_download::FontTransport for OptionalFixtureTransport {
-        fn get(&mut self, url: &str, expected_bytes: usize, on_chunk: &mut dyn FnMut(&[u8])) -> Result<(), String> {
+        fn get(
+            &mut self,
+            url: &str,
+            expected_bytes: usize,
+            on_chunk: &mut dyn FnMut(&[u8]),
+        ) -> Result<(), String> {
             if !self.delay.is_zero() {
                 std::thread::sleep(self.delay);
             }
@@ -9720,7 +11826,9 @@ mod tests {
             let glyph = face.glyph_id(ch);
             hasher.update(glyph.0.to_le_bytes());
             hasher.update(face.h_advance_unscaled(glyph).to_bits().to_le_bytes());
-            let Some(outline) = face.outline(glyph) else { continue };
+            let Some(outline) = face.outline(glyph) else {
+                continue;
+            };
             for curve in outline.curves {
                 match curve {
                     OutlineCurve::Line(a, b) => {
@@ -9748,7 +11856,11 @@ mod tests {
     }
 
     /// Pump real UI frames until a background fixture download reaches `done`.
-    fn pump_optional_download(ctx: &egui::Context, app: &mut Ketab, mut done: impl FnMut(&Ketab) -> bool) -> bool {
+    fn pump_optional_download(
+        ctx: &egui::Context,
+        app: &mut Ketab,
+        mut done: impl FnMut(&Ketab) -> bool,
+    ) -> bool {
         let deadline = Instant::now() + Duration::from_secs(20);
         let mut time = 100.0;
         while Instant::now() < deadline {
@@ -9772,16 +11884,26 @@ mod tests {
         let old_sig = face_signature(&app.epub_style.body, "Hamburgefonstiv");
         app.show_text_settings = true;
 
-        app.start_optional_font_download_with("lora", true, OptionalFixtureTransport::new("lora", None, Duration::from_millis(15)), &ctx);
+        app.start_optional_font_download_with(
+            "lora",
+            true,
+            OptionalFixtureTransport::new("lora", None, Duration::from_millis(15)),
+            &ctx,
+        );
         // The worker is detached: right after starting, the book still uses the
         // old font and no settings have changed yet.
         assert_eq!(app.settings.font.family, "serif");
         assert_eq!(app.font_label, old_label);
         assert!(app.font_downloads.is_active());
         assert_eq!(app.pending_font_select.as_deref(), Some("lora"));
-        assert!(app.font_status.as_deref().is_some_and(|s| s.contains("Downloading Lora")));
+        assert!(app
+            .font_status
+            .as_deref()
+            .is_some_and(|s| s.contains("Downloading Lora")));
 
-        let done = pump_optional_download(&ctx, &mut app, |app| !app.font_downloads.is_active() && app.settings.font.family == "lora");
+        let done = pump_optional_download(&ctx, &mut app, |app| {
+            !app.font_downloads.is_active() && app.settings.font.family == "lora"
+        });
         assert!(done, "fixture download must complete and select Lora");
         assert!(fonts::is_installed(&app.data_dir, "lora"));
         assert_eq!(app.settings.font.family, "lora");
@@ -9789,23 +11911,58 @@ mod tests {
         assert!(app.pending_font_select.is_none());
         assert!(app.tracked_font_download.is_none());
         let status = app.font_status.clone().unwrap_or_default();
-        assert!(status.contains("Lora downloaded and applied"), "unexpected status: {status}");
+        assert!(
+            status.contains("Lora downloaded and applied"),
+            "unexpected status: {status}"
+        );
         let text_status = app.text_status.clone().unwrap_or_default();
-        assert!(text_status.contains("Downloaded Lora") && text_status.contains("Applied"), "unexpected popup status: {text_status}");
+        assert!(
+            text_status.contains("Downloaded Lora") && text_status.contains("Applied"),
+            "unexpected popup status: {text_status}"
+        );
         // The real EPUB layout now carries Lora's four faces, and the book was
         // rebuilt through the normal typography reflow path.
-        let expected = fonts::resolve(&crate::settings::FontSettings { family: "lora".into(), ..Default::default() }, &app.data_dir);
+        let expected = fonts::resolve(
+            &crate::settings::FontSettings {
+                family: "lora".into(),
+                ..Default::default()
+            },
+            &app.data_dir,
+        );
         assert_eq!(expected.family_label, "Lora");
-        assert_eq!(face_signature(&app.epub_style.body, "Hamburgefonstiv"), face_signature(&expected.body, "Hamburgefonstiv"));
-        assert_ne!(face_signature(&app.epub_style.bold, "Hamburgefonstiv"), face_signature(&app.epub_style.body, "Hamburgefonstiv"));
-        assert_ne!(face_signature(&app.epub_style.italic, "Hamburgefonstiv"), face_signature(&app.epub_style.body, "Hamburgefonstiv"));
-        assert_ne!(face_signature(&app.epub_style.body, "Hamburgefonstiv"), old_sig, "body face must change from the fallback serif");
+        assert_eq!(
+            face_signature(&app.epub_style.body, "Hamburgefonstiv"),
+            face_signature(&expected.body, "Hamburgefonstiv")
+        );
+        assert_ne!(
+            face_signature(&app.epub_style.bold, "Hamburgefonstiv"),
+            face_signature(&app.epub_style.body, "Hamburgefonstiv")
+        );
+        assert_ne!(
+            face_signature(&app.epub_style.italic, "Hamburgefonstiv"),
+            face_signature(&app.epub_style.body, "Hamburgefonstiv")
+        );
+        assert_ne!(
+            face_signature(&app.epub_style.body, "Hamburgefonstiv"),
+            old_sig,
+            "body face must change from the fallback serif"
+        );
         let new_doc = app.doc.as_ref().expect("EPUB remains open after reflow");
         assert!(new_doc.page_count() > 0);
-        assert!(app.text_status.as_deref().is_some_and(|s| s.contains(&new_doc.page_count().to_string())), "status should report applied pages");
-        assert_eq!(app.page, 0, "initial passage remains at the start of the synthetic book");
+        assert!(
+            app.text_status
+                .as_deref()
+                .is_some_and(|s| s.contains(&new_doc.page_count().to_string())),
+            "status should report applied pages"
+        );
+        assert_eq!(
+            app.page, 0,
+            "initial passage remains at the start of the synthetic book"
+        );
         // Persist to the test data directory and reload: the optional key remains valid.
-        app.settings.save_to(&app.data_dir.join("settings.json")).unwrap();
+        app.settings
+            .save_to(&app.data_dir.join("settings.json"))
+            .unwrap();
         let reloaded = AppSettings::load_from(&app.data_dir.join("settings.json"));
         assert_eq!(reloaded.font.family, "lora");
         let _ = std::fs::remove_dir_all(&app.data_dir);
@@ -9816,14 +11973,28 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = app_with(Some(book_path()), "optional-catalogue");
         let old_sig = face_signature(&app.epub_style.body, "Hamburgefonstiv");
-        app.start_optional_font_download_with("atkinson", false, OptionalFixtureTransport::new("atkinson", None, Duration::from_millis(5)), &ctx);
+        app.start_optional_font_download_with(
+            "atkinson",
+            false,
+            OptionalFixtureTransport::new("atkinson", None, Duration::from_millis(5)),
+            &ctx,
+        );
         let done = pump_optional_download(&ctx, &mut app, |app| !app.font_downloads.is_active());
         assert!(done);
         assert!(fonts::is_installed(&app.data_dir, "atkinson"));
-        assert_eq!(app.settings.font.family, "serif", "Download button only installs; it must not switch the book");
+        assert_eq!(
+            app.settings.font.family, "serif",
+            "Download button only installs; it must not switch the book"
+        );
         assert_eq!(app.font_label, "Serif");
-        assert_eq!(face_signature(&app.epub_style.body, "Hamburgefonstiv"), old_sig);
-        assert!(app.font_status.as_deref().is_some_and(|s| s.contains("Atkinson Hyperlegible downloaded. Choose it")));
+        assert_eq!(
+            face_signature(&app.epub_style.body, "Hamburgefonstiv"),
+            old_sig
+        );
+        assert!(app
+            .font_status
+            .as_deref()
+            .is_some_and(|s| s.contains("Atkinson Hyperlegible downloaded. Choose it")));
         assert!(app.pending_font_select.is_none());
 
         // Clicking the now-installed family in a selector arrives as a normal
@@ -9833,9 +12004,21 @@ mod tests {
         assert_eq!(app.settings.font.family, "atkinson");
         assert_eq!(app.font_label, "Atkinson Hyperlegible");
         assert!(app.pending_font_select.is_none());
-        let expected = fonts::resolve(&crate::settings::FontSettings { family: "atkinson".into(), ..Default::default() }, &app.data_dir);
-        assert_eq!(face_signature(&app.epub_style.body, "Hamburgefonstiv"), face_signature(&expected.body, "Hamburgefonstiv"));
-        assert!(app.font_status.as_deref().is_some_and(|s| s.contains("already installed and has been applied")));
+        let expected = fonts::resolve(
+            &crate::settings::FontSettings {
+                family: "atkinson".into(),
+                ..Default::default()
+            },
+            &app.data_dir,
+        );
+        assert_eq!(
+            face_signature(&app.epub_style.body, "Hamburgefonstiv"),
+            face_signature(&expected.body, "Hamburgefonstiv")
+        );
+        assert!(app
+            .font_status
+            .as_deref()
+            .is_some_and(|s| s.contains("already installed and has been applied")));
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -9848,21 +12031,54 @@ mod tests {
         let before_doc = app.doc.clone().unwrap();
         let before_sig = face_signature(&app.epub_style.body, "Hamburgefonstiv");
         app.show_text_settings = true;
-        app.start_optional_font_download_with("lora", true, OptionalFixtureTransport::new("lora", Some(1), Duration::ZERO), &ctx);
-        let done = pump_optional_download(&ctx, &mut app, |app| !app.font_downloads.is_active() && app.font_status.as_deref().is_some_and(|s| s.contains("Could not download")));
+        app.start_optional_font_download_with(
+            "lora",
+            true,
+            OptionalFixtureTransport::new("lora", Some(1), Duration::ZERO),
+            &ctx,
+        );
+        let done = pump_optional_download(&ctx, &mut app, |app| {
+            !app.font_downloads.is_active()
+                && app
+                    .font_status
+                    .as_deref()
+                    .is_some_and(|s| s.contains("Could not download"))
+        });
         assert!(done, "tampered download must fail and report it");
         assert!(!fonts::is_installed(&app.data_dir, "lora"));
-        assert!(!app.data_dir.join("fonts").join("optional").join("lora").exists());
-        assert_eq!(app.settings.font.family, "serif", "failed download must not select the family");
+        assert!(!app
+            .data_dir
+            .join("fonts")
+            .join("optional")
+            .join("lora")
+            .exists());
+        assert_eq!(
+            app.settings.font.family, "serif",
+            "failed download must not select the family"
+        );
         assert_eq!(app.settings.font, before_settings.font);
         assert_eq!(app.font_label, before_font);
-        assert!(Arc::ptr_eq(&before_doc, app.doc.as_ref().unwrap()), "failed download must not reload or reflow the book");
-        assert_eq!(face_signature(&app.epub_style.body, "Hamburgefonstiv"), before_sig);
+        assert!(
+            Arc::ptr_eq(&before_doc, app.doc.as_ref().unwrap()),
+            "failed download must not reload or reflow the book"
+        );
+        assert_eq!(
+            face_signature(&app.epub_style.body, "Hamburgefonstiv"),
+            before_sig
+        );
         assert!(app.pending_font_select.is_none());
         assert!(app.tracked_font_download.is_none());
         let status = app.font_status.clone().unwrap_or_default();
-        assert!(status.contains("Could not download Lora") && status.contains("integrity check"), "unexpected failure status: {status}");
-        assert!(app.text_status.as_deref().is_some_and(|s| s.contains("Could not download Lora")), "compact popup should show the failure");
+        assert!(
+            status.contains("Could not download Lora") && status.contains("integrity check"),
+            "unexpected failure status: {status}"
+        );
+        assert!(
+            app.text_status
+                .as_deref()
+                .is_some_and(|s| s.contains("Could not download Lora")),
+            "compact popup should show the failure"
+        );
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -9873,7 +12089,13 @@ mod tests {
         // Install and select Atkinson through the public race-safe path.
         let assets: Vec<Vec<u8>> = crate::fonts::FACE_ROLES
             .iter()
-            .map(|role| std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("assets/fonts/atkinson/{role}.deflate"))).unwrap())
+            .map(|role| {
+                std::fs::read(
+                    Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join(format!("assets/fonts/atkinson/{role}.deflate")),
+                )
+                .unwrap()
+            })
             .collect();
         fonts::store_optional_family(&app.data_dir, "atkinson", &assets).unwrap();
         app.handle_optional_download_start("atkinson", true, StartOutcome::AlreadyInstalled, &ctx);
@@ -9887,15 +12109,34 @@ mod tests {
         };
         app.handle_prefs_actions(&outcome, &ctx);
         assert!(!fonts::is_installed(&app.data_dir, "atkinson"));
-        assert!(!app.data_dir.join("fonts").join("optional").join("atkinson").exists());
-        assert_eq!(app.settings.font.family, "serif", "removing the active optional font falls back to serif");
+        assert!(!app
+            .data_dir
+            .join("fonts")
+            .join("optional")
+            .join("atkinson")
+            .exists());
+        assert_eq!(
+            app.settings.font.family, "serif",
+            "removing the active optional font falls back to serif"
+        );
         assert_eq!(app.font_label, "Serif");
         assert!(app.doc.is_some(), "EPUB remains open after fallback reflow");
         let generic = fonts::resolve(&crate::settings::FontSettings::default(), &app.data_dir);
-        assert_eq!(face_signature(&app.epub_style.body, "Hamburgefonstiv"), face_signature(&generic.body, "Hamburgefonstiv"));
-        assert!(app.font_status.as_deref().is_some_and(|s| s.contains("Removed downloaded Atkinson Hyperlegible. Switched back to Serif.")));
-        assert!(app.text_status.as_deref().is_some_and(|s| s.contains("Removed Atkinson Hyperlegible")));
-        assert!(app.settings_dirty, "the fallback selection must be persisted by the app");
+        assert_eq!(
+            face_signature(&app.epub_style.body, "Hamburgefonstiv"),
+            face_signature(&generic.body, "Hamburgefonstiv")
+        );
+        assert!(app.font_status.as_deref().is_some_and(
+            |s| s.contains("Removed downloaded Atkinson Hyperlegible. Switched back to Serif.")
+        ));
+        assert!(app
+            .text_status
+            .as_deref()
+            .is_some_and(|s| s.contains("Removed Atkinson Hyperlegible")));
+        assert!(
+            app.settings_dirty,
+            "the fallback selection must be persisted by the app"
+        );
 
         // Removing a downloaded but unselected font leaves the current font alone.
         fonts::store_optional_family(&app.data_dir, "atkinson", &assets).unwrap();
@@ -9904,9 +12145,18 @@ mod tests {
         app.handle_prefs_actions(&outcome, &ctx);
         assert!(!fonts::is_installed(&app.data_dir, "atkinson"));
         assert_eq!(app.settings.font.family, "sans");
-        assert_eq!(app.font_label, "Serif", "font_label only refreshes on reflow; unselected removal must not reflow");
-        assert_eq!(face_signature(&app.epub_style.body, "Hamburgefonstiv"), before_sig);
-        assert!(app.font_status.as_deref().is_some_and(|s| s.contains("Removed downloaded font: Atkinson Hyperlegible.")));
+        assert_eq!(
+            app.font_label, "Serif",
+            "font_label only refreshes on reflow; unselected removal must not reflow"
+        );
+        assert_eq!(
+            face_signature(&app.epub_style.body, "Hamburgefonstiv"),
+            before_sig
+        );
+        assert!(app
+            .font_status
+            .as_deref()
+            .is_some_and(|s| s.contains("Removed downloaded font: Atkinson Hyperlegible.")));
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -9920,7 +12170,10 @@ mod tests {
         modifiers: egui::Modifiers,
     ) -> egui::FullOutput {
         let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 803.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(1440.0, 803.0),
+            )),
             time: Some(time),
             events,
             modifiers,
@@ -9942,7 +12195,10 @@ mod tests {
         };
         let fx = (r[0] + r[2]) * 0.5 / pw;
         let fy = (r[1] + r[3]) * 0.5 / ph;
-        egui::pos2(screen.min.x + fx * screen.width(), screen.min.y + fy * screen.height())
+        egui::pos2(
+            screen.min.x + fx * screen.width(),
+            screen.min.y + fy * screen.height(),
+        )
     }
 
     /// Drive a real primary-button drag through ui_frame, returning every
@@ -9962,19 +12218,49 @@ mod tests {
             pressed,
             modifiers,
         };
-        outputs.push(headless_frame_mods(ctx, app, vec![egui::Event::PointerMoved(from)], time, modifiers));
+        outputs.push(headless_frame_mods(
+            ctx,
+            app,
+            vec![egui::Event::PointerMoved(from)],
+            time,
+            modifiers,
+        ));
         time += 0.04;
-        outputs.push(headless_frame_mods(ctx, app, vec![button(from, true)], time, modifiers));
+        outputs.push(headless_frame_mods(
+            ctx,
+            app,
+            vec![button(from, true)],
+            time,
+            modifiers,
+        ));
         time += 0.04;
         for step in 1..=6 {
             let t = step as f32 / 6.0;
             let pos = from + (to - from) * t;
-            outputs.push(headless_frame_mods(ctx, app, vec![egui::Event::PointerMoved(pos)], time, modifiers));
+            outputs.push(headless_frame_mods(
+                ctx,
+                app,
+                vec![egui::Event::PointerMoved(pos)],
+                time,
+                modifiers,
+            ));
             time += 0.035;
         }
-        outputs.push(headless_frame_mods(ctx, app, vec![button(to, false)], time, modifiers));
+        outputs.push(headless_frame_mods(
+            ctx,
+            app,
+            vec![button(to, false)],
+            time,
+            modifiers,
+        ));
         time += 0.04;
-        outputs.push(headless_frame_mods(ctx, app, vec![], time, Default::default()));
+        outputs.push(headless_frame_mods(
+            ctx,
+            app,
+            vec![],
+            time,
+            Default::default(),
+        ));
         time += 0.06;
         (time, outputs)
     }
@@ -10010,14 +12296,29 @@ mod tests {
     fn epub_canon_center(app: &Ketab, pane: &PagePane, canon: u32) -> egui::Pos2 {
         let doc = app.doc.as_ref().expect("open doc");
         let boxes = doc.epub_text_boxes(pane.page);
-        let b = boxes.iter().find(|b| b.canon == canon).unwrap_or_else(|| panic!("canonical word {canon} not laid out in pane {:?}", pane.page));
+        let b = boxes.iter().find(|b| b.canon == canon).unwrap_or_else(|| {
+            panic!(
+                "canonical word {canon} not laid out in pane {:?}",
+                pane.page
+            )
+        });
         let (cw, ch) = doc.page_size(pane.page);
         let r = b.rect;
-        pane.screen.min + egui::vec2((r[0] + r[2]) * 0.5 / cw * pane.screen.width(), (r[1] + r[3]) * 0.5 / ch * pane.screen.height())
+        pane.screen.min
+            + egui::vec2(
+                (r[0] + r[2]) * 0.5 / cw * pane.screen.width(),
+                (r[1] + r[3]) * 0.5 / ch * pane.screen.height(),
+            )
     }
 
     fn single_pane(app: &Ketab) -> PagePane {
-        PagePane { page: app.page, screen: app.page_screen_rect(app.view_rect, 1.0), clip: app.view_rect, zoom: app.zoom, selected: false }
+        PagePane {
+            page: app.page,
+            screen: app.page_screen_rect(app.view_rect, 1.0),
+            clip: app.view_rect,
+            zoom: app.zoom,
+            selected: false,
+        }
     }
 
     fn grid_pane(app: &Ketab, idx: usize) -> PagePane {
@@ -10026,12 +12327,25 @@ mod tests {
         let page = grid.batch_start + idx;
         let (pw, ph) = app.doc.as_ref().unwrap().page_size(page);
         let zoom = app.pane_effective_zoom(idx);
-        let center = if app.pane_center[idx] == egui::Vec2::ZERO { egui::vec2(pw * 0.5, ph * 0.5) } else { app.pane_center[idx] };
+        let center = if app.pane_center[idx] == egui::Vec2::ZERO {
+            egui::vec2(pw * 0.5, ph * 0.5)
+        } else {
+            app.pane_center[idx]
+        };
         let screen = egui::Rect::from_min_size(
-            egui::pos2(cell.center().x - center.x * zoom, cell.center().y - center.y * zoom),
+            egui::pos2(
+                cell.center().x - center.x * zoom,
+                cell.center().y - center.y * zoom,
+            ),
             egui::vec2(pw * zoom, ph * zoom),
         );
-        PagePane { page, screen, clip: cell, zoom, selected: page == app.page }
+        PagePane {
+            page,
+            screen,
+            clip: cell,
+            zoom,
+            selected: page == app.page,
+        }
     }
 
     #[test]
@@ -10050,20 +12364,42 @@ mod tests {
         headless_frame(&ctx, &mut app, vec![], t);
         t += 0.05;
         let words = app.doc.as_ref().unwrap().pdf_words(0);
-        assert_eq!(words.iter().map(|w| w.text.as_str()).take(6).collect::<Vec<_>>(), vec!["Ketab", "test", "fixture", "-", "page", "one"]);
+        assert_eq!(
+            words
+                .iter()
+                .map(|w| w.text.as_str())
+                .take(6)
+                .collect::<Vec<_>>(),
+            vec!["Ketab", "test", "fixture", "-", "page", "one"]
+        );
         let from = pdf_word_screen_center(&app, 0);
         let to = pdf_word_screen_center(&app, 5);
-        let (next, outputs) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        let (next, outputs) =
+            headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
         t = next;
-        assert!(copied_texts(&outputs).is_empty(), "merely selecting must never touch the clipboard");
-        let sel = app.selection.clone().expect("default primary drag on PDF text selects it");
+        assert!(
+            copied_texts(&outputs).is_empty(),
+            "merely selecting must never touch the clipboard"
+        );
+        let sel = app
+            .selection
+            .clone()
+            .expect("default primary drag on PDF text selects it");
         assert_eq!(sel.text(), "Ketab test fixture - page one");
         assert!(!app.pan_mode && app.selection_drag.is_none());
         match &sel {
             Selection::Pdf(p) => {
                 assert_eq!((p.start_word, p.end_word), (0, 5));
-                assert_eq!(p.rects.len(), 1, "one line selection is one continuous normalized wash");
-                assert!(p.rects[0].iter().all(|v| (0.0..=1.0).contains(v)), "{:?}", p.rects);
+                assert_eq!(
+                    p.rects.len(),
+                    1,
+                    "one line selection is one continuous normalized wash"
+                );
+                assert!(
+                    p.rects[0].iter().all(|v| (0.0..=1.0).contains(v)),
+                    "{:?}",
+                    p.rects
+                );
             }
             other => panic!("expected a PDF selection, got {other:?}"),
         }
@@ -10071,32 +12407,79 @@ mod tests {
         let colors = app.active_colors();
         let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
         t += 0.05;
-        assert!(output_has_fill(&frame, highlighter::selection_color(&colors)));
-        assert!(app.annotations.highlights(&app.doc_key).is_empty(), "selecting does not create highlights");
+        assert!(output_has_fill(
+            &frame,
+            highlighter::selection_color(&colors)
+        ));
+        assert!(
+            app.annotations.highlights(&app.doc_key).is_empty(),
+            "selecting does not create highlights"
+        );
 
         // Ctrl+C is the explicit copy request and emits exactly the clean text.
-        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
-        let key = |pressed| egui::Event::Key { key: egui::Key::C, physical_key: None, pressed, repeat: false, modifiers: ctrl };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::C,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: ctrl,
+        };
         let outputs = vec![
             headless_frame_mods(&ctx, &mut app, vec![key(true)], t, ctrl),
             headless_frame_mods(&ctx, &mut app, vec![key(false)], t + 0.03, ctrl),
             headless_frame_mods(&ctx, &mut app, vec![], t + 0.06, Default::default()),
         ];
-        assert_eq!(copied_texts(&outputs), vec!["Ketab test fixture - page one".to_string()]);
+        assert_eq!(
+            copied_texts(&outputs),
+            vec!["Ketab test fixture - page one".to_string()]
+        );
 
         // Backwards drag yields the same logical order, not reversed text.
-        let outputs = headless_drag_outputs(&ctx, &mut app, to, from, egui::Modifiers::default(), t + 0.1);
+        let outputs = headless_drag_outputs(
+            &ctx,
+            &mut app,
+            to,
+            from,
+            egui::Modifiers::default(),
+            t + 0.1,
+        );
         t = outputs.0;
-        assert_eq!(app.selection.as_ref().map(|s| s.text()), Some("Ketab test fixture - page one"));
-        assert!(copied_texts(&outputs.1).is_empty(), "second drag did not copy");
+        assert_eq!(
+            app.selection.as_ref().map(|s| s.text()),
+            Some("Ketab test fixture - page one")
+        );
+        assert!(
+            copied_texts(&outputs.1).is_empty(),
+            "second drag did not copy"
+        );
 
         // Escape clears the selection; a later Ctrl+C has nothing to copy.
-        let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        let esc = egui::Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
         headless_frame_mods(&ctx, &mut app, vec![esc], t, Default::default());
         t += 0.04;
         assert!(app.selection.is_none());
-        let outputs = vec![headless_frame_mods(&ctx, &mut app, vec![key(true)], t, ctrl)];
-        assert!(copied_texts(&outputs).is_empty(), "Ctrl+C with no selection must not overwrite the clipboard");
+        let outputs = vec![headless_frame_mods(
+            &ctx,
+            &mut app,
+            vec![key(true)],
+            t,
+            ctrl,
+        )];
+        assert!(
+            copied_texts(&outputs).is_empty(),
+            "Ctrl+C with no selection must not overwrite the clipboard"
+        );
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -10119,16 +12502,38 @@ mod tests {
         let from = pdf_word_screen_center(&app, 3);
         let to = pdf_word_screen_center(&app, 5);
         let _ = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
-        let sel = app.selection.clone().expect("scroll-mode drag selects PDF text");
+        let sel = app
+            .selection
+            .clone()
+            .expect("scroll-mode drag selects PDF text");
         assert_eq!(sel.text(), "- page one");
 
         // Synthetic wrapped lines: dehyphenate lowercase continuations only.
-        let word = |line, text: &str| crate::pdf::PdfWord { line, text: text.into(), rects: vec![[0.1, 0.1, 0.2, 0.2]] };
-        let wrapped = vec![word(0, "The"), word(0, "exam-"), word(1, "ple"), word(1, "is"), word(1, "clear.")];
+        let word = |line, text: &str| crate::pdf::PdfWord {
+            line,
+            text: text.into(),
+            rects: vec![[0.1, 0.1, 0.2, 0.2]],
+        };
+        let wrapped = vec![
+            word(0, "The"),
+            word(0, "exam-"),
+            word(1, "ple"),
+            word(1, "is"),
+            word(1, "clear."),
+        ];
         assert_eq!(pdf_selection_text(&wrapped, 0, 4), "The example is clear.");
         assert_eq!(pdf_selection_text(&wrapped, 1, 2), "example");
-        let dashed = vec![word(0, "A"), word(0, "1970-"), word(1, "80"), word(1, "range")];
-        assert_eq!(pdf_selection_text(&dashed, 0, 3), "A 1970- 80 range", "numeric ranges keep their dash and space");
+        let dashed = vec![
+            word(0, "A"),
+            word(0, "1970-"),
+            word(1, "80"),
+            word(1, "range"),
+        ];
+        assert_eq!(
+            pdf_selection_text(&dashed, 0, 3),
+            "A 1970- 80 range",
+            "numeric ranges keep their dash and space"
+        );
         assert!(pdf_selection_text(&wrapped, 3, 99).is_empty());
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
@@ -10157,7 +12562,8 @@ mod tests {
 
         // Default: over actual text, the drag selects and leaves the page placed.
         let center0 = app.center;
-        let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        let (next, _) =
+            headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
         t = next;
         assert!(app.selection.is_some());
         assert_eq!(app.center, center0, "selecting must not pan the page");
@@ -10166,24 +12572,53 @@ mod tests {
         app.clear_selection();
         app.pan_mode = true;
         let center1 = app.center;
-        let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        let (next, _) =
+            headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
         t = next;
-        assert!(app.selection.is_none(), "Pan mode suppresses text selection");
-        assert!(app.center.x < center1.x - 10.0 && app.center.y < center1.y - 1.0, "drag moved the page: {:?} -> {:?}", center1, app.center);
+        assert!(
+            app.selection.is_none(),
+            "Pan mode suppresses text selection"
+        );
+        assert!(
+            app.center.x < center1.x - 10.0 && app.center.y < center1.y - 1.0,
+            "drag moved the page: {:?} -> {:?}",
+            center1,
+            app.center
+        );
         assert_eq!(app.fit, Fit::Free);
 
         // Back in Select mode, merely holding Ctrl gives the same temporary pan without changing the setting.
         app.pan_mode = false;
         app.center = center1;
-        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
         let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, ctrl, t);
         t = next;
-        assert!(app.selection.is_none(), "Ctrl+drag pans instead of selecting");
-        assert!(app.center.x < center1.x - 10.0, "Ctrl+drag moved horizontally: {:?}", app.center);
-        assert!(!app.pan_mode, "holding Ctrl is temporary and restores Select mode on release");
+        assert!(
+            app.selection.is_none(),
+            "Ctrl+drag pans instead of selecting"
+        );
+        assert!(
+            app.center.x < center1.x - 10.0,
+            "Ctrl+drag moved horizontally: {:?}",
+            app.center
+        );
+        assert!(
+            !app.pan_mode,
+            "holding Ctrl is temporary and restores Select mode on release"
+        );
 
         // P and H toggle the real persisted-mode buttons/palette from the keyboard.
-        let key = |key, pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() };
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Default::default(),
+        };
         headless_frame(&ctx, &mut app, vec![key(egui::Key::P, true)], t);
         t += 0.04;
         headless_frame(&ctx, &mut app, vec![key(egui::Key::P, false)], t);
@@ -10221,10 +12656,13 @@ mod tests {
         // Use the real mouse selection path to anchor the first highlight.
         let from = pdf_word_screen_center(&app, 0);
         let to = pdf_word_screen_center(&app, 5);
-        let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        let (next, _) =
+            headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
         t = next;
         assert_eq!(app.selection.as_ref().unwrap().text(), source);
-        let id = app.apply_highlight_color(yellow).expect("selection becomes a highlight");
+        let id = app
+            .apply_highlight_color(yellow)
+            .expect("selection becomes a highlight");
         let first_anchor = app.anchor_from_selection().unwrap();
         assert_eq!(app.annotations.highlights(&app.doc_key).len(), 1);
         // Drawing the same range again recolours instead of stacking.
@@ -10234,20 +12672,35 @@ mod tests {
         let colors = app.active_colors();
         let wash = highlighter::wash_color(custom, &colors);
         let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
-        assert!(output_has_fill(&frame, wash), "single-page view paints the persistent wash");
-        assert_eq!(app.highlighter.active(), custom, "the applied ink becomes the active swatch");
+        assert!(
+            output_has_fill(&frame, wash),
+            "single-page view paints the persistent wash"
+        );
+        assert_eq!(
+            app.highlighter.active(),
+            custom,
+            "the applied ink becomes the active swatch"
+        );
 
         // Point hit testing finds the topmost highlight beneath the real page geometry.
         let point = pdf_word_screen_center(&app, 2);
-        let pane = app.pane_for_screen_point(app.view_rect, point, 1.0).unwrap();
-        assert_eq!(app.user_highlight_at(app.doc.as_ref().unwrap(), &pane, point), Some(id));
+        let pane = app
+            .pane_for_screen_point(app.view_rect, point, 1.0)
+            .unwrap();
+        assert_eq!(
+            app.user_highlight_at(app.doc.as_ref().unwrap(), &pane, point),
+            Some(id)
+        );
 
         // The same anchor stays painted after zooming.
         app.apply_zoom_field(1.4, app.view_rect, &ctx);
         let (pw, ph) = app.page_size();
         app.center = egui::vec2(pw * 0.5, ph * 0.15);
         let frame = headless_frame_mods(&ctx, &mut app, vec![], t + 0.05, Default::default());
-        assert!(output_has_fill(&frame, wash), "highlight follows zoom without re-creation");
+        assert!(
+            output_has_fill(&frame, wash),
+            "highlight follows zoom without re-creation"
+        );
         t += 0.12;
 
         // Scroll mode and multi-page mode both paint it.
@@ -10258,7 +12711,10 @@ mod tests {
         }
         assert!(app.is_scroll());
         let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
-        assert!(output_has_fill(&frame, wash), "scroll view paints the same highlight");
+        assert!(
+            output_has_fill(&frame, wash),
+            "scroll view paints the same highlight"
+        );
         app.set_view_mode(false, &ctx);
         app.set_pages_per_view(2, &ctx);
         for _ in 0..3 {
@@ -10267,13 +12723,22 @@ mod tests {
         }
         assert!(app.is_multi());
         let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
-        assert!(output_has_fill(&frame, wash), "multi-page grid paints the highlight on its page");
+        assert!(
+            output_has_fill(&frame, wash),
+            "multi-page grid paints the highlight on its page"
+        );
 
         // Persisted immediately in annotations.json, independent of the optional library.
         let reloaded = AnnotationStore::load_from(&dir.join("annotations.json"));
-        assert_eq!(reloaded.highlights(&app.doc_key), app.annotations.highlights(&app.doc_key));
+        assert_eq!(
+            reloaded.highlights(&app.doc_key),
+            app.annotations.highlights(&app.doc_key)
+        );
         assert_eq!(reloaded.highlights(&app.doc_key)[0].color, custom);
-        assert!(app.library.is_none(), "highlights do not require enabling the library");
+        assert!(
+            app.library.is_none(),
+            "highlights do not require enabling the library"
+        );
         let saved = app.annotations.highlights(&app.doc_key)[0].anchor.clone();
         assert_eq!(saved, first_anchor, "recolour kept the original anchor");
         match &saved {
@@ -10287,14 +12752,18 @@ mod tests {
 
         // Reopen a fresh reader from the same data folder: the wash returns without selecting again.
         drop(app);
-        let mut reopened = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), dir.clone());
+        let mut reopened =
+            Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), dir.clone());
         let mut shown = false;
         for _ in 0..5 {
             let (pw, ph) = reopened.page_size();
             reopened.center = egui::vec2(pw * 0.5, ph * 0.15);
             let frame = headless_frame_mods(&ctx, &mut reopened, vec![], t, Default::default());
             t += 0.05;
-            if output_has_fill(&frame, highlighter::wash_color(custom, &reopened.active_colors())) {
+            if output_has_fill(
+                &frame,
+                highlighter::wash_color(custom, &reopened.active_colors()),
+            ) {
                 shown = true;
                 break;
             }
@@ -10302,17 +12771,32 @@ mod tests {
         assert!(shown, "highlight persists across app restart");
         let id = reopened.annotations.highlights(&reopened.doc_key)[0].id;
         reopened.recolor_highlight(id, [90, 120, 255]);
-        assert_eq!(reopened.annotations.highlights(&reopened.doc_key)[0].color, [90, 120, 255]);
-        assert_eq!(AnnotationStore::load_from(&dir.join("annotations.json")).highlights(&reopened.doc_key)[0].color, [90, 120, 255]);
+        assert_eq!(
+            reopened.annotations.highlights(&reopened.doc_key)[0].color,
+            [90, 120, 255]
+        );
+        assert_eq!(
+            AnnotationStore::load_from(&dir.join("annotations.json")).highlights(&reopened.doc_key)
+                [0]
+            .color,
+            [90, 120, 255]
+        );
         reopened.remove_highlight(id);
-        assert!(reopened.annotations.highlights(&reopened.doc_key).is_empty());
-        assert!(AnnotationStore::load_from(&dir.join("annotations.json")).highlights(&reopened.doc_key).is_empty());
+        assert!(reopened
+            .annotations
+            .highlights(&reopened.doc_key)
+            .is_empty());
+        assert!(AnnotationStore::load_from(&dir.join("annotations.json"))
+            .highlights(&reopened.doc_key)
+            .is_empty());
         let after = headless_frame_mods(&ctx, &mut reopened, vec![], t + 0.05, Default::default());
-        assert!(!output_has_fill(&after, highlighter::wash_color(custom, &reopened.active_colors())));
+        assert!(!output_has_fill(
+            &after,
+            highlighter::wash_color(custom, &reopened.active_colors())
+        ));
         drop(reopened);
         let _ = std::fs::remove_dir_all(&dir);
     }
-
 
     #[test]
     fn add_books_from_a_custom_category_shelves_them_there_and_in_all_across_reload() {
@@ -10342,9 +12826,15 @@ mod tests {
         }
         let output = headless_frame_out(&ctx, &mut app, vec![], t);
         t += 0.05;
-        let shelf_pos = *text_centers(&output, "My Shelf").first().expect("the custom category row must be rendered in the real sidebar");
+        let shelf_pos = *text_centers(&output, "My Shelf")
+            .first()
+            .expect("the custom category row must be rendered in the real sidebar");
         t = headless_click(&ctx, &mut app, shelf_pos, t);
-        assert_eq!(app.library_ui.active_category(), Some("My Shelf"), "clicking the real sidebar row must open the custom category");
+        assert_eq!(
+            app.library_ui.active_category(),
+            Some("My Shelf"),
+            "clicking the real sidebar row must open the custom category"
+        );
 
         // The toolbar's + Add books emits LibraryAction::AddBooks; after the
         // native picker returns its paths the host calls this exact method.
@@ -10356,30 +12846,59 @@ mod tests {
             let first_id = lib.find_by_path(&first).unwrap().id.clone();
             let second_id = lib.find_by_path(&second).unwrap().id.clone();
             for id in [&first_id, &second_id] {
-                assert_eq!(lib.find(id).unwrap().categories, vec!["My Shelf".to_string()]);
+                assert_eq!(
+                    lib.find(id).unwrap().categories,
+                    vec!["My Shelf".to_string()]
+                );
             }
-            let all: Vec<String> = lib.visible_books(&LibraryFilter::All, "").into_iter().map(|i| lib.data.books[i].id.clone()).collect();
-            let shelf: Vec<String> = lib.visible_books(&LibraryFilter::Category("My Shelf".into()), "").into_iter().map(|i| lib.data.books[i].id.clone()).collect();
+            let all: Vec<String> = lib
+                .visible_books(&LibraryFilter::All, "")
+                .into_iter()
+                .map(|i| lib.data.books[i].id.clone())
+                .collect();
+            let shelf: Vec<String> = lib
+                .visible_books(&LibraryFilter::Category("My Shelf".into()), "")
+                .into_iter()
+                .map(|i| lib.data.books[i].id.clone())
+                .collect();
             assert_eq!(all.len(), 2);
-            assert_eq!(shelf, all, "both new books are in the active category and in All");
+            assert_eq!(
+                shelf, all,
+                "both new books are in the active category and in All"
+            );
             assert_eq!(lib.count_for(&LibraryFilter::All), 2);
-            assert_eq!(lib.count_for(&LibraryFilter::Category("My Shelf".into())), 2);
-            assert!(!lib.is_dirty(), "adding from the library saves the catalogue");
+            assert_eq!(
+                lib.count_for(&LibraryFilter::Category("My Shelf".into())),
+                2
+            );
+            assert!(
+                !lib.is_dirty(),
+                "adding from the library saves the catalogue"
+            );
             (first_id, second_id)
         };
 
         // The next real frame shows the category with its books, not its empty
         // state, and the catalogue on disk contains the memberships.
         let output = headless_frame_out(&ctx, &mut app, vec![], t);
-        assert!(text_centers(&output, "“My Shelf” is empty").is_empty(), "the category must no longer show its empty state");
+        assert!(
+            text_centers(&output, "“My Shelf” is empty").is_empty(),
+            "the category must no longer show its empty state"
+        );
         let reloaded = Library::load_from(&dir);
         assert_eq!(reloaded.data.categories, vec!["My Shelf".to_string()]);
         assert_eq!(reloaded.data.books.len(), 2);
         for id in [&first_id, &second_id] {
-            assert_eq!(reloaded.find(id).unwrap().categories, vec!["My Shelf".to_string()]);
+            assert_eq!(
+                reloaded.find(id).unwrap().categories,
+                vec!["My Shelf".to_string()]
+            );
         }
         assert_eq!(reloaded.count_for(&LibraryFilter::All), 2);
-        assert_eq!(reloaded.count_for(&LibraryFilter::Category("My Shelf".into())), 2);
+        assert_eq!(
+            reloaded.count_for(&LibraryFilter::Category("My Shelf".into())),
+            2
+        );
 
         // Re-adding the same files from inside the category keeps one record
         // and one membership per book.
@@ -10388,9 +12907,15 @@ mod tests {
             let lib = app.library.as_ref().unwrap();
             assert_eq!(lib.data.books.len(), 2);
             for id in [&first_id, &second_id] {
-                assert_eq!(lib.find(id).unwrap().categories, vec!["My Shelf".to_string()]);
+                assert_eq!(
+                    lib.find(id).unwrap().categories,
+                    vec!["My Shelf".to_string()]
+                );
             }
-            assert_eq!(lib.count_for(&LibraryFilter::Category("My Shelf".into())), 2);
+            assert_eq!(
+                lib.count_for(&LibraryFilter::Category("My Shelf".into())),
+                2
+            );
         }
 
         // Back in a built-in view (a real click on All), adding a third book
@@ -10398,21 +12923,32 @@ mod tests {
         t += 0.05;
         let output = headless_frame_out(&ctx, &mut app, vec![], t);
         t += 0.05;
-        let all_pos = *text_centers(&output, "All").first().expect("the All row must be rendered in the real sidebar");
+        let all_pos = *text_centers(&output, "All")
+            .first()
+            .expect("the All row must be rendered in the real sidebar");
         let _ = headless_click(&ctx, &mut app, all_pos, t);
-        assert_eq!(app.library_ui.active_category(), None, "All is a built-in view");
+        assert_eq!(
+            app.library_ui.active_category(),
+            None,
+            "All is a built-in view"
+        );
         app.add_library_paths(&[third.clone()]);
         {
             let lib = app.library.as_ref().unwrap();
             assert_eq!(lib.data.books.len(), 3);
             let third_id = lib.find_by_path(&third).unwrap().id.clone();
-            assert!(lib.find(&third_id).unwrap().categories.is_empty(), "adding from All keeps the book out of custom categories");
+            assert!(
+                lib.find(&third_id).unwrap().categories.is_empty(),
+                "adding from All keeps the book out of custom categories"
+            );
             assert_eq!(lib.count_for(&LibraryFilter::All), 3);
-            assert_eq!(lib.count_for(&LibraryFilter::Category("My Shelf".into())), 2);
+            assert_eq!(
+                lib.count_for(&LibraryFilter::Category("My Shelf".into())),
+                2
+            );
         }
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
-
 
     // -- Per-PDF single-page zoom memory (issue 6) --------------------------
 
@@ -10420,7 +12956,13 @@ mod tests {
         egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 803.0))
     }
 
-    fn pump_frames(ctx: &egui::Context, app: &mut Ketab, screen: egui::Rect, mut time: f64, count: usize) -> f64 {
+    fn pump_frames(
+        ctx: &egui::Context,
+        app: &mut Ketab,
+        screen: egui::Rect,
+        mut time: f64,
+        count: usize,
+    ) -> f64 {
         for _ in 0..count {
             headless_frame_in(ctx, app, screen, vec![], time);
             time += 0.05;
@@ -10435,36 +12977,90 @@ mod tests {
         let mut app = app_with(Some(sample_path()), "pdf-zoom-first");
         app.fit_window = false;
         assert!(app.doc.is_some(), "sample.pdf must open");
-        assert!(app.doc.as_ref().is_some_and(|d| d.kind == crate::book::Kind::Pdf), "sample.pdf must open as a PDF");
+        assert!(
+            app.doc
+                .as_ref()
+                .is_some_and(|d| d.kind == crate::book::Kind::Pdf),
+            "sample.pdf must open as a PDF"
+        );
         let (pw, ph) = app.page_size_of(app.page);
         // `open_path_inner` itself must choose fixed 100%, before any frame.
-        assert_eq!(app.fit, Fit::Free, "a new PDF opens as a fixed zoom, never fit-to-window");
-        assert!((app.zoom - 1.0).abs() < 1e-6, "a new PDF opens at actual 100%, got {}", app.zoom);
-        assert_eq!(app.center, egui::vec2(pw * 0.5, ph * 0.5), "before layout the page starts centred");
+        assert_eq!(
+            app.fit,
+            Fit::Free,
+            "a new PDF opens as a fixed zoom, never fit-to-window"
+        );
+        assert!(
+            (app.zoom - 1.0).abs() < 1e-6,
+            "a new PDF opens at actual 100%, got {}",
+            app.zoom
+        );
+        assert_eq!(
+            app.center,
+            egui::vec2(pw * 0.5, ph * 0.5),
+            "before layout the page starts centred"
+        );
 
         // Real egui frames at a typical window: the first `apply_fit` must not run.
         let screen = pdf_screen();
         let t = pump_frames(&ctx, &mut app, screen, 1.0, 4);
-        assert!(app.view_rect.width() > 200.0 && app.view_rect.height() > 200.0, "viewer really laid out: {:?}", app.view_rect);
-        let fit_page = ((app.view_rect.width() - 12.0) / pw).min((app.view_rect.height() - 12.0) / ph);
-        assert!(fit_page < 0.9, "fixture must be larger than the viewport at 100% for this test: fit {fit_page}");
+        assert!(
+            app.view_rect.width() > 200.0 && app.view_rect.height() > 200.0,
+            "viewer really laid out: {:?}",
+            app.view_rect
+        );
+        let fit_page =
+            ((app.view_rect.width() - 12.0) / pw).min((app.view_rect.height() - 12.0) / ph);
+        assert!(
+            fit_page < 0.9,
+            "fixture must be larger than the viewport at 100% for this test: fit {fit_page}"
+        );
         assert_eq!(app.fit, Fit::Free);
-        assert!((app.zoom - 1.0).abs() < 1e-6, "the first viewer frame must not auto-fit a PDF: zoom {}", app.zoom);
+        assert!(
+            (app.zoom - 1.0).abs() < 1e-6,
+            "the first viewer frame must not auto-fit a PDF: zoom {}",
+            app.zoom
+        );
         // A portrait PDF is taller than the viewer at 100%: show its top with
         // a small breathing margin rather than centring the middle of the page.
         let vis_w = app.view_rect.width();
         let vis_h = app.view_rect.height();
         let expected = egui::vec2(
-            if pw <= vis_w { pw * 0.5 } else { (vis_w * 0.5 - 10.0).max(0.0) },
-            if ph <= vis_h { ph * 0.5 } else { (vis_h * 0.5 - 10.0).max(0.0) },
+            if pw <= vis_w {
+                pw * 0.5
+            } else {
+                (vis_w * 0.5 - 10.0).max(0.0)
+            },
+            if ph <= vis_h {
+                ph * 0.5
+            } else {
+                (vis_h * 0.5 - 10.0).max(0.0)
+            },
         );
-        assert!((app.center.x - expected.x).abs() < 1e-3 && (app.center.y - expected.y).abs() < 1e-3, "first frame aligns a tall page to the top: {:?} vs {:?}", app.center, expected);
+        assert!(
+            (app.center.x - expected.x).abs() < 1e-3 && (app.center.y - expected.y).abs() < 1e-3,
+            "first frame aligns a tall page to the top: {:?} vs {:?}",
+            app.center,
+            expected
+        );
         let screen_rect_for = |app: &Ketab| app.page_screen_rect(app.view_rect, 1.0);
         let page_rect = screen_rect_for(&app);
-        assert!((page_rect.min.y - (app.view_rect.min.y + 10.0)).abs() < 0.01, "page top sits 10pt below the viewer top: {:?} in {:?}", page_rect, app.view_rect);
-        assert!(page_rect.min.x >= app.view_rect.min.x, "wide/tall page does not start off the left edge");
+        assert!(
+            (page_rect.min.y - (app.view_rect.min.y + 10.0)).abs() < 0.01,
+            "page top sits 10pt below the viewer top: {:?} in {:?}",
+            page_rect,
+            app.view_rect
+        );
+        assert!(
+            page_rect.min.x >= app.view_rect.min.x,
+            "wide/tall page does not start off the left edge"
+        );
         let first_line_y = page_rect.min.y + (61.0 / ph) * page_rect.height();
-        assert!(first_line_y > app.view_rect.min.y + 20.0, "the first line is visible on open: {first_line_y} vs {:?}", app.view_rect);
+        assert!(
+            first_line_y > app.view_rect.min.y + 20.0,
+            "the first line is visible on open: {first_line_y} vs {:?}",
+            app.view_rect
+        );
 
         // Resizing the window (larger, then much smaller) never refits the fixed 100%.
         let mut t = t;
@@ -10472,13 +13068,26 @@ mod tests {
             let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), size);
             t = pump_frames(&ctx, &mut app, screen, t, 3);
             assert_eq!(app.fit, Fit::Free);
-            assert!((app.zoom - 1.0).abs() < 1e-6, "resize to {size:?} must not refit away from 100%: zoom {}", app.zoom);
-            assert_eq!(app.center, expected, "fixed 100% page keeps its position after resize to {size:?}");
+            assert!(
+                (app.zoom - 1.0).abs() < 1e-6,
+                "resize to {size:?} must not refit away from 100%: zoom {}",
+                app.zoom
+            );
+            assert_eq!(
+                app.center, expected,
+                "fixed 100% page keeps its position after resize to {size:?}"
+            );
         }
-        assert!(app.view_state.zoom(&app.doc_key).is_none(), "merely opening and resizing never remembers a zoom");
+        assert!(
+            app.view_state.zoom(&app.doc_key).is_none(),
+            "merely opening and resizing never remembers a zoom"
+        );
         assert!(!app.pdf_zoom_dirty);
         let store_path = app.data_dir.join(crate::view_state::FILE_NAME);
-        assert!(!store_path.exists(), "no view-state file is created until the reader zooms");
+        assert!(
+            !store_path.exists(),
+            "no view-state file is created until the reader zooms"
+        );
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -10498,10 +13107,19 @@ mod tests {
         assert_ne!(sample_key, second_key, "two paths are two documents");
 
         {
-            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+            let mut app = Ketab::with_settings_and_dir(
+                Some(sample_path()),
+                AppSettings::default(),
+                data.clone(),
+            );
             app.fit_window = false;
             let mut t = pump_frames(&ctx, &mut app, screen, 1.0, 3);
-            assert!(app.doc.as_ref().is_some_and(|d| d.kind == crate::book::Kind::Pdf), "sample.pdf must open as a PDF");
+            assert!(
+                app.doc
+                    .as_ref()
+                    .is_some_and(|d| d.kind == crate::book::Kind::Pdf),
+                "sample.pdf must open as a PDF"
+            );
             assert_eq!(app.fit, Fit::Free);
             assert!((app.zoom - 1.0).abs() < 1e-6, "first visit is 100%");
 
@@ -10509,48 +13127,113 @@ mod tests {
             app.apply_zoom_field(1.75, app.view_rect, &ctx);
             assert!((app.zoom - 1.75).abs() < 1e-6);
             assert_eq!(app.fit, Fit::Free);
-            assert_eq!(app.view_state.zoom(&sample_key), Some(1.75), "the change is recorded in memory at once");
+            assert_eq!(
+                app.view_state.zoom(&sample_key),
+                Some(1.75),
+                "the change is recorded in memory at once"
+            );
             assert_eq!(app.doc_key, sample_key);
             assert!(app.pdf_zoom_dirty);
-            assert!(!store_path.exists(), "the disk write waits for the debounce/hand-off");
+            assert!(
+                !store_path.exists(),
+                "the disk write waits for the debounce/hand-off"
+            );
 
             // The debounce elapsing writes the tiny JSON file, not settings.
             app.maybe_flush_debounced(Instant::now() + Duration::from_millis(450));
             assert!(!app.pdf_zoom_dirty);
-            assert!(store_path.is_file(), "view_state.json is written once the quiet period expires");
-            assert!(!app.data_dir.join("settings.json").exists(), "zoom must not pollute global settings");
-            let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&store_path).unwrap()).unwrap();
+            assert!(
+                store_path.is_file(),
+                "view_state.json is written once the quiet period expires"
+            );
+            assert!(
+                !app.data_dir.join("settings.json").exists(),
+                "zoom must not pollute global settings"
+            );
+            let raw: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&store_path).unwrap()).unwrap();
             assert_eq!(raw["version"], 1);
-            assert_eq!(raw["documents"].as_object().unwrap().len(), 1, "one entry for one PDF: {raw}");
-            assert!((raw["documents"][sample_key.as_str()]["zoom"].as_f64().unwrap() - 1.75).abs() < 1e-6, "{raw}");
-            assert_eq!(ViewState::load_from(&store_path).zoom(&sample_key), Some(1.75));
+            assert_eq!(
+                raw["documents"].as_object().unwrap().len(),
+                1,
+                "one entry for one PDF: {raw}"
+            );
+            assert!(
+                (raw["documents"][sample_key.as_str()]["zoom"]
+                    .as_f64()
+                    .unwrap()
+                    - 1.75)
+                    .abs()
+                    < 1e-6,
+                "{raw}"
+            );
+            assert_eq!(
+                ViewState::load_from(&store_path).zoom(&sample_key),
+                Some(1.75)
+            );
 
             // Another document: EPUB keeps its existing fit-page first open.
             app.open_path(&book_path());
-            assert!(app.doc.as_ref().is_some_and(|d| d.kind == crate::book::Kind::Epub), "sample.epub must open as an EPUB");
+            assert!(
+                app.doc
+                    .as_ref()
+                    .is_some_and(|d| d.kind == crate::book::Kind::Epub),
+                "sample.epub must open as an EPUB"
+            );
             assert_eq!(app.fit, Fit::Page, "EPUB still opens in fit-page mode");
             t = pump_frames(&ctx, &mut app, screen, t, 3);
-            assert_eq!(app.fit, Fit::Page, "EPUB first open still auto-fits the page");
-            assert!(app.zoom < 0.95, "EPUB was fitted to the window, not forced to 100%: {}", app.zoom);
+            assert_eq!(
+                app.fit,
+                Fit::Page,
+                "EPUB first open still auto-fits the page"
+            );
+            assert!(
+                app.zoom < 0.95,
+                "EPUB was fitted to the window, not forced to 100%: {}",
+                app.zoom
+            );
             // EPUB zooming is never remembered by the PDF zoom store.
             app.apply_zoom_field(1.6, app.view_rect, &ctx);
             assert!((app.zoom - 1.6).abs() < 1e-6);
             assert_eq!(app.view_state.zoom(&epub_key), None);
-            assert!(!app.pdf_zoom_dirty, "EPUB zooming must not arm the PDF zoom write");
-            assert_eq!(ViewState::load_from(&store_path).zoom(&sample_key), Some(1.75), "EPUB visit leaves the PDF entry alone");
+            assert!(
+                !app.pdf_zoom_dirty,
+                "EPUB zooming must not arm the PDF zoom write"
+            );
+            assert_eq!(
+                ViewState::load_from(&store_path).zoom(&sample_key),
+                Some(1.75),
+                "EPUB visit leaves the PDF entry alone"
+            );
 
             // Back to the first PDF: its remembered 175% comes back, fixed.
             app.open_path(&sample_path());
-            assert_eq!(app.fit, Fit::Free, "a remembered PDF zoom restores as a fixed zoom");
-            assert!((app.zoom - 1.75).abs() < 1e-6, "another book and back restores 175%, got {}", app.zoom);
+            assert_eq!(
+                app.fit,
+                Fit::Free,
+                "a remembered PDF zoom restores as a fixed zoom"
+            );
+            assert!(
+                (app.zoom - 1.75).abs() < 1e-6,
+                "another book and back restores 175%, got {}",
+                app.zoom
+            );
             let (pw, ph) = app.page_size_of(app.page);
             assert_eq!(app.center, egui::vec2(pw * 0.5, ph * 0.5));
             t = pump_frames(&ctx, &mut app, screen, t, 3);
-            assert!((app.zoom - 1.75).abs() < 1e-6, "the first frame after restore must not auto-fit: {}", app.zoom);
+            assert!(
+                (app.zoom - 1.75).abs() < 1e-6,
+                "the first frame after restore must not auto-fit: {}",
+                app.zoom
+            );
             assert_eq!(app.fit, Fit::Free);
             let smaller = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(820.0, 560.0));
             t = pump_frames(&ctx, &mut app, smaller, t, 3);
-            assert!((app.zoom - 1.75).abs() < 1e-6, "resizing must not refit a restored fixed zoom: {}", app.zoom);
+            assert!(
+                (app.zoom - 1.75).abs() < 1e-6,
+                "resizing must not refit a restored fixed zoom: {}",
+                app.zoom
+            );
             assert_eq!(app.fit, Fit::Free);
             t = pump_frames(&ctx, &mut app, screen, t, 2);
 
@@ -10558,25 +13241,46 @@ mod tests {
             app.open_path(&second);
             assert_eq!(app.doc_key, second_key);
             assert_eq!(app.fit, Fit::Free);
-            assert!((app.zoom - 1.0).abs() < 1e-6, "a different new PDF starts at 100%, got {}", app.zoom);
+            assert!(
+                (app.zoom - 1.0).abs() < 1e-6,
+                "a different new PDF starts at 100%, got {}",
+                app.zoom
+            );
             assert_eq!(app.view_state.zoom(&second_key), None);
             t = pump_frames(&ctx, &mut app, screen, t, 2);
-            assert!((app.zoom - 1.0).abs() < 1e-6, "second PDF stays at 100% after layout");
+            assert!(
+                (app.zoom - 1.0).abs() < 1e-6,
+                "second PDF stays at 100% after layout"
+            );
             // Toolbar + button path: scale_zoom(1.25) takes 100% -> 125%.
             app.scale_zoom(1.25, app.view_rect, &ctx);
-            assert!((app.zoom - 1.25).abs() < 1e-5, "zoom-in button takes 100% to 125%, got {}", app.zoom);
+            assert!(
+                (app.zoom - 1.25).abs() < 1e-5,
+                "zoom-in button takes 100% to 125%, got {}",
+                app.zoom
+            );
             assert_eq!(app.view_state.zoom(&second_key), Some(app.zoom));
             assert!(app.pdf_zoom_dirty);
 
             // Switching documents flushes the outgoing book's pending zoom.
             app.open_path(&sample_path());
-            assert!(!app.pdf_zoom_dirty, "switching documents flushed the pending zoom");
+            assert!(
+                !app.pdf_zoom_dirty,
+                "switching documents flushed the pending zoom"
+            );
             let disk = ViewState::load_from(&store_path);
             assert_eq!(disk.zoom(&sample_key), Some(1.75), "first PDF keeps 175%");
-            assert!((disk.zoom(&second_key).unwrap() - 1.25).abs() < 1e-5, "second PDF's pending 125% reached disk on switch");
+            assert!(
+                (disk.zoom(&second_key).unwrap() - 1.25).abs() < 1e-5,
+                "second PDF's pending 125% reached disk on switch"
+            );
             assert_eq!(disk.zoom(&epub_key), None);
             assert_eq!(disk.documents.len(), 2);
-            assert!((app.zoom - 1.75).abs() < 1e-6, "returning to the first PDF restores 175%: {}", app.zoom);
+            assert!(
+                (app.zoom - 1.75).abs() < 1e-6,
+                "returning to the first PDF restores 175%: {}",
+                app.zoom
+            );
             let _ = t;
         } // Drop flushes any pending state; nothing is pending here.
         assert!(store_path.is_file());
@@ -10585,19 +13289,40 @@ mod tests {
         {
             let ctx = egui::Context::default();
             ctx.set_pixels_per_point(1.0);
-            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+            let mut app = Ketab::with_settings_and_dir(
+                Some(sample_path()),
+                AppSettings::default(),
+                data.clone(),
+            );
             app.fit_window = false;
             assert_eq!(app.fit, Fit::Free);
-            assert!((app.zoom - 1.75).abs() < 1e-6, "fresh app restores the persisted 175%, got {}", app.zoom);
+            assert!(
+                (app.zoom - 1.75).abs() < 1e-6,
+                "fresh app restores the persisted 175%, got {}",
+                app.zoom
+            );
             let t = pump_frames(&ctx, &mut app, screen, 1.0, 3);
-            assert!((app.zoom - 1.75).abs() < 1e-6, "first frames after restart keep 175%: {}", app.zoom);
+            assert!(
+                (app.zoom - 1.75).abs() < 1e-6,
+                "first frames after restart keep 175%: {}",
+                app.zoom
+            );
             assert_eq!(app.fit, Fit::Free);
-            let bigger = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1900.0, 1100.0));
+            let bigger =
+                egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1900.0, 1100.0));
             pump_frames(&ctx, &mut app, bigger, t, 2);
-            assert!((app.zoom - 1.75).abs() < 1e-6, "resizing after restart keeps 175%: {}", app.zoom);
+            assert!(
+                (app.zoom - 1.75).abs() < 1e-6,
+                "resizing after restart keeps 175%: {}",
+                app.zoom
+            );
             // Opening the second PDF again in the restarted app restores its own 125%.
             app.open_path(&second);
-            assert!((app.zoom - 1.25).abs() < 1e-5, "second PDF remembers its own 125%, got {}", app.zoom);
+            assert!(
+                (app.zoom - 1.25).abs() < 1e-5,
+                "second PDF remembers its own 125%, got {}",
+                app.zoom
+            );
             assert_eq!(app.fit, Fit::Free);
         }
 
@@ -10627,14 +13352,27 @@ mod tests {
         let screen = pdf_screen();
 
         let reset_value = {
-            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+            let mut app = Ketab::with_settings_and_dir(
+                Some(sample_path()),
+                AppSettings::default(),
+                data.clone(),
+            );
             app.fit_window = false;
             let mut t = pump_frames(&ctx, &mut app, screen, 1.0, 3);
             let key = app.doc_key.clone();
             let center = app.view_rect.center();
-            assert!((app.zoom - 1.0).abs() < 1e-6 && app.fit == Fit::Free, "fresh PDF starts at 100% fixed");
+            assert!(
+                (app.zoom - 1.0).abs() < 1e-6 && app.fit == Fit::Free,
+                "fresh PDF starts at 100% fixed"
+            );
             // Park the real pointer over the reading surface.
-            headless_frame_in(&ctx, &mut app, screen, vec![egui::Event::PointerMoved(center)], t);
+            headless_frame_in(
+                &ctx,
+                &mut app,
+                screen,
+                vec![egui::Event::PointerMoved(center)],
+                t,
+            );
             t += 0.05;
 
             // Real mouse wheel over the viewer zooms about the pointer.
@@ -10652,23 +13390,39 @@ mod tests {
             );
             t += 0.05;
             let after_wheel = app.zoom;
-            assert!(after_wheel > before_wheel * 1.05, "real wheel over the viewer must zoom in: {before_wheel} -> {after_wheel}");
+            assert!(
+                after_wheel > before_wheel * 1.05,
+                "real wheel over the viewer must zoom in: {before_wheel} -> {after_wheel}"
+            );
             assert!(after_wheel.is_finite() && after_wheel <= MAX_ZOOM);
             assert_eq!(app.fit, Fit::Free);
-            assert_eq!(app.view_state.zoom(&key), Some(after_wheel), "wheel zoom is recorded in memory at once");
+            assert_eq!(
+                app.view_state.zoom(&key),
+                Some(after_wheel),
+                "wheel zoom is recorded in memory at once"
+            );
             assert!(app.pdf_zoom_dirty);
-            assert!(!store_path.exists(), "the wheel write is debounced, not synchronous");
+            assert!(
+                !store_path.exists(),
+                "the wheel write is debounced, not synchronous"
+            );
 
             // Simulate the quiet period expiring: the settled wheel zoom is written.
             app.maybe_flush_debounced(Instant::now() + Duration::from_millis(450));
             assert!(!app.pdf_zoom_dirty);
-            assert_eq!(ViewState::load_from(&store_path).zoom(&key), Some(after_wheel));
+            assert_eq!(
+                ViewState::load_from(&store_path).zoom(&key),
+                Some(after_wheel)
+            );
 
             // Real pinch gesture (egui zoom event) multiplies the current zoom.
             headless_frame_in(&ctx, &mut app, screen, vec![egui::Event::Zoom(1.2)], t);
             t += 0.05;
             let after_pinch = app.zoom;
-            assert!((after_pinch - after_wheel * 1.2).abs() < 1e-4, "pinch magnifies the PDF: {after_wheel} -> {after_pinch}");
+            assert!(
+                (after_pinch - after_wheel * 1.2).abs() < 1e-4,
+                "pinch magnifies the PDF: {after_wheel} -> {after_pinch}"
+            );
             assert_eq!(app.fit, Fit::Free);
             assert!(app.pdf_zoom_dirty, "the pinch change re-armed the debounce");
             assert_eq!(
@@ -10678,7 +13432,11 @@ mod tests {
             );
             app.maybe_flush_debounced(Instant::now() + Duration::from_millis(450));
             assert!(!app.pdf_zoom_dirty);
-            assert_eq!(ViewState::load_from(&store_path).zoom(&key), Some(after_pinch), "pinch settles to disk after the quiet period");
+            assert_eq!(
+                ViewState::load_from(&store_path).zoom(&key),
+                Some(after_pinch),
+                "pinch settles to disk after the quiet period"
+            );
 
             // Real keyboard Reset (R): fit page, and remember the effective fitted percentage.
             let key_r = egui::Event::Key {
@@ -10690,26 +13448,62 @@ mod tests {
             };
             headless_frame_in(&ctx, &mut app, screen, vec![key_r], t);
             t += 0.05;
-            assert_eq!(app.fit, Fit::Page, "R resets single-page viewing to fit page");
+            assert_eq!(
+                app.fit,
+                Fit::Page,
+                "R resets single-page viewing to fit page"
+            );
             let (pw, ph) = app.page_size_of(app.page);
-            let expected_fit = ((app.view_rect.width() - 12.0) / pw).min((app.view_rect.height() - 12.0) / ph).clamp(MIN_ZOOM, MAX_ZOOM);
-            assert!((app.zoom - expected_fit).abs() < 1e-4, "reset lands on the fitted percentage: {} vs {expected_fit}", app.zoom);
-            assert!(app.zoom < 0.95, "the reset fit is visibly below 100% at this window size: {}", app.zoom);
+            let expected_fit = ((app.view_rect.width() - 12.0) / pw)
+                .min((app.view_rect.height() - 12.0) / ph)
+                .clamp(MIN_ZOOM, MAX_ZOOM);
+            assert!(
+                (app.zoom - expected_fit).abs() < 1e-4,
+                "reset lands on the fitted percentage: {} vs {expected_fit}",
+                app.zoom
+            );
+            assert!(
+                app.zoom < 0.95,
+                "the reset fit is visibly below 100% at this window size: {}",
+                app.zoom
+            );
             let reset_value = app.zoom;
-            assert_eq!(app.view_state.zoom(&key), Some(reset_value), "explicit reset stores its effective percentage");
-            assert!(app.pdf_zoom_dirty, "reset is persisted through the same debounce");
+            assert_eq!(
+                app.view_state.zoom(&key),
+                Some(reset_value),
+                "explicit reset stores its effective percentage"
+            );
+            assert!(
+                app.pdf_zoom_dirty,
+                "reset is persisted through the same debounce"
+            );
             app.maybe_flush_debounced(Instant::now() + Duration::from_millis(450));
-            assert_eq!(ViewState::load_from(&store_path).zoom(&key), Some(reset_value));
+            assert_eq!(
+                ViewState::load_from(&store_path).zoom(&key),
+                Some(reset_value)
+            );
 
             // Resizing while auto-fit is active refits the live view (existing behaviour) ...
-            let bigger = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1900.0, 1100.0));
+            let bigger =
+                egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1900.0, 1100.0));
             t = pump_frames(&ctx, &mut app, bigger, t, 3);
             assert_eq!(app.fit, Fit::Page);
-            assert!((app.zoom - reset_value).abs() > 0.01, "resize under fit-page changed the live zoom: {reset_value} -> {}", app.zoom);
+            assert!(
+                (app.zoom - reset_value).abs() > 0.01,
+                "resize under fit-page changed the live zoom: {reset_value} -> {}",
+                app.zoom
+            );
             // ... but window resizing never overwrites the remembered percentage.
-            assert_eq!(app.view_state.zoom(&key), Some(reset_value), "window resizing must not overwrite the remembered zoom");
+            assert_eq!(
+                app.view_state.zoom(&key),
+                Some(reset_value),
+                "window resizing must not overwrite the remembered zoom"
+            );
             assert!(!app.pdf_zoom_dirty, "auto-fit resize never arms a write");
-            assert_eq!(ViewState::load_from(&store_path).zoom(&key), Some(reset_value));
+            assert_eq!(
+                ViewState::load_from(&store_path).zoom(&key),
+                Some(reset_value)
+            );
             let _ = t;
             reset_value
         };
@@ -10719,19 +13513,42 @@ mod tests {
         let pending = {
             let ctx = egui::Context::default();
             ctx.set_pixels_per_point(1.0);
-            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+            let mut app = Ketab::with_settings_and_dir(
+                Some(sample_path()),
+                AppSettings::default(),
+                data.clone(),
+            );
             app.fit_window = false;
-            assert_eq!(app.fit, Fit::Free, "a remembered zoom is restored as a fixed zoom");
-            assert!((app.zoom - reset_value).abs() < 1e-5, "restored reset percentage: {} vs {reset_value}", app.zoom);
+            assert_eq!(
+                app.fit,
+                Fit::Free,
+                "a remembered zoom is restored as a fixed zoom"
+            );
+            assert!(
+                (app.zoom - reset_value).abs() < 1e-5,
+                "restored reset percentage: {} vs {reset_value}",
+                app.zoom
+            );
             let t = pump_frames(&ctx, &mut app, screen, 1.0, 3);
-            assert!((app.zoom - reset_value).abs() < 1e-5, "frames keep the restored fixed zoom: {}", app.zoom);
+            assert!(
+                (app.zoom - reset_value).abs() < 1e-5,
+                "frames keep the restored fixed zoom: {}",
+                app.zoom
+            );
             let tiny = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
             pump_frames(&ctx, &mut app, tiny, t, 2);
             assert_eq!(app.fit, Fit::Free);
-            assert!((app.zoom - reset_value).abs() < 1e-5, "resizing keeps the restored fixed zoom: {}", app.zoom);
+            assert!(
+                (app.zoom - reset_value).abs() < 1e-5,
+                "resizing keeps the restored fixed zoom: {}",
+                app.zoom
+            );
             app.pdf_zoom_dirty
         };
-        assert!(!pending, "merely opening, framing and resizing never schedules a write");
+        assert!(
+            !pending,
+            "merely opening, framing and resizing never schedules a write"
+        );
         let _ = std::fs::remove_dir_all(&data);
     }
 
@@ -10745,10 +13562,19 @@ mod tests {
         let key = annotations_key(&sample_path());
 
         {
-            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+            let mut app = Ketab::with_settings_and_dir(
+                Some(sample_path()),
+                AppSettings::default(),
+                data.clone(),
+            );
             app.fit_window = false;
             let mut t = pump_frames(&ctx, &mut app, screen, 1.0, 3);
-            assert!(app.doc.as_ref().is_some_and(|d| d.kind == crate::book::Kind::Pdf), "sample.pdf must open as a PDF");
+            assert!(
+                app.doc
+                    .as_ref()
+                    .is_some_and(|d| d.kind == crate::book::Kind::Pdf),
+                "sample.pdf must open as a PDF"
+            );
             assert!((app.zoom - 1.0).abs() < 1e-6 && app.fit == Fit::Free);
 
             // Continuous scroll: fit-width is derived from the window, never stored.
@@ -10756,14 +13582,30 @@ mod tests {
             assert!(app.is_scroll());
             t = pump_frames(&ctx, &mut app, screen, t, 3);
             assert_eq!(app.fit, Fit::Width);
-            assert!((app.zoom - 1.0).abs() > 0.1, "scroll fit-width actually changed the zoom: {}", app.zoom);
-            assert_eq!(app.view_state.zoom(&key), None, "scroll fit-width is not a remembered single-page zoom");
+            assert!(
+                (app.zoom - 1.0).abs() > 0.1,
+                "scroll fit-width actually changed the zoom: {}",
+                app.zoom
+            );
+            assert_eq!(
+                app.view_state.zoom(&key),
+                None,
+                "scroll fit-width is not a remembered single-page zoom"
+            );
             assert!(!app.pdf_zoom_dirty);
             assert!(!store_path.exists());
             // Even explicit zooming while in scroll does not touch the PDF zoom memory.
             app.apply_zoom_field(1.3, app.view_rect, &ctx);
-            assert!((app.zoom - 1.3).abs() < 1e-5, "scroll zoom works as before: {}", app.zoom);
-            assert_eq!(app.view_state.zoom(&key), None, "scroll-mode zooming must not be saved as single-page zoom");
+            assert!(
+                (app.zoom - 1.3).abs() < 1e-5,
+                "scroll zoom works as before: {}",
+                app.zoom
+            );
+            assert_eq!(
+                app.view_state.zoom(&key),
+                None,
+                "scroll-mode zooming must not be saved as single-page zoom"
+            );
             assert!(!app.pdf_zoom_dirty);
             assert!(!store_path.exists());
 
@@ -10771,10 +13613,21 @@ mod tests {
             app.set_view_mode(false, &ctx);
             assert!(!app.is_scroll() && !app.is_multi() && !app.is_flow());
             t = pump_frames(&ctx, &mut app, screen, t, 3);
-            assert_eq!(app.fit, Fit::Page, "returning to Single still fits the page");
+            assert_eq!(
+                app.fit,
+                Fit::Page,
+                "returning to Single still fits the page"
+            );
             let fit_page = app.zoom;
-            assert!(fit_page < 0.95, "fit-page returned a fitted zoom: {fit_page}");
-            assert_eq!(app.view_state.zoom(&key), None, "automatic fit on returning to Single is never stored");
+            assert!(
+                fit_page < 0.95,
+                "fit-page returned a fitted zoom: {fit_page}"
+            );
+            assert_eq!(
+                app.view_state.zoom(&key),
+                None,
+                "automatic fit on returning to Single is never stored"
+            );
             assert!(!app.pdf_zoom_dirty);
             assert!(!store_path.exists());
 
@@ -10785,18 +13638,35 @@ mod tests {
             assert!(app.pdf_zoom_dirty);
             app.set_pages_per_view(2, &ctx);
             assert!(app.is_multi(), "two-page grid is active");
-            assert!(!app.pdf_zoom_dirty, "leaving single-page viewing flushed the pending zoom");
-            assert_eq!(ViewState::load_from(&store_path).zoom(&key), Some(1.5), "the flushed value reached disk");
+            assert!(
+                !app.pdf_zoom_dirty,
+                "leaving single-page viewing flushed the pending zoom"
+            );
+            assert_eq!(
+                ViewState::load_from(&store_path).zoom(&key),
+                Some(1.5),
+                "the flushed value reached disk"
+            );
 
             // Multi-page grid: fit-derived panes and pane zooming never overwrite or store.
             t = pump_frames(&ctx, &mut app, screen, t, 3);
-            let grid = app.grid_layout(app.view_rect).expect("two-page grid layout exists");
+            let grid = app
+                .grid_layout(app.view_rect)
+                .expect("two-page grid layout exists");
             assert_eq!(grid.cells.len(), 2);
             app.last_grid = Some(grid);
             app.zoom_pane_by(0, 2.0, None, &ctx);
             app.apply_zoom_field(2.5, app.view_rect, &ctx);
-            assert!((app.pane_effective_zoom(0) - 2.5).abs() < 1e-4, "grid pane zoom works: {}", app.pane_effective_zoom(0));
-            assert_eq!(app.view_state.zoom(&key), Some(1.5), "grid zooming must not overwrite the single-page memory");
+            assert!(
+                (app.pane_effective_zoom(0) - 2.5).abs() < 1e-4,
+                "grid pane zoom works: {}",
+                app.pane_effective_zoom(0)
+            );
+            assert_eq!(
+                app.view_state.zoom(&key),
+                Some(1.5),
+                "grid zooming must not overwrite the single-page memory"
+            );
             assert!(!app.pdf_zoom_dirty, "grid zooming must not arm a write");
             assert_eq!(ViewState::load_from(&store_path).zoom(&key), Some(1.5));
 
@@ -10804,10 +13674,25 @@ mod tests {
             app.set_pages_per_view(1, &ctx);
             assert!(!app.is_multi());
             t = pump_frames(&ctx, &mut app, screen, t, 3);
-            assert_eq!(app.fit, Fit::Page, "returning from the grid still fits the page");
-            assert!((app.zoom - fit_page).abs() < 1e-3, "the fitted page zoom is restored from the unchanged window: {} vs {fit_page}", app.zoom);
-            assert_eq!(app.view_state.zoom(&key), Some(1.5), "auto-fit after leaving the grid does not overwrite the memory");
-            assert!(!app.pdf_zoom_dirty, "auto-fit after leaving the grid never arms a write");
+            assert_eq!(
+                app.fit,
+                Fit::Page,
+                "returning from the grid still fits the page"
+            );
+            assert!(
+                (app.zoom - fit_page).abs() < 1e-3,
+                "the fitted page zoom is restored from the unchanged window: {} vs {fit_page}",
+                app.zoom
+            );
+            assert_eq!(
+                app.view_state.zoom(&key),
+                Some(1.5),
+                "auto-fit after leaving the grid does not overwrite the memory"
+            );
+            assert!(
+                !app.pdf_zoom_dirty,
+                "auto-fit after leaving the grid never arms a write"
+            );
             assert_eq!(ViewState::load_from(&store_path).zoom(&key), Some(1.5));
             let _ = t;
         }
@@ -10816,10 +13701,18 @@ mod tests {
         {
             let ctx = egui::Context::default();
             ctx.set_pixels_per_point(1.0);
-            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+            let mut app = Ketab::with_settings_and_dir(
+                Some(sample_path()),
+                AppSettings::default(),
+                data.clone(),
+            );
             app.fit_window = false;
             assert_eq!(app.fit, Fit::Free);
-            assert!((app.zoom - 1.5).abs() < 1e-6, "restart restores 150% from before the grid visit: {}", app.zoom);
+            assert!(
+                (app.zoom - 1.5).abs() < 1e-6,
+                "restart restores 150% from before the grid visit: {}",
+                app.zoom
+            );
             pump_frames(&ctx, &mut app, screen, 1.0, 2);
             assert!((app.zoom - 1.5).abs() < 1e-6);
         }
@@ -10835,37 +13728,56 @@ mod tests {
         // Opened while continuous scroll is the active reading mode.
         let scroll_dir = temp_data_dir("pdf-zoom-open-scroll");
         {
-            let mut app = Ketab::with_settings_and_dir(None, AppSettings::default(), scroll_dir.clone());
+            let mut app =
+                Ketab::with_settings_and_dir(None, AppSettings::default(), scroll_dir.clone());
             app.fit_window = false;
             app.scroll = true;
             app.open_path(&sample_path());
             assert!(app.is_scroll(), "PDF opens in the active scroll mode");
             assert_eq!(app.fit, Fit::Width, "scroll opening keeps fit-width");
-            assert!((app.zoom - 1.0).abs() < 1e-6, "zoom starts at 1.0 until the first fit");
+            assert!(
+                (app.zoom - 1.0).abs() < 1e-6,
+                "zoom starts at 1.0 until the first fit"
+            );
             pump_frames(&ctx, &mut app, screen, 1.0, 3);
             assert_eq!(app.fit, Fit::Width);
-            assert!((app.zoom - 1.0).abs() > 0.1, "fit-width computed a window-derived zoom: {}", app.zoom);
+            assert!(
+                (app.zoom - 1.0).abs() > 0.1,
+                "fit-width computed a window-derived zoom: {}",
+                app.zoom
+            );
             let key = app.doc_key.clone();
             assert_eq!(app.view_state.zoom(&key), None);
             assert!(!app.pdf_zoom_dirty);
-            assert!(!scroll_dir.join(crate::view_state::FILE_NAME).exists(), "opening in scroll must not write a fit-derived zoom");
+            assert!(
+                !scroll_dir.join(crate::view_state::FILE_NAME).exists(),
+                "opening in scroll must not write a fit-derived zoom"
+            );
         }
         let _ = std::fs::remove_dir_all(&scroll_dir);
 
         // Opened while the multi-page grid is the active reading mode.
         let grid_dir = temp_data_dir("pdf-zoom-open-grid");
         {
-            let mut app = Ketab::with_settings_and_dir(None, AppSettings::default(), grid_dir.clone());
+            let mut app =
+                Ketab::with_settings_and_dir(None, AppSettings::default(), grid_dir.clone());
             app.fit_window = false;
             app.settings.pages_per_view = 2;
             app.open_path(&sample_path());
             assert!(app.is_multi(), "PDF opens in the active two-page grid");
-            assert_eq!(app.fit, Fit::Page, "grid opening keeps the existing default fit field");
+            assert_eq!(
+                app.fit,
+                Fit::Page,
+                "grid opening keeps the existing default fit field"
+            );
             pump_frames(&ctx, &mut app, screen, 1.0, 3);
             let key = app.doc_key.clone();
             assert_eq!(app.view_state.zoom(&key), None);
             assert!(!app.pdf_zoom_dirty);
-            assert!(!grid_dir.join(crate::view_state::FILE_NAME).exists(), "opening in the grid must not write a fit-derived zoom");
+            assert!(
+                !grid_dir.join(crate::view_state::FILE_NAME).exists(),
+                "opening in the grid must not write a fit-derived zoom"
+            );
         }
         let _ = std::fs::remove_dir_all(&grid_dir);
     }
@@ -10880,7 +13792,11 @@ mod tests {
 
         // First visit in single mode stores 175%.
         {
-            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+            let mut app = Ketab::with_settings_and_dir(
+                Some(sample_path()),
+                AppSettings::default(),
+                data.clone(),
+            );
             app.fit_window = false;
             app.apply_zoom_field(1.75, app.view_rect, &ctx);
             assert_eq!(app.view_state.zoom(&key), Some(1.75));
@@ -10895,18 +13811,38 @@ mod tests {
             app.open_path(&sample_path());
             pump_frames(&ctx, &mut app, screen, 1.0, 3);
             assert_eq!(app.fit, Fit::Width);
-            assert!(app.zoom > 1.5, "scroll mode fitted the PDF to the window width: {}", app.zoom);
-            assert_eq!(app.view_state.zoom(&key), Some(1.75), "fit-width in scroll did not overwrite the stored value");
+            assert!(
+                app.zoom > 1.5,
+                "scroll mode fitted the PDF to the window width: {}",
+                app.zoom
+            );
+            assert_eq!(
+                app.view_state.zoom(&key),
+                Some(1.75),
+                "fit-width in scroll did not overwrite the stored value"
+            );
             app.apply_zoom_field(1.2, app.view_rect, &ctx);
             assert!(!app.pdf_zoom_dirty);
             app.set_view_mode(false, &ctx);
             pump_frames(&ctx, &mut app, screen, 2.0, 3);
-            assert_eq!(app.fit, Fit::Page, "returning to Single keeps the existing fit-page behaviour");
-            assert_eq!(app.view_state.zoom(&key), Some(1.75), "automatic fit after scroll did not overwrite the stored value");
+            assert_eq!(
+                app.fit,
+                Fit::Page,
+                "returning to Single keeps the existing fit-page behaviour"
+            );
+            assert_eq!(
+                app.view_state.zoom(&key),
+                Some(1.75),
+                "automatic fit after scroll did not overwrite the stored value"
+            );
             assert!(!app.pdf_zoom_dirty);
         }
         let disk = ViewState::load_from(&data.join(crate::view_state::FILE_NAME));
-        assert_eq!(disk.zoom(&key), Some(1.75), "the stored single-page zoom survived the scroll-mode session");
+        assert_eq!(
+            disk.zoom(&key),
+            Some(1.75),
+            "the stored single-page zoom survived the scroll-mode session"
+        );
         let _ = std::fs::remove_dir_all(&data);
     }
 
@@ -10917,27 +13853,52 @@ mod tests {
         let data = temp_data_dir("epub-zoom-unchanged");
         let store_path = data.join(crate::view_state::FILE_NAME);
         let screen = pdf_screen();
-        let mut app = Ketab::with_settings_and_dir(Some(book_path()), AppSettings::default(), data.clone());
+        let mut app =
+            Ketab::with_settings_and_dir(Some(book_path()), AppSettings::default(), data.clone());
         app.fit_window = false;
-        assert!(app.doc.as_ref().is_some_and(|d| d.kind == crate::book::Kind::Epub), "sample.epub must open as an EPUB");
+        assert!(
+            app.doc
+                .as_ref()
+                .is_some_and(|d| d.kind == crate::book::Kind::Epub),
+            "sample.epub must open as an EPUB"
+        );
         assert_eq!(app.fit, Fit::Page, "EPUB initial state is still fit-page");
         let t = pump_frames(&ctx, &mut app, screen, 1.0, 4);
         let (pw, ph) = app.page_size_of(app.page);
-        let expected_fit = ((app.view_rect.width() - 12.0) / pw).min((app.view_rect.height() - 12.0) / ph).clamp(MIN_ZOOM, MAX_ZOOM);
+        let expected_fit = ((app.view_rect.width() - 12.0) / pw)
+            .min((app.view_rect.height() - 12.0) / ph)
+            .clamp(MIN_ZOOM, MAX_ZOOM);
         assert_eq!(app.fit, Fit::Page, "EPUB first open still auto-fits");
-        assert!((app.zoom - expected_fit).abs() < 1e-5, "EPUB opens fitted to the window: {} vs {expected_fit}", app.zoom);
+        assert!(
+            (app.zoom - expected_fit).abs() < 1e-5,
+            "EPUB opens fitted to the window: {} vs {expected_fit}",
+            app.zoom
+        );
         let epub_key = app.doc_key.clone();
         // Explicit zooming an EPUB works as before but is not persisted by the PDF zoom store.
         app.apply_zoom_field(1.5, app.view_rect, &ctx);
         assert!((app.zoom - 1.5).abs() < 1e-5);
         assert_eq!(app.fit, Fit::Free);
-        assert_eq!(app.view_state.zoom(&epub_key), None, "EPUB zoom is never stored here");
+        assert_eq!(
+            app.view_state.zoom(&epub_key),
+            None,
+            "EPUB zoom is never stored here"
+        );
         assert!(!app.pdf_zoom_dirty);
         // Resizing under the EPUB's fixed zoom also writes nothing.
-        pump_frames(&ctx, &mut app, egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 700.0)), t, 2);
+        pump_frames(
+            &ctx,
+            &mut app,
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(900.0, 700.0)),
+            t,
+            2,
+        );
         assert_eq!(app.view_state.zoom(&epub_key), None);
         assert!(!app.pdf_zoom_dirty);
-        assert!(!store_path.exists(), "no PDF zoom store is created for EPUB reading");
+        assert!(
+            !store_path.exists(),
+            "no PDF zoom store is created for EPUB reading"
+        );
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -10951,18 +13912,38 @@ mod tests {
         // A never-zoomed PDF reloaded for a performance-profile change stays at 100%.
         let fresh_dir = temp_data_dir("pdf-zoom-profile-fresh");
         {
-            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), fresh_dir.clone());
+            let mut app = Ketab::with_settings_and_dir(
+                Some(sample_path()),
+                AppSettings::default(),
+                fresh_dir.clone(),
+            );
             app.fit_window = false;
             let t = pump_frames(&ctx, &mut app, screen, 1.0, 3);
             assert!((app.zoom - 1.0).abs() < 1e-6 && app.fit == Fit::Free);
             app.reopen_for_profile_change();
-            assert_eq!(app.fit, Fit::Free, "reloading a never-zoomed PDF stays fixed at 100%, not fit-page");
-            assert!((app.zoom - 1.0).abs() < 1e-6, "profile reload keeps 100%, got {}", app.zoom);
+            assert_eq!(
+                app.fit,
+                Fit::Free,
+                "reloading a never-zoomed PDF stays fixed at 100%, not fit-page"
+            );
+            assert!(
+                (app.zoom - 1.0).abs() < 1e-6,
+                "profile reload keeps 100%, got {}",
+                app.zoom
+            );
             pump_frames(&ctx, &mut app, screen, t, 3);
-            assert!((app.zoom - 1.0).abs() < 1e-6, "first frames after profile reload stay at 100%: {}", app.zoom);
+            assert!(
+                (app.zoom - 1.0).abs() < 1e-6,
+                "first frames after profile reload stay at 100%: {}",
+                app.zoom
+            );
             assert_eq!(app.fit, Fit::Free);
             assert_eq!(app.doc_key, key);
-            assert_eq!(app.view_state.zoom(&key), None, "profile reload is not an explicit zoom action");
+            assert_eq!(
+                app.view_state.zoom(&key),
+                None,
+                "profile reload is not an explicit zoom action"
+            );
             assert!(!app.pdf_zoom_dirty);
             assert!(!fresh_dir.join(crate::view_state::FILE_NAME).exists());
         }
@@ -10972,7 +13953,11 @@ mod tests {
         // that change is still only in memory waiting for the debounce.
         let zoomed_dir = temp_data_dir("pdf-zoom-profile-zoomed");
         {
-            let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), zoomed_dir.clone());
+            let mut app = Ketab::with_settings_and_dir(
+                Some(sample_path()),
+                AppSettings::default(),
+                zoomed_dir.clone(),
+            );
             app.fit_window = false;
             let mut t = pump_frames(&ctx, &mut app, screen, 1.0, 3);
             assert_eq!(app.doc_key, key);
@@ -10982,15 +13967,34 @@ mod tests {
             assert!(app.pdf_zoom_dirty);
             app.reopen_for_profile_change();
             assert_eq!(app.fit, Fit::Free);
-            assert!((app.zoom - 1.75).abs() < 1e-6, "profile reload keeps the remembered 175%, got {}", app.zoom);
+            assert!(
+                (app.zoom - 1.75).abs() < 1e-6,
+                "profile reload keeps the remembered 175%, got {}",
+                app.zoom
+            );
             t = pump_frames(&ctx, &mut app, screen, t, 3);
-            assert!((app.zoom - 1.75).abs() < 1e-6, "first frames after profile reload keep 175%: {}", app.zoom);
+            assert!(
+                (app.zoom - 1.75).abs() < 1e-6,
+                "first frames after profile reload keep 175%: {}",
+                app.zoom
+            );
             let smaller = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(820.0, 560.0));
             pump_frames(&ctx, &mut app, smaller, t, 2);
-            assert!((app.zoom - 1.75).abs() < 1e-6, "resizing after profile reload keeps 175%: {}", app.zoom);
-            assert_eq!(app.view_state.zoom(&key), Some(1.75), "reload did not overwrite the stored zoom");
+            assert!(
+                (app.zoom - 1.75).abs() < 1e-6,
+                "resizing after profile reload keeps 175%: {}",
+                app.zoom
+            );
+            assert_eq!(
+                app.view_state.zoom(&key),
+                Some(1.75),
+                "reload did not overwrite the stored zoom"
+            );
         } // Drop flushes the pending 1.75.
-        assert_eq!(ViewState::load_from(&zoomed_dir.join(crate::view_state::FILE_NAME)).zoom(&key), Some(1.75));
+        assert_eq!(
+            ViewState::load_from(&zoomed_dir.join(crate::view_state::FILE_NAME)).zoom(&key),
+            Some(1.75)
+        );
         let _ = std::fs::remove_dir_all(&zoomed_dir);
     }
 
@@ -11020,7 +14024,13 @@ mod tests {
             modifiers: egui::Modifiers::default(),
         };
         // Two real clicks inside egui's double-click window on the reading surface.
-        headless_frame_in(&ctx, &mut app, screen, vec![egui::Event::PointerMoved(pos)], t);
+        headless_frame_in(
+            &ctx,
+            &mut app,
+            screen,
+            vec![egui::Event::PointerMoved(pos)],
+            t,
+        );
         t += 0.05;
         headless_frame_in(&ctx, &mut app, screen, vec![press.clone()], t);
         t += 0.04;
@@ -11032,20 +14042,45 @@ mod tests {
         t += 0.08;
         headless_frame_in(&ctx, &mut app, screen, vec![], t);
         t += 0.05;
-        assert_eq!(app.fit, Fit::Page, "double-click resets single-page PDF viewing to fit page");
+        assert_eq!(
+            app.fit,
+            Fit::Page,
+            "double-click resets single-page PDF viewing to fit page"
+        );
         let (pw, ph) = app.page_size_of(app.page);
-        let expected = ((app.view_rect.width() - 12.0) / pw).min((app.view_rect.height() - 12.0) / ph).clamp(MIN_ZOOM, MAX_ZOOM);
-        assert!((app.zoom - expected).abs() < 1e-4, "double-click lands on the fitted percentage: {} vs {expected}", app.zoom);
-        assert!(app.zoom < 0.95, "double-click fit is below 100% at this window size: {}", app.zoom);
+        let expected = ((app.view_rect.width() - 12.0) / pw)
+            .min((app.view_rect.height() - 12.0) / ph)
+            .clamp(MIN_ZOOM, MAX_ZOOM);
+        assert!(
+            (app.zoom - expected).abs() < 1e-4,
+            "double-click lands on the fitted percentage: {} vs {expected}",
+            app.zoom
+        );
+        assert!(
+            app.zoom < 0.95,
+            "double-click fit is below 100% at this window size: {}",
+            app.zoom
+        );
         let remembered = app.zoom;
-        assert_eq!(app.view_state.zoom(&key), Some(remembered), "double-click reset remembers its effective percentage");
+        assert_eq!(
+            app.view_state.zoom(&key),
+            Some(remembered),
+            "double-click reset remembers its effective percentage"
+        );
         assert!(app.pdf_zoom_dirty);
         // The auto-fit on the following frames must not overwrite the remembered value.
         pump_frames(&ctx, &mut app, screen, t, 3);
         assert_eq!(app.fit, Fit::Page);
-        assert_eq!(app.view_state.zoom(&key), Some(remembered), "following auto-fit frames keep the reset percentage");
+        assert_eq!(
+            app.view_state.zoom(&key),
+            Some(remembered),
+            "following auto-fit frames keep the reset percentage"
+        );
         app.maybe_flush_debounced(Instant::now() + Duration::from_millis(450));
-        assert_eq!(ViewState::load_from(&app.data_dir.join(crate::view_state::FILE_NAME)).zoom(&key), Some(remembered));
+        assert_eq!(
+            ViewState::load_from(&app.data_dir.join(crate::view_state::FILE_NAME)).zoom(&key),
+            Some(remembered)
+        );
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -11056,7 +14091,11 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(1.0);
         let data = temp_data_dir("rtl-epub-select-highlight");
-        let mut app = Ketab::with_settings_and_dir(Some(rtl_book_path()), AppSettings::default(), data.clone());
+        let mut app = Ketab::with_settings_and_dir(
+            Some(rtl_book_path()),
+            AppSettings::default(),
+            data.clone(),
+        );
         app.fit_window = false;
         let mut t = 1.0;
         for _ in 0..5 {
@@ -11067,33 +14106,63 @@ mod tests {
         let doc = app.doc.clone().expect("RTL fixture opens");
         assert_eq!(doc.kind, crate::book::Kind::Epub);
         let boxes = doc.epub_text_boxes(0);
-        assert!(boxes.len() >= 6, "page one has the Persian heading and paragraphs: {}", boxes.len());
+        assert!(
+            boxes.len() >= 6,
+            "page one has the Persian heading and paragraphs: {}",
+            boxes.len()
+        );
         assert_eq!((boxes[0].canon, boxes[1].canon), (0, 1));
-        assert!(boxes[0].rect[0] > boxes[1].rect[0], "the Persian heading is laid out right to left");
+        assert!(
+            boxes[0].rect[0] > boxes[1].rect[0],
+            "the Persian heading is laid out right to left"
+        );
         let expected = doc.epub_copy_text(0, 5);
         assert_eq!(expected, "چراغدان کاغذی\nسلام دنیا؛ چطور هستید؟");
         let pane = single_pane(&app);
         let from = epub_canon_center(&app, &pane, 0);
         let to = epub_canon_center(&app, &pane, 5);
-        let (next, outputs) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        let (next, outputs) =
+            headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
         t = next;
-        assert!(copied_texts(&outputs).is_empty(), "selecting never writes to the clipboard");
-        let sel = app.selection.clone().expect("default drag on RTL EPUB text selects it");
+        assert!(
+            copied_texts(&outputs).is_empty(),
+            "selecting never writes to the clipboard"
+        );
+        let sel = app
+            .selection
+            .clone()
+            .expect("default drag on RTL EPUB text selects it");
         match &sel {
             Selection::Epub(e) => {
                 assert_eq!((e.start_word, e.end_word), (0, 5));
-                assert_eq!(e.text, expected, "Persian selection copies in logical order, not mirrored visual order");
+                assert_eq!(
+                    e.text, expected,
+                    "Persian selection copies in logical order, not mirrored visual order"
+                );
             }
             other => panic!("expected EPUB selection, got {other:?}"),
         }
         let colors = app.active_colors();
         let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
         t += 0.05;
-        assert!(output_has_fill(&frame, highlighter::selection_color(&colors)), "the selected RTL line(s) paint a visual selection");
+        assert!(
+            output_has_fill(&frame, highlighter::selection_color(&colors)),
+            "the selected RTL line(s) paint a visual selection"
+        );
 
         // Ctrl+C copies the exact logical text on explicit request.
-        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
-        let key = |pressed| egui::Event::Key { key: egui::Key::C, physical_key: None, pressed, repeat: false, modifiers: ctrl };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let key = |pressed| egui::Event::Key {
+            key: egui::Key::C,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: ctrl,
+        };
         let outputs = vec![
             headless_frame_mods(&ctx, &mut app, vec![key(true)], t, ctrl),
             headless_frame_mods(&ctx, &mut app, vec![key(false)], t + 0.03, ctrl),
@@ -11103,29 +14172,58 @@ mod tests {
 
         // Custom highlight: stored as a semantic canonical range, never screen x/y.
         let custom = [255, 142, 68];
-        let id = app.apply_highlight_color(custom).expect("EPUB selection becomes a highlight");
+        let id = app
+            .apply_highlight_color(custom)
+            .expect("EPUB selection becomes a highlight");
         let anchor = app.annotations.highlights(&app.doc_key)[0].anchor.clone();
         match &anchor {
-            HighlightAnchor::Epub(r) => assert_eq!((r.start_word, r.start_offset, r.end_word, r.end_offset), (0, 0, 6, 0)),
+            HighlightAnchor::Epub(r) => assert_eq!(
+                (r.start_word, r.start_offset, r.end_word, r.end_offset),
+                (0, 0, 6, 0)
+            ),
             other => panic!("expected semantic EPUB anchor, got {other:?}"),
         }
         let wash = highlighter::wash_color(custom, &colors);
         let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
-        assert!(output_has_fill(&frame, wash), "fixed page paints the EPUB highlight");
-        let mid_box = boxes.iter().find(|b| b.canon == 3).expect("word on the first Persian paragraph");
+        assert!(
+            output_has_fill(&frame, wash),
+            "fixed page paints the EPUB highlight"
+        );
+        let mid_box = boxes
+            .iter()
+            .find(|b| b.canon == 3)
+            .expect("word on the first Persian paragraph");
         let mid_r = mid_box.rect;
-        let mid_pos = pane.screen.min + egui::vec2((mid_r[0] + mid_r[2]) * 0.5 / 1000.0 * pane.screen.width(), (mid_r[1] + mid_r[3]) * 0.5 / 1400.0 * pane.screen.height());
-        assert_eq!(app.user_highlight_at(&doc, &pane, mid_pos), Some(id), "right-click hit testing finds the highlighted RTL word");
-        assert_eq!(AnnotationStore::load_from(&data.join("annotations.json")).highlights(&app.doc_key), app.annotations.highlights(&app.doc_key));
+        let mid_pos = pane.screen.min
+            + egui::vec2(
+                (mid_r[0] + mid_r[2]) * 0.5 / 1000.0 * pane.screen.width(),
+                (mid_r[1] + mid_r[3]) * 0.5 / 1400.0 * pane.screen.height(),
+            );
+        assert_eq!(
+            app.user_highlight_at(&doc, &pane, mid_pos),
+            Some(id),
+            "right-click hit testing finds the highlighted RTL word"
+        );
+        assert_eq!(
+            AnnotationStore::load_from(&data.join("annotations.json")).highlights(&app.doc_key),
+            app.annotations.highlights(&app.doc_key)
+        );
 
         // Change font size and spacing: semantic highlight survives reflow and paints again on its page.
         app.settings.font.size = 38.0;
         app.settings.font.line_spacing = 1.72;
         app.settings.font.letter_spacing = 0.35;
         app.apply_typography(&ctx);
-        assert!(app.selection.is_none(), "selection is cleared on typography change");
+        assert!(
+            app.selection.is_none(),
+            "selection is cleared on typography change"
+        );
         let doc2 = app.doc.clone().unwrap();
-        assert_eq!(doc2.epub_copy_text(0, 5), expected, "canonical copy is unchanged by typography");
+        assert_eq!(
+            doc2.epub_copy_text(0, 5),
+            expected,
+            "canonical copy is unchanged by typography"
+        );
         app.go_to_document_page(0, &ctx);
         let mut saw_fixed = false;
         for _ in 0..4 {
@@ -11137,7 +14235,11 @@ mod tests {
             }
         }
         assert!(saw_fixed, "the highlight re-resolves and paints after font size, line spacing and letter spacing change");
-        assert_eq!(app.annotations.highlights(&app.doc_key)[0].anchor, anchor, "reflow never rewrites the anchor");
+        assert_eq!(
+            app.annotations.highlights(&app.doc_key)[0].anchor,
+            anchor,
+            "reflow never rewrites the anchor"
+        );
 
         // Continuous Scroll paints the same anchor.
         app.set_view_mode(true, &ctx);
@@ -11167,7 +14269,10 @@ mod tests {
                 break;
             }
         }
-        assert!(saw_grid, "multi-page view paints the semantic EPUB highlight");
+        assert!(
+            saw_grid,
+            "multi-page view paints the semantic EPUB highlight"
+        );
 
         // Flow mode paints it too, and default drag now selects text instead of panning.
         app.enter_flow(&ctx);
@@ -11192,7 +14297,11 @@ mod tests {
                     .iter()
                     .filter(|b| {
                         let (cw, ch) = doc.page_size(p.page);
-                        let c = p.screen.min + egui::vec2((b.rect[0] + b.rect[2]) * 0.5 / cw * p.screen.width(), (b.rect[1] + b.rect[3]) * 0.5 / ch * p.screen.height());
+                        let c = p.screen.min
+                            + egui::vec2(
+                                (b.rect[0] + b.rect[2]) * 0.5 / cw * p.screen.width(),
+                                (b.rect[1] + b.rect[3]) * 0.5 / ch * p.screen.height(),
+                            );
                         view.shrink(4.0).contains(c)
                     })
                     .count()
@@ -11204,7 +14313,11 @@ mod tests {
         let visible: Vec<u32> = flow_boxes
             .iter()
             .filter(|b| {
-                let c = pane.screen.min + egui::vec2((b.rect[0] + b.rect[2]) * 0.5 / cw * pane.screen.width(), (b.rect[1] + b.rect[3]) * 0.5 / ch * pane.screen.height());
+                let c = pane.screen.min
+                    + egui::vec2(
+                        (b.rect[0] + b.rect[2]) * 0.5 / cw * pane.screen.width(),
+                        (b.rect[1] + b.rect[3]) * 0.5 / ch * pane.screen.height(),
+                    );
                 view.shrink(4.0).contains(c)
             })
             .map(|b| b.canon)
@@ -11217,13 +14330,27 @@ mod tests {
             let st = app.flow_state.as_ref().unwrap();
             (st.camera_x, st.camera_y, st.row, app.zoom)
         };
-        let (next, outputs) = headless_drag_outputs(&ctx, &mut app, flow_from, flow_to, egui::Modifiers::default(), t);
+        let (next, outputs) = headless_drag_outputs(
+            &ctx,
+            &mut app,
+            flow_from,
+            flow_to,
+            egui::Modifiers::default(),
+            t,
+        );
         t = next;
         assert!(copied_texts(&outputs).is_empty());
-        match app.selection.clone().expect("default Flow drag selects text") {
+        match app
+            .selection
+            .clone()
+            .expect("default Flow drag selects text")
+        {
             Selection::Epub(e) => {
                 assert_eq!((e.start_word, e.end_word), (a.min(b), a.max(b)));
-                assert_eq!(e.text, flow_expected, "Flow selection copies in logical order");
+                assert_eq!(
+                    e.text, flow_expected,
+                    "Flow selection copies in logical order"
+                );
             }
             other => panic!("expected EPUB selection in Flow, got {other:?}"),
         }
@@ -11231,7 +14358,10 @@ mod tests {
             let st = app.flow_state.as_ref().unwrap();
             (st.camera_x, st.camera_y, st.row, app.zoom)
         };
-        assert_eq!(camera_after, camera_before, "selecting in Flow never moves the camera or changes zoom");
+        assert_eq!(
+            camera_after, camera_before,
+            "selecting in Flow never moves the camera or changes zoom"
+        );
 
         // Pan mode and Ctrl+drag move the same Flow camera and select nothing.
         app.clear_selection();
@@ -11239,21 +14369,42 @@ mod tests {
         let drag_to = drag_from - egui::vec2(0.0, 64.0);
         app.pan_mode = true;
         let cam_before = app.flow_state.as_ref().unwrap().camera_y;
-        let (next, _) = headless_drag_outputs(&ctx, &mut app, drag_from, drag_to, egui::Modifiers::default(), t);
+        let (next, _) = headless_drag_outputs(
+            &ctx,
+            &mut app,
+            drag_from,
+            drag_to,
+            egui::Modifiers::default(),
+            t,
+        );
         t = next;
         assert!(app.selection.is_none(), "Flow Pan mode does not select");
-        assert!(app.flow_state.as_ref().unwrap().camera_y > cam_before + 1.0, "Flow Pan mode drags the column: {cam_before} -> {:?}", app.flow_state.as_ref().unwrap().camera_y);
+        assert!(
+            app.flow_state.as_ref().unwrap().camera_y > cam_before + 1.0,
+            "Flow Pan mode drags the column: {cam_before} -> {:?}",
+            app.flow_state.as_ref().unwrap().camera_y
+        );
         app.pan_mode = false;
         let cam_before = app.flow_state.as_ref().unwrap().camera_y;
         let (next, _) = headless_drag_outputs(&ctx, &mut app, drag_from, drag_to, ctrl, t);
         t = next;
-        assert!(app.selection.is_none(), "Ctrl+drag pans in Flow without selecting");
-        assert!(app.flow_state.as_ref().unwrap().camera_y > cam_before + 1.0, "Ctrl+drag moves the Flow camera");
+        assert!(
+            app.selection.is_none(),
+            "Ctrl+drag pans in Flow without selecting"
+        );
+        assert!(
+            app.flow_state.as_ref().unwrap().camera_y > cam_before + 1.0,
+            "Ctrl+drag moves the Flow camera"
+        );
         assert!(!app.pan_mode, "Ctrl panning is temporary");
 
         // Fresh app from the same data dir restores the custom-colour semantic highlight from disk.
         drop(app);
-        let mut reopened = Ketab::with_settings_and_dir(Some(rtl_book_path()), AppSettings::default(), data.clone());
+        let mut reopened = Ketab::with_settings_and_dir(
+            Some(rtl_book_path()),
+            AppSettings::default(),
+            data.clone(),
+        );
         reopened.fit_window = false;
         let mut shown = false;
         for _ in 0..6 {
@@ -11264,9 +14415,18 @@ mod tests {
                 break;
             }
         }
-        assert!(shown, "EPUB highlight returns in a fresh app session with no library enabled");
-        assert_eq!(reopened.annotations.highlights(&reopened.doc_key)[0].color, custom);
-        assert_eq!(reopened.annotations.highlights(&reopened.doc_key)[0].anchor, anchor);
+        assert!(
+            shown,
+            "EPUB highlight returns in a fresh app session with no library enabled"
+        );
+        assert_eq!(
+            reopened.annotations.highlights(&reopened.doc_key)[0].color,
+            custom
+        );
+        assert_eq!(
+            reopened.annotations.highlights(&reopened.doc_key)[0].anchor,
+            anchor
+        );
         drop(reopened);
         let _ = std::fs::remove_dir_all(&data);
     }
@@ -11297,26 +14457,45 @@ mod tests {
             .visible_pages(app.view_rect, 1.0)
             .into_iter()
             .find(|(page, _)| *page == 0)
-            .map(|(page, screen)| PagePane { page, screen, clip: app.view_rect, zoom: app.zoom, selected: false })
+            .map(|(page, screen)| PagePane {
+                page,
+                screen,
+                clip: app.view_rect,
+                zoom: app.zoom,
+                selected: false,
+            })
             .expect("page zero visible in Scroll");
         let boxes = doc.epub_text_boxes(0);
         let visible: Vec<u32> = boxes
             .iter()
             .filter(|b| {
                 let (cw, ch) = doc.page_size(0);
-                let c = pane.screen.min + egui::vec2((b.rect[0] + b.rect[2]) * 0.5 / cw * pane.screen.width(), (b.rect[1] + b.rect[3]) * 0.5 / ch * pane.screen.height());
+                let c = pane.screen.min
+                    + egui::vec2(
+                        (b.rect[0] + b.rect[2]) * 0.5 / cw * pane.screen.width(),
+                        (b.rect[1] + b.rect[3]) * 0.5 / ch * pane.screen.height(),
+                    );
                 app.view_rect.shrink(4.0).contains(c)
             })
             .map(|b| b.canon)
             .collect();
-        assert!(visible.len() >= 6, "enough of page zero visible in Scroll: {}", visible.len());
+        assert!(
+            visible.len() >= 6,
+            "enough of page zero visible in Scroll: {}",
+            visible.len()
+        );
         let (a, b) = (visible[2], visible[5]);
         let expected = doc.epub_copy_text(a.min(b), a.max(b));
         let from = epub_canon_center(&app, &pane, a);
         let to = epub_canon_center(&app, &pane, b);
-        let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        let (next, _) =
+            headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
         t = next;
-        match app.selection.clone().expect("drag selects EPUB text in Scroll") {
+        match app
+            .selection
+            .clone()
+            .expect("drag selects EPUB text in Scroll")
+        {
             Selection::Epub(e) => {
                 assert_eq!((e.start_word, e.end_word), (a.min(b), a.max(b)));
                 assert_eq!(e.text, expected);
@@ -11338,19 +14517,32 @@ mod tests {
             .iter()
             .filter(|b| {
                 let (cw, ch) = doc.page_size(pane.page);
-                let c = pane.screen.min + egui::vec2((b.rect[0] + b.rect[2]) * 0.5 / cw * pane.screen.width(), (b.rect[1] + b.rect[3]) * 0.5 / ch * pane.screen.height());
+                let c = pane.screen.min
+                    + egui::vec2(
+                        (b.rect[0] + b.rect[2]) * 0.5 / cw * pane.screen.width(),
+                        (b.rect[1] + b.rect[3]) * 0.5 / ch * pane.screen.height(),
+                    );
                 pane.clip.shrink(3.0).contains(c)
             })
             .map(|b| b.canon)
             .collect();
-        assert!(visible.len() >= 5, "enough of the first grid page visible: {}", visible.len());
+        assert!(
+            visible.len() >= 5,
+            "enough of the first grid page visible: {}",
+            visible.len()
+        );
         let (a, b) = (visible[1], visible[4]);
         let expected = doc.epub_copy_text(a.min(b), a.max(b));
         let from = epub_canon_center(&app, &pane, a);
         let to = epub_canon_center(&app, &pane, b);
-        let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        let (next, _) =
+            headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
         let _ = next;
-        match app.selection.clone().expect("drag selects EPUB text in a multi-page pane") {
+        match app
+            .selection
+            .clone()
+            .expect("drag selects EPUB text in a multi-page pane")
+        {
             Selection::Epub(e) => {
                 assert_eq!((e.start_word, e.end_word), (a.min(b), a.max(b)));
                 assert_eq!(e.text, expected);
@@ -11365,28 +14557,53 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(1.0);
         let data = temp_data_dir("pdf-top-shrink");
-        let mut app = Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
+        let mut app =
+            Ketab::with_settings_and_dir(Some(sample_path()), AppSettings::default(), data.clone());
         app.fit_window = false;
         let wide = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
         let shrunk = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1366.0, 700.0));
         let _ = headless_frame_in(&ctx, &mut app, wide, vec![], 1.0);
         let first_view = app.view_rect;
         let first_page = app.page_screen_rect(first_view, 1.0);
-        assert!((first_page.min.y - (first_view.min.y + 10.0)).abs() < 0.05, "first pass top aligned: {first_page:?} in {first_view:?}");
+        assert!(
+            (first_page.min.y - (first_view.min.y + 10.0)).abs() < 0.05,
+            "first pass top aligned: {first_page:?} in {first_view:?}"
+        );
         assert!(app.pdf_open_at_top, "still armed for a pending resize");
         // The automatic window shrink requested on frame one lands on frame two.
         let _ = headless_frame_in(&ctx, &mut app, shrunk, vec![], 1.05);
         let second_view = app.view_rect;
-        assert!(second_view.height() < first_view.height() - 50.0, "window really shrank: {first_view:?} -> {second_view:?}");
+        assert!(
+            second_view.height() < first_view.height() - 50.0,
+            "window really shrank: {first_view:?} -> {second_view:?}"
+        );
         let second_page = app.page_screen_rect(second_view, 1.0);
-        assert!((second_page.min.y - (second_view.min.y + 10.0)).abs() < 0.05, "shrink re-aligns page top to new viewport: {second_page:?} in {second_view:?}");
-        assert!((app.zoom - 1.0).abs() < 1e-6 && app.fit == Fit::Free, "alignment never changes fixed 100%");
+        assert!(
+            (second_page.min.y - (second_view.min.y + 10.0)).abs() < 0.05,
+            "shrink re-aligns page top to new viewport: {second_page:?} in {second_view:?}"
+        );
+        assert!(
+            (app.zoom - 1.0).abs() < 1e-6 && app.fit == Fit::Free,
+            "alignment never changes fixed 100%"
+        );
         let _ = headless_frame_in(&ctx, &mut app, shrunk, vec![], 1.1);
-        assert!(!app.pdf_open_at_top, "alignment disarms after a stable pass");
+        assert!(
+            !app.pdf_open_at_top,
+            "alignment disarms after a stable pass"
+        );
         // A later user resize must keep the page where it is.
         let before = app.center;
-        let _ = headless_frame_in(&ctx, &mut app, egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1500.0, 880.0)), vec![], 1.15);
-        assert_eq!(app.center, before, "later resizes never move a fixed-zoom page");
+        let _ = headless_frame_in(
+            &ctx,
+            &mut app,
+            egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1500.0, 880.0)),
+            vec![],
+            1.15,
+        );
+        assert_eq!(
+            app.center, before,
+            "later resizes never move a fixed-zoom page"
+        );
         let _ = std::fs::remove_dir_all(&data);
     }
 
@@ -11405,8 +14622,12 @@ mod tests {
         let select_first_words = |ctx: &egui::Context, app: &mut Ketab, t: f64| -> f64 {
             let from = pdf_word_screen_center(app, 0);
             let to = pdf_word_screen_center(app, 2);
-            let (next, _) = headless_drag_outputs(ctx, app, from, to, egui::Modifiers::default(), t);
-            assert_eq!(app.selection.as_ref().map(|s| s.text()), Some("Ketab test fixture"));
+            let (next, _) =
+                headless_drag_outputs(ctx, app, from, to, egui::Modifiers::default(), t);
+            assert_eq!(
+                app.selection.as_ref().map(|s| s.text()),
+                Some("Ketab test fixture")
+            );
             next
         };
         assert!(app.selection.is_none());
@@ -11418,14 +14639,33 @@ mod tests {
         assert!(app.search_hits.len() >= 2);
         app.search_index = 1;
         app.jump_to_current_hit(&ctx);
-        assert!(app.selection.is_none(), "search jump clears the old selection");
+        assert!(
+            app.selection.is_none(),
+            "search jump clears the old selection"
+        );
         assert_eq!(app.page, 1);
         let frame = headless_frame_mods(&ctx, &mut app, vec![], t, Default::default());
-        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
-        let copy = egui::Event::Key { key: egui::Key::C, physical_key: None, pressed: true, repeat: false, modifiers: ctrl };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            command: true,
+            ..Default::default()
+        };
+        let copy = egui::Event::Key {
+            key: egui::Key::C,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: ctrl,
+        };
         let output = headless_frame_mods(&ctx, &mut app, vec![copy], t + 0.05, ctrl);
-        assert!(!output_has_fill(&frame, highlighter::selection_color(&app.active_colors())));
-        assert!(copied_texts(&[output]).is_empty(), "Ctrl+C after the jump cannot copy the old page's hidden phrase");
+        assert!(!output_has_fill(
+            &frame,
+            highlighter::selection_color(&app.active_colors())
+        ));
+        assert!(
+            copied_texts(&[output]).is_empty(),
+            "Ctrl+C after the jump cannot copy the old page's hidden phrase"
+        );
         t += 0.1;
 
         // Scrubber jump away from a selected page also clears it.
@@ -11435,7 +14675,10 @@ mod tests {
         t += 0.05;
         t = select_first_words(&ctx, &mut app, t);
         app.apply_scrubber_progress(1.0, app.view_rect, &ctx);
-        assert!(app.selection.is_none(), "scrubber page jump clears selection");
+        assert!(
+            app.selection.is_none(),
+            "scrubber page jump clears selection"
+        );
         assert_eq!(app.page, 1);
 
         // Scroll selection then switching to Single must not remain active on another page.
@@ -11449,11 +14692,15 @@ mod tests {
         }
         let from = pdf_word_screen_center(&app, 0);
         let to = pdf_word_screen_center(&app, 2);
-        let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        let (next, _) =
+            headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
         t = next;
         assert!(app.selection.is_some());
         app.set_view_mode(false, &ctx);
-        assert!(app.selection.is_none(), "Scroll -> Single clears the old selection");
+        assert!(
+            app.selection.is_none(),
+            "Scroll -> Single clears the old selection"
+        );
         let _ = t;
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
@@ -11476,10 +14723,17 @@ mod tests {
         // Contents / Notes / Bookmarks jump to page two.
         app.go_to_document_page(1, &ctx);
         assert_eq!(app.page, 1);
-        assert!((app.zoom - zoom).abs() < 1e-6, "Contents jump keeps 175%, not fit-page: {}", app.zoom);
+        assert!(
+            (app.zoom - zoom).abs() < 1e-6,
+            "Contents jump keeps 175%, not fit-page: {}",
+            app.zoom
+        );
         assert_eq!(app.fit, Fit::Free);
         let top_checked = app.page_screen_rect(app.view_rect, 1.0);
-        assert!(top_checked.min.x <= app.view_rect.max.x && top_checked.max.x >= app.view_rect.min.x, "page visible after jump");
+        assert!(
+            top_checked.min.x <= app.view_rect.max.x && top_checked.max.x >= app.view_rect.min.x,
+            "page visible after jump"
+        );
 
         // Find-in-document jumps back to page one, keeps the same zoom and makes the match visible.
         app.show_search = true;
@@ -11490,14 +14744,21 @@ mod tests {
         app.search_index = 0;
         app.jump_to_current_hit(&ctx);
         assert_eq!(app.page, 0);
-        assert!((app.zoom - zoom).abs() < 1e-6, "search jump keeps the fixed zoom: {}", app.zoom);
+        assert!(
+            (app.zoom - zoom).abs() < 1e-6,
+            "search jump keeps the fixed zoom: {}",
+            app.zoom
+        );
         assert_eq!(app.fit, Fit::Free);
         let _ = headless_frame_in(&ctx, &mut app, view, vec![], t);
         let page_rect = app.page_screen_rect(app.view_rect, 1.0);
         let (pw, ph) = app.page_size();
         let z = app.zoom;
         let r = hit.rects[0];
-        let hit_center = egui::pos2(page_rect.min.x + (r[0] + r[2]) * 0.5 / pw * page_rect.width(), page_rect.min.y + (r[1] + r[3]) * 0.5 / ph * page_rect.height());
+        let hit_center = egui::pos2(
+            page_rect.min.x + (r[0] + r[2]) * 0.5 / pw * page_rect.width(),
+            page_rect.min.y + (r[1] + r[3]) * 0.5 / ph * page_rect.height(),
+        );
         assert!(
             app.view_rect.contains(hit_center),
             "match lies inside the viewport after search jump: hit_center {hit_center:?}, view {:?}, page_rect {page_rect:?}, center {:?}, hit rect {r:?}, page {pw}x{ph}, z {z}",
@@ -11522,20 +14783,39 @@ mod tests {
         let _ = headless_frame_in(&ctx, &mut app, screen, vec![], t);
         t += 0.05;
         let _ = headless_frame_in(&ctx, &mut app, screen, vec![], t);
-        let palette = ctx.memory(|m| m.area_rect(egui::Id::new("ketab-highlighter-palette"))).expect("palette laid out");
-        assert!(app.top_ui_bottom > 100.0, "real toolbar bottom measured: {}", app.top_ui_bottom);
+        let palette = ctx
+            .memory(|m| m.area_rect(egui::Id::new("ketab-highlighter-palette")))
+            .expect("palette laid out");
+        assert!(
+            app.top_ui_bottom > 100.0,
+            "real toolbar bottom measured: {}",
+            app.top_ui_bottom
+        );
         assert!(palette.top() >= app.top_ui_bottom + 4.0, "palette sits below wrapped toolbar instead of covering it: palette {palette:?}, toolbar bottom {}", app.top_ui_bottom);
-        assert!(palette.bottom() <= screen.bottom() && palette.right() <= screen.right(), "palette fits the window: {palette:?}");
+        assert!(
+            palette.bottom() <= screen.bottom() && palette.right() <= screen.right(),
+            "palette fits the window: {palette:?}"
+        );
 
         // With the toolbar collapsed, H can still open the palette; it must sit below the only restore button.
         app.top_collapsed = true;
         let _ = headless_frame_in(&ctx, &mut app, screen, vec![], t);
         t += 0.05;
         let _ = headless_frame_in(&ctx, &mut app, screen, vec![], t);
-        let palette_collapsed = ctx.memory(|m| m.area_rect(egui::Id::new("ketab-highlighter-palette"))).expect("collapsed palette laid out");
-        let restore = ctx.memory(|m| m.area_rect(egui::Id::new("ketab-restore-toolbar"))).expect("restore pill laid out");
-        assert!(palette_collapsed.top() >= restore.bottom() + 4.0, "palette clears restore control: palette {palette_collapsed:?}, restore {restore:?}");
-        assert!(palette_collapsed.bottom() <= screen.bottom(), "collapsed palette fits window: {palette_collapsed:?}");
+        let palette_collapsed = ctx
+            .memory(|m| m.area_rect(egui::Id::new("ketab-highlighter-palette")))
+            .expect("collapsed palette laid out");
+        let restore = ctx
+            .memory(|m| m.area_rect(egui::Id::new("ketab-restore-toolbar")))
+            .expect("restore pill laid out");
+        assert!(
+            palette_collapsed.top() >= restore.bottom() + 4.0,
+            "palette clears restore control: palette {palette_collapsed:?}, restore {restore:?}"
+        );
+        assert!(
+            palette_collapsed.bottom() <= screen.bottom(),
+            "collapsed palette fits window: {palette_collapsed:?}"
+        );
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
 
@@ -11560,17 +14840,31 @@ mod tests {
             let _ = headless_frame_in(&ctx, &mut app, view, vec![], t);
             t += 0.05;
         }
-        assert!(app.is_flow() && app.flow_state.as_ref().is_some_and(|st| st.layout.columns == 2));
+        assert!(
+            app.is_flow()
+                && app
+                    .flow_state
+                    .as_ref()
+                    .is_some_and(|st| st.layout.columns == 2)
+        );
         let doc = app.doc.clone().unwrap();
         let panes = app.flow_visible_panes(app.view_rect, 1.0);
-        assert!(panes.len() >= 2, "both Flow columns visible: {}", panes.len());
+        assert!(
+            panes.len() >= 2,
+            "both Flow columns visible: {}",
+            panes.len()
+        );
         let visible_in = |pane: &PagePane| -> Vec<u32> {
             let boxes = doc.epub_text_boxes(pane.page);
             let (cw, ch) = doc.page_size(pane.page);
             boxes
                 .iter()
                 .filter(|b| {
-                    let c = pane.screen.min + egui::vec2((b.rect[0] + b.rect[2]) * 0.5 / cw * pane.screen.width(), (b.rect[1] + b.rect[3]) * 0.5 / ch * pane.screen.height());
+                    let c = pane.screen.min
+                        + egui::vec2(
+                            (b.rect[0] + b.rect[2]) * 0.5 / cw * pane.screen.width(),
+                            (b.rect[1] + b.rect[3]) * 0.5 / ch * pane.screen.height(),
+                        );
                     app.view_rect.shrink(4.0).contains(c)
                 })
                 .map(|b| b.canon)
@@ -11578,21 +14872,41 @@ mod tests {
         };
         let first = visible_in(&panes[0]);
         let second = visible_in(&panes[1]);
-        assert!(first.len() >= 3 && second.len() >= 3, "words visible in both columns: {} / {}", first.len(), second.len());
+        assert!(
+            first.len() >= 3 && second.len() >= 3,
+            "words visible in both columns: {} / {}",
+            first.len(),
+            second.len()
+        );
         let a = first[1];
         let b = second[1];
         assert_ne!(panes[0].page, panes[1].page);
-        assert!(b > a, "second column holds later logical words: {a} then {b}");
+        assert!(
+            b > a,
+            "second column holds later logical words: {a} then {b}"
+        );
         let expected = doc.epub_copy_text(a, b);
         let from = epub_canon_center(&app, &panes[0], a);
         let to = epub_canon_center(&app, &panes[1], b);
         assert!(app.view_rect.contains(from) && app.view_rect.contains(to));
-        let (next, _) = headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
-        match app.selection.clone().expect("cross-column Flow drag selects one semantic range") {
+        let (next, _) =
+            headless_drag_outputs(&ctx, &mut app, from, to, egui::Modifiers::default(), t);
+        match app
+            .selection
+            .clone()
+            .expect("cross-column Flow drag selects one semantic range")
+        {
             Selection::Epub(e) => {
-                assert_eq!((e.start_word, e.end_word), (a, b), "drag from Flow column 1 into column 2 spans both columns");
+                assert_eq!(
+                    (e.start_word, e.end_word),
+                    (a, b),
+                    "drag from Flow column 1 into column 2 spans both columns"
+                );
                 assert_eq!(e.text, expected);
-                assert!(e.text.chars().count() > 40 && e.text.contains('\n'), "passage covers the end of column one and start of column two");
+                assert!(
+                    e.text.chars().count() > 40 && e.text.contains('\n'),
+                    "passage covers the end of column one and start of column two"
+                );
             }
             other => panic!("expected EPUB selection, got {other:?}"),
         }
@@ -11603,7 +14917,10 @@ mod tests {
             .iter()
             .filter(|c| matches!(&c.shape, egui::Shape::Rect(r) if r.fill == selected_color))
             .count();
-        assert!(painted >= 2, "selection paints on both Flow columns: {painted} rects");
+        assert!(
+            painted >= 2,
+            "selection paints on both Flow columns: {painted} rects"
+        );
         drop(app);
 
         // Multi-page grid: press on the left page and release on the right page.
@@ -11629,7 +14946,11 @@ mod tests {
             boxes
                 .iter()
                 .filter(|b| {
-                    let c = pane.screen.min + egui::vec2((b.rect[0] + b.rect[2]) * 0.5 / cw * pane.screen.width(), (b.rect[1] + b.rect[3]) * 0.5 / ch * pane.screen.height());
+                    let c = pane.screen.min
+                        + egui::vec2(
+                            (b.rect[0] + b.rect[2]) * 0.5 / cw * pane.screen.width(),
+                            (b.rect[1] + b.rect[3]) * 0.5 / ch * pane.screen.height(),
+                        );
                     pane.clip.shrink(2.0).contains(c)
                 })
                 .map(|b| b.canon)
@@ -11637,7 +14958,12 @@ mod tests {
         };
         let first = visible_in_cell(&pane0);
         let second = visible_in_cell(&pane1);
-        assert!(first.len() >= 2 && second.len() >= 2, "words visible in both grid cells: {} / {}", first.len(), second.len());
+        assert!(
+            first.len() >= 2 && second.len() >= 2,
+            "words visible in both grid cells: {} / {}",
+            first.len(),
+            second.len()
+        );
         let a = first[1];
         let b = second[second.len() / 2];
         assert!(b > a, "second page holds later logical words: {a} then {b}");
@@ -11645,7 +14971,11 @@ mod tests {
         let from = epub_canon_center(&grid, &pane0, a);
         let to = epub_canon_center(&grid, &pane1, b);
         let _ = headless_drag_outputs(&ctx, &mut grid, from, to, egui::Modifiers::default(), tg);
-        match grid.selection.clone().expect("cross-cell grid drag selects one semantic range") {
+        match grid
+            .selection
+            .clone()
+            .expect("cross-cell grid drag selects one semantic range")
+        {
             Selection::Epub(e) => {
                 assert_eq!((e.start_word, e.end_word), (a, b));
                 assert_eq!(e.text, expected);
@@ -11667,20 +14997,39 @@ mod tests {
         app.flow_update(view, &ctx, Instant::now());
         let (columns, column_count, fit_zoom, col_w) = {
             let st = app.flow_state.as_ref().expect("Flow layout built");
-            (st.layout.columns, st.layout.column_count, st.fit_zoom, st.layout.col_w)
+            (
+                st.layout.columns,
+                st.layout.column_count,
+                st.fit_zoom,
+                st.layout.col_w,
+            )
         };
         assert_eq!(columns, 8);
-        assert!((1..=8).contains(&column_count), "the short fixture needs at least one column: {column_count}");
-        assert!(fit_zoom < 0.15, "a 268 pt viewer needs a smaller fit than the old 15% floor: {fit_zoom}");
-        let total = 8.0 * col_w * fit_zoom + 7.0 * flow_gutter_for(0) + 2.0 * app.flow_side_pad_for();
-        assert!(total <= view.width() + 0.05, "fitted eight-column grid must not overflow narrow viewer: {total} vs {}", view.width());
+        assert!(
+            (1..=8).contains(&column_count),
+            "the short fixture needs at least one column: {column_count}"
+        );
+        assert!(
+            fit_zoom < 0.15,
+            "a 268 pt viewer needs a smaller fit than the old 15% floor: {fit_zoom}"
+        );
+        let total =
+            8.0 * col_w * fit_zoom + 7.0 * flow_gutter_for(0) + 2.0 * app.flow_side_pad_for();
+        assert!(
+            total <= view.width() + 0.05,
+            "fitted eight-column grid must not overflow narrow viewer: {total} vs {}",
+            view.width()
+        );
         let panes = app.flow_visible_panes(view, 1.0);
-        assert_eq!(panes.len(), column_count, "every non-empty column is visible at fit");
+        assert_eq!(
+            panes.len(),
+            column_count,
+            "every non-empty column is visible at fit"
+        );
         assert!(panes.iter().all(|p| p.screen.min.x >= view.min.x - 0.01 && p.screen.max.x <= view.max.x + 0.01), "no rightmost column clipped: {:?}", panes.iter().map(|p| p.screen).collect::<Vec<_>>());
         // Reset/home uses the same fitted camera and stays in bounds.
         app.flow_reset_default_zoom(view, &ctx);
         assert!((app.zoom - fit_zoom).abs() < 1e-6);
         let _ = std::fs::remove_dir_all(&app.data_dir);
     }
-
 }

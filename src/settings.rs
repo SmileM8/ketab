@@ -42,7 +42,11 @@ pub struct CustomFont {
 
 impl Default for CustomFont {
     fn default() -> Self {
-        Self { id: String::new(), name: String::new(), file: String::new() }
+        Self {
+            id: String::new(),
+            name: String::new(),
+            file: String::new(),
+        }
     }
 }
 
@@ -90,7 +94,8 @@ impl FontSettings {
             self.family = "serif".into();
         }
         // Drop malformed custom font entries and keep ids unique.
-        self.custom.retain(|f| !f.id.is_empty() && !f.file.is_empty());
+        self.custom
+            .retain(|f| !f.id.is_empty() && !f.file.is_empty());
         let mut seen = std::collections::HashSet::new();
         self.custom.retain(|f| seen.insert(f.id.clone()));
         // Built-in keys (generic and optional) always validate on their own, even
@@ -131,7 +136,11 @@ pub enum PerformanceMode {
 
 impl PerformanceMode {
     #[allow(dead_code)]
-    pub const ALL: [PerformanceMode; 3] = [PerformanceMode::Auto, PerformanceMode::LowMemory, PerformanceMode::Quality];
+    pub const ALL: [PerformanceMode; 3] = [
+        PerformanceMode::Auto,
+        PerformanceMode::LowMemory,
+        PerformanceMode::Quality,
+    ];
 
     #[allow(dead_code)]
     pub fn label(self) -> &'static str {
@@ -205,10 +214,16 @@ impl AppSettings {
             self.version = SETTINGS_VERSION;
         }
         self.dim_percent = self.dim_percent.min(75);
-        self.text_contrast = self.text_contrast.clamp(MIN_TEXT_CONTRAST, MAX_TEXT_CONTRAST);
+        self.text_contrast = self
+            .text_contrast
+            .clamp(MIN_TEXT_CONTRAST, MAX_TEXT_CONTRAST);
         self.scroll_speed = clamp_finite(self.scroll_speed, 0.25, 5.0, 1.8);
-        self.pages_per_view = self.pages_per_view.clamp(MIN_PAGES_PER_VIEW, MAX_PAGES_PER_VIEW);
-        self.flow_columns = self.flow_columns.clamp(MIN_PAGES_PER_VIEW, MAX_PAGES_PER_VIEW);
+        self.pages_per_view = self
+            .pages_per_view
+            .clamp(MIN_PAGES_PER_VIEW, MAX_PAGES_PER_VIEW);
+        self.flow_columns = self
+            .flow_columns
+            .clamp(MIN_PAGES_PER_VIEW, MAX_PAGES_PER_VIEW);
         self.flow_width = self.flow_width.clamp(MIN_FLOW_WIDTH, MAX_FLOW_WIDTH);
         self.font.clamp();
     }
@@ -264,9 +279,11 @@ impl AppSettings {
         let mut copy = self.clone();
         copy.sanitize();
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("cannot create settings folder: {e}"))?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("cannot create settings folder: {e}"))?;
         }
-        let mut bytes = serde_json::to_vec_pretty(&copy).map_err(|e| format!("cannot encode settings: {e}"))?;
+        let mut bytes =
+            serde_json::to_vec_pretty(&copy).map_err(|e| format!("cannot encode settings: {e}"))?;
         bytes.push(b'\n');
         atomic_write(path, &bytes)
     }
@@ -276,7 +293,8 @@ impl AppSettings {
 /// is rejected by an exotic filesystem.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("cannot create folder {}: {e}", parent.display()))?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create folder {}: {e}", parent.display()))?;
     }
     let mut tmp = path.as_os_str().to_os_string();
     tmp.push(format!(".tmp-{}", std::process::id()));
@@ -288,7 +306,8 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
             // A reader holding the destination open can block rename on
             // Windows. A direct overwrite is still better than losing changes.
             let _ = std::fs::remove_file(&tmp);
-            std::fs::write(path, bytes).map_err(|e| format!("cannot write {} ({rename_err}): {e}", path.display()))
+            std::fs::write(path, bytes)
+                .map_err(|e| format!("cannot write {} ({rename_err}): {e}", path.display()))
         }
     }
 }
@@ -317,13 +336,19 @@ pub fn data_dir() -> PathBuf {
             }
         }
         if let Some(profile) = std::env::var_os("USERPROFILE") {
-            return PathBuf::from(profile).join("AppData").join("Roaming").join("Ketab");
+            return PathBuf::from(profile)
+                .join("AppData")
+                .join("Roaming")
+                .join("Ketab");
         }
     }
     #[cfg(target_os = "macos")]
     {
         if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join("Library").join("Application Support").join("Ketab");
+            return PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("Ketab");
         }
     }
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
@@ -384,7 +409,12 @@ mod tests {
             pages_per_view: 99,
             flow_columns: 0,
             flow_width: 250,
-            font: FontSettings { family: "custom:gone".into(), size: 4.0, line_spacing: 99.0, ..Default::default() },
+            font: FontSettings {
+                family: "custom:gone".into(),
+                size: 4.0,
+                line_spacing: 99.0,
+                ..Default::default()
+            },
             ..Default::default()
         };
         s.sanitize();
@@ -421,9 +451,15 @@ mod tests {
         let partial = AppSettings::load_from(&path);
         assert_eq!(partial.theme, ThemePreset::Night);
         assert_eq!(partial.pages_per_view, 1);
-        assert_eq!(partial.flow_width, 0, "older settings files without Flow width get the classic layout");
+        assert_eq!(
+            partial.flow_width, 0,
+            "older settings files without Flow width get the classic layout"
+        );
         assert_eq!(partial.flow_columns, 1);
-        assert_eq!(partial.text_contrast, 0, "older settings files get the neutral original contrast");
+        assert_eq!(
+            partial.text_contrast, 0,
+            "older settings files get the neutral original contrast"
+        );
         std::fs::write(&path, b"not json").unwrap();
         assert_eq!(AppSettings::load_from(&path), AppSettings::default());
         let _ = std::fs::remove_dir_all(&dir);
@@ -431,10 +467,16 @@ mod tests {
 
     #[test]
     fn flow_width_is_persisted_clamped_and_migrates_legacy_padding() {
-        let path = std::env::temp_dir().join(format!("ketab-flow-width-test-{}/settings.json", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "ketab-flow-width-test-{}/settings.json",
+            std::process::id()
+        ));
         // Every in-range percentage survives a save/load round trip.
         for percent in [0, 1, 37, 99, 100] {
-            let s = AppSettings { flow_width: percent, ..Default::default() };
+            let s = AppSettings {
+                flow_width: percent,
+                ..Default::default()
+            };
             s.save_to(&path).unwrap();
             let back = AppSettings::load_from(&path);
             assert_eq!(back.flow_width, percent, "round trip of {percent}%");
@@ -446,63 +488,127 @@ mod tests {
         assert_eq!(AppSettings::load_from(&path).flow_width, 0);
         std::fs::write(&path, br#"{"flow_width": 150}"#).unwrap();
         assert_eq!(AppSettings::load_from(&path).flow_width, 100);
-        let saved = serde_json::to_value(AppSettings { flow_width: 64, ..Default::default() }).unwrap();
+        let saved = serde_json::to_value(AppSettings {
+            flow_width: 64,
+            ..Default::default()
+        })
+        .unwrap();
         assert_eq!(saved["flow_width"], serde_json::json!(64));
-        assert!(saved.get("flow_side_padding").is_none(), "the old padding key is no longer written");
+        assert!(
+            saved.get("flow_side_padding").is_none(),
+            "the old padding key is no longer written"
+        );
         // A 1.4 settings file using Flow padding migrates: 100% padding was
         // the classic layout (0% width freedom) and 0% padding was maximum
         // freedom (100% width). An explicit flow_width always takes priority.
         std::fs::write(&path, br#"{"flow_side_padding": 100}"#).unwrap();
-        assert_eq!(AppSettings::load_from(&path).flow_width, 0, "classic 100% padding maps to the classic 0% Flow width");
+        assert_eq!(
+            AppSettings::load_from(&path).flow_width,
+            0,
+            "classic 100% padding maps to the classic 0% Flow width"
+        );
         std::fs::write(&path, br#"{"flow_side_padding": 0}"#).unwrap();
-        assert_eq!(AppSettings::load_from(&path).flow_width, 100, "old edge-to-edge padding maps to full width freedom");
+        assert_eq!(
+            AppSettings::load_from(&path).flow_width,
+            100,
+            "old edge-to-edge padding maps to full width freedom"
+        );
         std::fs::write(&path, br#"{"flow_side_padding": 40}"#).unwrap();
         assert_eq!(AppSettings::load_from(&path).flow_width, 60);
         std::fs::write(&path, br#"{"flow_side_padding": 40, "flow_width": 25}"#).unwrap();
-        assert_eq!(AppSettings::load_from(&path).flow_width, 25, "explicit flow_width wins over the legacy padding key");
+        assert_eq!(
+            AppSettings::load_from(&path).flow_width,
+            25,
+            "explicit flow_width wins over the legacy padding key"
+        );
         // In-memory sanitising is not only a loading concern: save_to and
         // callers use the same bounds.
-        let mut dirty = AppSettings { flow_width: u8::MAX, ..Default::default() };
+        let mut dirty = AppSettings {
+            flow_width: u8::MAX,
+            ..Default::default()
+        };
         dirty.sanitize();
         assert_eq!(dirty.flow_width, 100);
         // save_to sanitises its copy as well.
-        AppSettings { flow_width: 200, ..Default::default() }.save_to(&path).unwrap();
+        AppSettings {
+            flow_width: 200,
+            ..Default::default()
+        }
+        .save_to(&path)
+        .unwrap();
         assert_eq!(AppSettings::load_from(&path).flow_width, 100);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn text_contrast_persists_clamps_and_changes_only_the_raster_style() {
-        let path = std::env::temp_dir().join(format!("ketab-text-contrast-test-{}/settings.json", std::process::id()));
-        let base_colors = AppSettings { theme: ThemePreset::LightSepia, ..Default::default() }.colors();
+        let path = std::env::temp_dir().join(format!(
+            "ketab-text-contrast-test-{}/settings.json",
+            std::process::id()
+        ));
+        let base_colors = AppSettings {
+            theme: ThemePreset::LightSepia,
+            ..Default::default()
+        }
+        .colors();
         for percent in [0u8, 1, 25, 63, 100] {
-            let s = AppSettings { text_contrast: percent, theme: ThemePreset::LightSepia, ..Default::default() };
+            let s = AppSettings {
+                text_contrast: percent,
+                theme: ThemePreset::LightSepia,
+                ..Default::default()
+            };
             s.save_to(&path).unwrap();
             let back = AppSettings::load_from(&path);
             assert_eq!(back.text_contrast, percent, "round trip of {percent}%");
             assert_eq!(back, s);
-            assert_eq!(back.colors(), base_colors, "text contrast must never alter chrome or theme colours");
-            assert_eq!(back.render_style(), back.colors().render_style_with_contrast(percent));
+            assert_eq!(
+                back.colors(),
+                base_colors,
+                "text contrast must never alter chrome or theme colours"
+            );
+            assert_eq!(
+                back.render_style(),
+                back.colors().render_style_with_contrast(percent)
+            );
             assert_eq!(back.dim_percent, 0, "contrast and dimmer stay independent");
         }
-        let saved = serde_json::to_value(AppSettings { text_contrast: 42, ..Default::default() }).unwrap();
+        let saved = serde_json::to_value(AppSettings {
+            text_contrast: 42,
+            ..Default::default()
+        })
+        .unwrap();
         assert_eq!(saved["text_contrast"], serde_json::json!(42));
         std::fs::write(&path, br#"{"text_contrast": 150}"#).unwrap();
         assert_eq!(AppSettings::load_from(&path).text_contrast, 100);
-        let mut dirty = AppSettings { text_contrast: 101, ..Default::default() };
+        let mut dirty = AppSettings {
+            text_contrast: 101,
+            ..Default::default()
+        };
         dirty.sanitize();
         assert_eq!(dirty.text_contrast, 100);
-        AppSettings { text_contrast: 250, ..Default::default() }.save_to(&path).unwrap();
+        AppSettings {
+            text_contrast: 250,
+            ..Default::default()
+        }
+        .save_to(&path)
+        .unwrap();
         assert_eq!(AppSettings::load_from(&path).text_contrast, 100);
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
     fn custom_font_validation_drops_dangling_family() {
-        let mut f = FontSettings { family: "custom:abc".into(), ..Default::default() };
+        let mut f = FontSettings {
+            family: "custom:abc".into(),
+            ..Default::default()
+        };
         f.clamp();
         assert_eq!(f.family, "serif");
-        f.custom.push(CustomFont { id: "abc".into(), name: "Test".into(), file: "abc.ttf".into() });
+        f.custom.push(CustomFont {
+            id: "abc".into(),
+            name: "Test".into(),
+            file: "abc.ttf".into(),
+        });
         f.family = "abc".into();
         f.clamp();
         assert_eq!(f.family, "abc");
@@ -510,20 +616,39 @@ mod tests {
 
     #[test]
     fn optional_family_keys_survive_clamp_save_load_and_never_alias_custom_ids() {
-        use crate::fonts::{OPTIONAL_FONTS, BUILTIN_FONTS, GENERIC_FONTS};
-        assert_eq!(BUILTIN_FONTS.len(), GENERIC_FONTS.len() + OPTIONAL_FONTS.len());
-        let path = std::env::temp_dir().join(format!("ketab-optional-font-settings-test-{}/settings.json", std::process::id()));
+        use crate::fonts::{BUILTIN_FONTS, GENERIC_FONTS, OPTIONAL_FONTS};
+        assert_eq!(
+            BUILTIN_FONTS.len(),
+            GENERIC_FONTS.len() + OPTIONAL_FONTS.len()
+        );
+        let path = std::env::temp_dir().join(format!(
+            "ketab-optional-font-settings-test-{}/settings.json",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
 
         for (key, label) in BUILTIN_FONTS {
             // Built-in keys validate on their own, with no custom font installed.
-            let clean = FontSettings { family: key.into(), ..Default::default() };
+            let clean = FontSettings {
+                family: key.into(),
+                ..Default::default()
+            };
             let mut clamped = clean.clone();
             clamped.clamp();
-            assert_eq!(clamped.family, key, "{key} ({label}) must survive clamp even without downloaded files");
+            assert_eq!(
+                clamped.family, key,
+                "{key} ({label}) must survive clamp even without downloaded files"
+            );
             // Settings round-trip through JSON and disk unchanged.
             let app = AppSettings {
-                font: FontSettings { family: key.into(), size: 39.0, line_spacing: 1.7, letter_spacing: 0.25, paragraph_spacing: 9.0, ..Default::default() },
+                font: FontSettings {
+                    family: key.into(),
+                    size: 39.0,
+                    line_spacing: 1.7,
+                    letter_spacing: 0.25,
+                    paragraph_spacing: 9.0,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             app.save_to(&path).unwrap();
@@ -536,37 +661,82 @@ mod tests {
             // never hijacks the bare built-in key.
             let colliding = FontSettings {
                 family: key.into(),
-                custom: vec![CustomFont { id: key.into(), name: "My Imported Font".into(), file: "imported.ttf".into() }],
+                custom: vec![CustomFont {
+                    id: key.into(),
+                    name: "My Imported Font".into(),
+                    file: "imported.ttf".into(),
+                }],
                 ..Default::default()
             };
             let mut colliding_clean = colliding.clone();
             colliding_clean.clamp();
-            assert_eq!(colliding_clean.family, key, "{key} must stay the built-in when a custom id collides");
-            let loaded_colliding = AppSettings { font: colliding, ..Default::default() };
+            assert_eq!(
+                colliding_clean.family, key,
+                "{key} must stay the built-in when a custom id collides"
+            );
+            let loaded_colliding = AppSettings {
+                font: colliding,
+                ..Default::default()
+            };
             loaded_colliding.save_to(&path).unwrap();
             assert_eq!(AppSettings::load_from(&path).font.family, key);
         }
 
         // "custom:lora" only selects an imported font with id "lora" when that
         // entry is installed; without it the reference is dangling and repaired.
-        let mut dangling = FontSettings { family: "custom:lora".into(), ..Default::default() };
+        let mut dangling = FontSettings {
+            family: "custom:lora".into(),
+            ..Default::default()
+        };
         dangling.clamp();
         assert_eq!(dangling.family, "serif");
-        let imported = vec![CustomFont { id: "lora".into(), name: "Imported Lora".into(), file: "lora.ttf".into() }];
-        let mut explicit = FontSettings { family: "custom:lora".into(), custom: imported.clone(), ..Default::default() };
+        let imported = vec![CustomFont {
+            id: "lora".into(),
+            name: "Imported Lora".into(),
+            file: "lora.ttf".into(),
+        }];
+        let mut explicit = FontSettings {
+            family: "custom:lora".into(),
+            custom: imported.clone(),
+            ..Default::default()
+        };
         explicit.clamp();
-        assert_eq!(explicit.family, "custom:lora", "the explicit custom: prefix still addresses an imported 'lora'");
+        assert_eq!(
+            explicit.family, "custom:lora",
+            "the explicit custom: prefix still addresses an imported 'lora'"
+        );
         // A bare "lora" written by an older version now names the optional
         // family, even when a colliding custom entry is installed.
-        let mut legacy_bare = FontSettings { family: "lora".into(), custom: imported, ..Default::default() };
+        let mut legacy_bare = FontSettings {
+            family: "lora".into(),
+            custom: imported,
+            ..Default::default()
+        };
         legacy_bare.clamp();
         assert_eq!(legacy_bare.family, "lora");
 
         // Unknown, misspelled, wrongly cased or non-canonical keys are rejected.
-        for bad in ["", " ", "Lora", "lora ", " eb-garamond", "open-sans", "ebgaramond", "atkinsonhyperlegible", "custom:", "custom:missing"] {
-            let mut f = FontSettings { family: bad.into(), ..Default::default() };
+        for bad in [
+            "",
+            " ",
+            "Lora",
+            "lora ",
+            " eb-garamond",
+            "open-sans",
+            "ebgaramond",
+            "atkinsonhyperlegible",
+            "custom:",
+            "custom:missing",
+        ] {
+            let mut f = FontSettings {
+                family: bad.into(),
+                ..Default::default()
+            };
             f.clamp();
-            assert_eq!(f.family, "serif", "{bad:?} must not be accepted as a built-in family");
+            assert_eq!(
+                f.family, "serif",
+                "{bad:?} must not be accepted as a built-in family"
+            );
         }
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }

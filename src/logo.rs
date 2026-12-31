@@ -60,7 +60,11 @@ pub fn paint(painter: &egui::Painter, rect: egui::Rect) {
             }
             Layer::Poly(points) => {
                 let pts: Vec<egui::Pos2> = points.iter().map(|&(x, y)| p(x, y)).collect();
-                painter.add(egui::Shape::convex_polygon(pts, color(*rgb), egui::Stroke::NONE));
+                painter.add(egui::Shape::convex_polygon(
+                    pts,
+                    color(*rgb),
+                    egui::Stroke::NONE,
+                ));
             }
         }
     }
@@ -120,7 +124,11 @@ pub fn icon(size: u32) -> egui::IconData {
             rgba[i + 3] = ((covered * 255 + total / 2) / total) as u8;
         }
     }
-    egui::IconData { rgba, width: n as u32, height: n as u32 }
+    egui::IconData {
+        rgba,
+        width: n as u32,
+        height: n as u32,
+    }
 }
 
 /// Colour of the topmost layer covering a unit-space point.
@@ -255,18 +263,35 @@ mod tests {
 
         let px = |x: usize, y: usize| -> [u8; 4] {
             let i = (y * 64 + x) * 4;
-            [data.rgba[i], data.rgba[i + 1], data.rgba[i + 2], data.rgba[i + 3]]
+            [
+                data.rgba[i],
+                data.rgba[i + 1],
+                data.rgba[i + 2],
+                data.rgba[i + 3],
+            ]
         };
         // Rounded corners and the outside of the tile are fully transparent.
         for (x, y) in [(0, 0), (63, 0), (0, 63), (63, 63)] {
-            assert_eq!(px(x, y), [0, 0, 0, 0], "corner ({x}, {y}) must be transparent");
+            assert_eq!(
+                px(x, y),
+                [0, 0, 0, 0],
+                "corner ({x}, {y}) must be transparent"
+            );
         }
         // The centre is deep inside the solid tile.
         assert_eq!(px(32, 32)[3], 255);
         // The three palette colours survive rasterization untouched at 64 px.
         assert_eq!(px(6, 32), [INK[0], INK[1], INK[2], 255], "ink tile");
-        assert_eq!(px(20, 32), [PAPER[0], PAPER[1], PAPER[2], 255], "paper page");
-        assert_eq!(px(33, 20), [RIBBON[0], RIBBON[1], RIBBON[2], 255], "amber ribbon");
+        assert_eq!(
+            px(20, 32),
+            [PAPER[0], PAPER[1], PAPER[2], 255],
+            "paper page"
+        );
+        assert_eq!(
+            px(33, 20),
+            [RIBBON[0], RIBBON[1], RIBBON[2], 255],
+            "amber ribbon"
+        );
     }
 
     #[test]
@@ -279,7 +304,12 @@ mod tests {
 
             let px = |x: usize, y: usize| -> [u8; 4] {
                 let i = (y * n + x) * 4;
-                [data.rgba[i], data.rgba[i + 1], data.rgba[i + 2], data.rgba[i + 3]]
+                [
+                    data.rgba[i],
+                    data.rgba[i + 1],
+                    data.rgba[i + 2],
+                    data.rgba[i + 3],
+                ]
             };
             for (x, y) in [(0, 0), (n - 1, 0), (0, n - 1), (n - 1, n - 1)] {
                 assert_eq!(px(x, y), [0, 0, 0, 0], "{size}px corner ({x}, {y})");
@@ -306,7 +336,10 @@ mod tests {
                     }
                 }
             }
-            assert!(partial > 0, "{size}px icon should have antialiased edge pixels");
+            assert!(
+                partial > 0,
+                "{size}px icon should have antialiased edge pixels"
+            );
             assert!(solid > 0, "{size}px icon should have opaque pixels");
         }
     }
@@ -322,7 +355,10 @@ mod tests {
             .filter(|p| p[3] > 0 && p[3] < 255)
             .filter(|p| p[0] < INK[0] || p[1] < INK[1] || p[2] < INK[2])
             .count();
-        assert_eq!(darkened, 0, "straight-alpha edge pixels must not be darkened by coverage");
+        assert_eq!(
+            darkened, 0,
+            "straight-alpha edge pixels must not be darkened by coverage"
+        );
     }
 
     #[test]
@@ -352,13 +388,20 @@ mod tests {
             let mask_row = n.div_ceil(32) * 4;
             let expected_dib = 40 + n * n * 4 + mask_row * n;
             assert_eq!(len, expected_dib, "entry {i} DIB length");
-            assert_eq!(offset, expected_len, "entry {i} must start where the previous image ended");
+            assert_eq!(
+                offset, expected_len,
+                "entry {i} must start where the previous image ended"
+            );
             assert!(offset + len <= bytes.len());
 
             let dib = &bytes[offset..offset + len];
             assert_eq!(le32(dib, 0), 40, "BITMAPINFOHEADER size");
             assert_eq!(le32(dib, 4) as i32, n as i32, "DIB width");
-            assert_eq!(le32(dib, 8) as i32, (n * 2) as i32, "DIB height (XOR + AND)");
+            assert_eq!(
+                le32(dib, 8) as i32,
+                (n * 2) as i32,
+                "DIB height (XOR + AND)"
+            );
             assert_eq!(le16(dib, 12), 1, "DIB planes");
             assert_eq!(le16(dib, 14), 32, "DIB bit count");
             assert_eq!(le32(dib, 16), 0, "BI_RGB");
@@ -379,13 +422,23 @@ mod tests {
                 }
             }
             // The AND mask is all zero: transparency comes from the alpha channel.
-            assert!(dib[40 + n * n * 4..].iter().all(|&b| b == 0), "AND mask for {size}px");
+            assert!(
+                dib[40 + n * n * 4..].iter().all(|&b| b == 0),
+                "AND mask for {size}px"
+            );
             expected_len += len;
         }
         assert_eq!(bytes.len(), expected_len, "6 + 16*n + sum(DIB sizes)");
-        assert_eq!(bytes.len(), 6 + 16 * count + ICO_SIZES.iter().map(|&s| {
-            let n = s as usize;
-            40 + n * n * 4 + n.div_ceil(32) * 4 * n
-        }).sum::<usize>());
+        assert_eq!(
+            bytes.len(),
+            6 + 16 * count
+                + ICO_SIZES
+                    .iter()
+                    .map(|&s| {
+                        let n = s as usize;
+                        40 + n * n * 4 + n.div_ceil(32) * 4 * n
+                    })
+                    .sum::<usize>()
+        );
     }
 }

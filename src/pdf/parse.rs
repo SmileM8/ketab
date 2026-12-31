@@ -1,8 +1,8 @@
 //! PDF object layer: lexer, xref (classic tables and cross reference streams),
 //! object streams, the common stream filters, and page tree resolution.
 
-use crate::raster::{Affine, Rect};
 use super::crypt::{Kind as CryptKind, Params as CryptParams, SecurityHandler};
+use crate::raster::{Affine, Rect};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -132,7 +132,10 @@ fn is_ws(c: u8) -> bool {
 }
 
 fn is_delim(c: u8) -> bool {
-    matches!(c, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%')
+    matches!(
+        c,
+        b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+    )
 }
 
 impl<'a> Lexer<'a> {
@@ -410,10 +413,16 @@ pub fn parse_obj(buf: &[u8], pos: usize, depth: u32) -> Option<(Obj, usize)> {
                 let p2 = probe.pos;
                 if let Some(Obj::Int(_gen)) = probe.parse_number() {
                     probe.skip_ws();
-                    if probe.starts_with(b"R") && !probe.buf.get(probe.pos + 1).map(|c| !is_ws(*c) && !is_delim(*c)).unwrap_or(false)
-                        && *n >= 0 {
-                            return Some((Obj::Ref(*n as u32), probe.pos + 1));
-                        }
+                    if probe.starts_with(b"R")
+                        && !probe
+                            .buf
+                            .get(probe.pos + 1)
+                            .map(|c| !is_ws(*c) && !is_delim(*c))
+                            .unwrap_or(false)
+                        && *n >= 0
+                    {
+                        return Some((Obj::Ref(*n as u32), probe.pos + 1));
+                    }
                 }
                 let _ = p2;
             }
@@ -478,7 +487,8 @@ struct ObjStm {
 
 impl Doc {
     pub fn open(path: &std::path::Path) -> Result<Doc, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let bytes =
+            std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
         Self::from_bytes(bytes, crate::util::file_name(path))
     }
 
@@ -536,12 +546,17 @@ impl Doc {
             Obj::Ref(n) => (Some(n), self.get_obj(n)),
             other => (None, other),
         };
-        let dict = obj.as_dict().cloned().ok_or("invalid /Encrypt dictionary")?;
+        let dict = obj
+            .as_dict()
+            .cloned()
+            .ok_or("invalid /Encrypt dictionary")?;
         if dict.name("Filter").unwrap_or("Standard") != "Standard" {
             return Err("unsupported PDF security handler".into());
         }
         let get_bytes = |key: &str| -> Vec<u8> {
-            self.rget(&dict, key).and_then(|o| o.as_bytes().map(|b| b.to_vec())).unwrap_or_default()
+            self.rget(&dict, key)
+                .and_then(|o| o.as_bytes().map(|b| b.to_vec()))
+                .unwrap_or_default()
         };
         let o = get_bytes("O");
         let u = get_bytes("U");
@@ -549,9 +564,15 @@ impl Doc {
         let ue = get_bytes("UE");
         let v = self.rget(&dict, "V").and_then(|o| o.as_int()).unwrap_or(0) as i32;
         let r = self.rget(&dict, "R").and_then(|o| o.as_int()).unwrap_or(0) as i32;
-        let length_bits = self.rget(&dict, "Length").and_then(|o| o.as_int()).unwrap_or(40) as i32;
+        let length_bits = self
+            .rget(&dict, "Length")
+            .and_then(|o| o.as_int())
+            .unwrap_or(40) as i32;
         let p = self.rget(&dict, "P").and_then(|o| o.as_int()).unwrap_or(0) as i32;
-        let encrypt_metadata = self.rget(&dict, "EncryptMetadata").and_then(|o| o.as_bool()).unwrap_or(true);
+        let encrypt_metadata = self
+            .rget(&dict, "EncryptMetadata")
+            .and_then(|o| o.as_bool())
+            .unwrap_or(true);
         let id0 = self
             .trailer
             .arr("ID")
@@ -607,11 +628,20 @@ impl Doc {
                 Ok(d) => Obj::Str(d),
                 Err(_) => Obj::Str(s),
             },
-            Obj::Array(a) => Obj::Array(a.into_iter().map(|o| self.decrypt_value(handler, num, gen, o)).collect()),
-            Obj::Dict(d) => Obj::Dict(d.into_iter().map(|(k, v)| (k, self.decrypt_value(handler, num, gen, v))).collect()),
+            Obj::Array(a) => Obj::Array(
+                a.into_iter()
+                    .map(|o| self.decrypt_value(handler, num, gen, o))
+                    .collect(),
+            ),
+            Obj::Dict(d) => Obj::Dict(
+                d.into_iter()
+                    .map(|(k, v)| (k, self.decrypt_value(handler, num, gen, v)))
+                    .collect(),
+            ),
             Obj::Stream(s) => {
                 let is_xref = matches!(s.dict.name("Type"), Some("XRef") | Some("XRefStm"));
-                let is_meta = s.dict.name("Type") == Some("Metadata") && !handler.encrypt_metadata();
+                let is_meta =
+                    s.dict.name("Type") == Some("Metadata") && !handler.encrypt_metadata();
                 let dict = match self.decrypt_value(handler, num, gen, Obj::Dict(s.dict.clone())) {
                     Obj::Dict(d) => d,
                     _ => s.dict.clone(),
@@ -619,7 +649,9 @@ impl Doc {
                 let data = if is_xref || is_meta {
                     s.data.clone()
                 } else {
-                    handler.decrypt(num, gen, CryptKind::Stream, &s.data).unwrap_or_else(|_| s.data.clone())
+                    handler
+                        .decrypt(num, gen, CryptKind::Stream, &s.data)
+                        .unwrap_or_else(|_| s.data.clone())
                 };
                 Obj::Stream(Arc::new(Stream { dict, data }))
             }
@@ -712,7 +744,11 @@ impl Doc {
                     _ => return false,
                 };
                 lx.skip_ws();
-                let gen = lx.parse_number().and_then(|o| o.as_int()).unwrap_or(0).max(0) as u16;
+                let gen = lx
+                    .parse_number()
+                    .and_then(|o| o.as_int())
+                    .unwrap_or(0)
+                    .max(0) as u16;
                 lx.skip_ws();
                 let kind = lx.peek();
                 if let Some(c) = kind {
@@ -727,7 +763,10 @@ impl Doc {
                             // made incrementally saved files resolve pages to
                             // their stale revisions, which scrambles page order
                             // and content.
-                            self.xref.entry(num).or_insert(Loc::Offset { off: off.max(0) as u32, gen });
+                            self.xref.entry(num).or_insert(Loc::Offset {
+                                off: off.max(0) as u32,
+                                gen,
+                            });
                         }
                         b'f' => {
                             self.xref.entry(num).or_insert(Loc::Free);
@@ -757,7 +796,11 @@ impl Doc {
         let widths: Vec<usize> = stm
             .dict
             .arr("W")
-            .map(|a| a.iter().map(|o| o.as_int().unwrap_or(0).max(0) as usize).collect())
+            .map(|a| {
+                a.iter()
+                    .map(|o| o.as_int().unwrap_or(0).max(0) as usize)
+                    .collect()
+            })
             .unwrap_or_default();
         if widths.len() < 3 {
             return false;
@@ -795,10 +838,16 @@ impl Doc {
                         self.xref.entry(num).or_insert(Loc::Free);
                     }
                     1 => {
-                        self.xref.entry(num).or_insert(Loc::Offset { off: f2 as u32, gen: f3 as u16 });
+                        self.xref.entry(num).or_insert(Loc::Offset {
+                            off: f2 as u32,
+                            gen: f3 as u16,
+                        });
                     }
                     2 => {
-                        self.xref.entry(num).or_insert(Loc::InStream { stream: f2 as u32, index: f3 as u32 });
+                        self.xref.entry(num).or_insert(Loc::InStream {
+                            stream: f2 as u32,
+                            index: f3 as u32,
+                        });
                     }
                     _ => {}
                 }
@@ -837,7 +886,10 @@ impl Doc {
                 }
                 let num_start = k;
                 if gen_start < gen_end && num_start < num_end {
-                    if let Ok(num) = std::str::from_utf8(&data[num_start..num_end]).unwrap_or("0").parse::<u32>() {
+                    if let Ok(num) = std::str::from_utf8(&data[num_start..num_end])
+                        .unwrap_or("0")
+                        .parse::<u32>()
+                    {
                         offsets.entry(num).or_insert(num_start as u32);
                     }
                 }
@@ -970,7 +1022,11 @@ impl Doc {
             };
             offsets.push((onum.max(0) as u32, off.max(0) as u32));
         }
-        Some(Arc::new(ObjStm { data, offsets, first }))
+        Some(Arc::new(ObjStm {
+            data,
+            offsets,
+            first,
+        }))
     }
 
     pub fn resolve(&self, obj: &Obj) -> Obj {
@@ -998,7 +1054,9 @@ impl Doc {
             Some(r) => self.resolve(r),
             None => return Err("PDF has no document catalog".into()),
         };
-        let root_dict = root.as_dict().ok_or("document catalog is not a dictionary")?;
+        let root_dict = root
+            .as_dict()
+            .ok_or("document catalog is not a dictionary")?;
         let mut pages = Vec::new();
         if let Some(node) = self.rget(root_dict, "Pages") {
             let mut guard = 0;
@@ -1029,7 +1087,14 @@ impl Doc {
         Ok(())
     }
 
-    fn walk_pages(&self, node: &Obj, inherited: &Dict, out: &mut Vec<Arc<Page>>, guard: &mut u32, depth: u32) {
+    fn walk_pages(
+        &self,
+        node: &Obj,
+        inherited: &Dict,
+        out: &mut Vec<Arc<Page>>,
+        guard: &mut u32,
+        depth: u32,
+    ) {
         if *guard > 200_000 || depth > 64 || out.len() > 20000 {
             return;
         }
@@ -1088,19 +1153,33 @@ impl Doc {
                 _ => {}
             }
         }
-        Arc::new(Page { resources, contents, media, user_to_page, rotate })
+        Arc::new(Page {
+            resources,
+            contents,
+            media,
+            user_to_page,
+            rotate,
+        })
     }
 
     fn media_box(&self, dict: &Dict) -> (Rect, Affine) {
         let read = |key: &str| -> Option<[f32; 4]> {
-            let arr = self.rget(dict, key).and_then(|o| o.as_array().map(|a| a.to_vec()))?;
+            let arr = self
+                .rget(dict, key)
+                .and_then(|o| o.as_array().map(|a| a.to_vec()))?;
             let v: Vec<f32> = arr.iter().filter_map(|o| o.as_num()).collect();
             if v.len() < 4 {
                 return None;
             }
-            let (x0, y0, x1, y1) = (v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3]));
+            let (x0, y0, x1, y1) = (
+                v[0].min(v[2]),
+                v[1].min(v[3]),
+                v[0].max(v[2]),
+                v[1].max(v[3]),
+            );
             let (w, h) = (x1 - x0, y1 - y0);
-            if !(w.is_finite() && h.is_finite()) || w < 1.0 || h < 1.0 || w > 40000.0 || h > 40000.0 {
+            if !(w.is_finite() && h.is_finite()) || w < 1.0 || h < 1.0 || w > 40000.0 || h > 40000.0
+            {
                 return None;
             }
             Some([x0, y0, x1, y1])
@@ -1108,16 +1187,25 @@ impl Doc {
         match read("CropBox").or_else(|| read("MediaBox")) {
             Some([x0, _y0, x1, y1]) => {
                 let (w, h) = (x1 - x0, y1 - _y0);
-                (Rect::new(0.0, 0.0, w, h), Affine::new(1.0, 0.0, 0.0, -1.0, -x0, y1))
+                (
+                    Rect::new(0.0, 0.0, w, h),
+                    Affine::new(1.0, 0.0, 0.0, -1.0, -x0, y1),
+                )
             }
-            None => (Rect::new(0.0, 0.0, 612.0, 792.0), Affine::new(1.0, 0.0, 0.0, -1.0, 0.0, 792.0)),
+            None => (
+                Rect::new(0.0, 0.0, 612.0, 792.0),
+                Affine::new(1.0, 0.0, 0.0, -1.0, 0.0, 792.0),
+            ),
         }
     }
 
     pub fn decode_filters(&self, dict: &Dict, raw: &[u8]) -> Result<Vec<u8>, String> {
         let filters: Vec<String> = match dict.dget("Filter") {
             Some(Obj::Name(n)) => vec![n.clone()],
-            Some(Obj::Array(a)) => a.iter().filter_map(|o| o.as_name().map(|s| s.to_string())).collect(),
+            Some(Obj::Array(a)) => a
+                .iter()
+                .filter_map(|o| o.as_name().map(|s| s.to_string()))
+                .collect(),
             _ => Vec::new(),
         };
         let parms: Vec<Obj> = match dict.dget("DecodeParms") {
@@ -1150,7 +1238,10 @@ impl Doc {
     pub fn decode_image_stream(&self, stm: &Stream) -> Result<crate::raster::Pixmap, String> {
         let filters: Vec<String> = match stm.dict.dget("Filter") {
             Some(Obj::Name(n)) => vec![n.clone()],
-            Some(Obj::Array(a)) => a.iter().filter_map(|o| o.as_name().map(|s| s.to_string())).collect(),
+            Some(Obj::Array(a)) => a
+                .iter()
+                .filter_map(|o| o.as_name().map(|s| s.to_string()))
+                .collect(),
             _ => Vec::new(),
         };
         let last = filters.last().map(|s| s.as_str()).unwrap_or("");
@@ -1242,7 +1333,11 @@ impl Doc {
         let pm = crate::raster::Pixmap::from_rgba_straight(w, h, &out);
         Ok(if w.max(h) > crate::decode::MAX_EDGE as usize {
             let f = crate::decode::MAX_EDGE as f32 / w.max(h) as f32;
-            crate::decode::resize(pm, ((w as f32 * f) as u32).max(1), ((h as f32 * f) as u32).max(1))
+            crate::decode::resize(
+                pm,
+                ((w as f32 * f) as u32).max(1),
+                ((h as f32 * f) as u32).max(1),
+            )
         } else {
             pm
         })
@@ -1257,7 +1352,10 @@ impl Doc {
     pub fn decode_soft_mask(&self, stm: &Stream) -> Result<crate::raster::Pixmap, String> {
         let filters: Vec<String> = match stm.dict.dget("Filter") {
             Some(Obj::Name(n)) => vec![n.clone()],
-            Some(Obj::Array(a)) => a.iter().filter_map(|o| o.as_name().map(|s| s.to_string())).collect(),
+            Some(Obj::Array(a)) => a
+                .iter()
+                .filter_map(|o| o.as_name().map(|s| s.to_string()))
+                .collect(),
             _ => Vec::new(),
         };
         match filters.last().map(|s| s.as_str()).unwrap_or("") {
@@ -1273,7 +1371,10 @@ impl Doc {
             return Err("soft mask has an unusable size".into());
         }
         let bpc = stm.dict.int("BitsPerComponent").unwrap_or(8).clamp(1, 16) as usize;
-        let decode: Option<Vec<Obj>> = stm.dict.arr("Decode").map(|a| a.iter().map(|o| self.resolve(o)).collect());
+        let decode: Option<Vec<Obj>> = stm
+            .dict
+            .arr("Decode")
+            .map(|a| a.iter().map(|o| self.resolve(o)).collect());
         let row_bytes = (w * bpc).div_ceil(8);
         if data.len() < row_bytes {
             return Err("soft mask data is truncated".into());
@@ -1289,9 +1390,10 @@ impl Doc {
             for x in 0..w {
                 let mut value = read_sample(row, x, bpc) as f32 / maxv.max(1.0);
                 if let Some(dec) = &decode {
-                    if let (Some(a), Some(b)) =
-                        (dec.first().and_then(|o| o.as_num()), dec.get(1).and_then(|o| o.as_num()))
-                    {
+                    if let (Some(a), Some(b)) = (
+                        dec.first().and_then(|o| o.as_num()),
+                        dec.get(1).and_then(|o| o.as_num()),
+                    ) {
                         value = a + value * (b - a);
                     }
                 }
@@ -1307,7 +1409,12 @@ impl Doc {
     /// The spec stores such images already blended over the matte colour, so
     /// the straight colour has to be recovered before alpha blending, otherwise
     /// every masked image is tinted towards the matte (usually black).
-    pub fn unmatte(&self, mask_dict: &Dict, img: &mut crate::raster::Pixmap, mask: &crate::raster::Pixmap) {
+    pub fn unmatte(
+        &self,
+        mask_dict: &Dict,
+        img: &mut crate::raster::Pixmap,
+        mask: &crate::raster::Pixmap,
+    ) {
         let matte = match mask_dict.arr("Matte") {
             Some(a) => a.iter().filter_map(|o| o.as_num()).collect::<Vec<f32>>(),
             None => return,
@@ -1354,7 +1461,11 @@ impl Doc {
     /// Decode a stencil (`/ImageMask true`) XObject. Painted pixels take the
     /// current fill colour, the rest is transparent. These masks are usually
     /// reused with several colours on one page, so they are not colour-cached.
-    pub fn decode_stencil_mask(&self, stm: &Stream, color: crate::raster::Rgba) -> Result<crate::raster::Pixmap, String> {
+    pub fn decode_stencil_mask(
+        &self,
+        stm: &Stream,
+        color: crate::raster::Rgba,
+    ) -> Result<crate::raster::Pixmap, String> {
         let w = stm.dict.int("Width").unwrap_or(0).max(0) as usize;
         let h = stm.dict.int("Height").unwrap_or(0).max(0) as usize;
         if w == 0 || h == 0 || w > 20000 || h > 20000 {
@@ -1391,7 +1502,11 @@ impl Doc {
         let pm = crate::raster::Pixmap::from_rgba_straight(w, h, &out);
         Ok(if w.max(h) > crate::decode::MAX_EDGE as usize {
             let f = crate::decode::MAX_EDGE as f32 / w.max(h) as f32;
-            crate::decode::resize(pm, ((w as f32 * f) as u32).max(1), ((h as f32 * f) as u32).max(1))
+            crate::decode::resize(
+                pm,
+                ((w as f32 * f) as u32).max(1),
+                ((h as f32 * f) as u32).max(1),
+            )
         } else {
             pm
         })
@@ -1430,18 +1545,36 @@ pub enum ColorSpace {
     Gray,
     Rgb,
     Cmyk,
-    Indexed { table: Vec<[u8; 3]> },
+    Indexed {
+        table: Vec<[u8; 3]>,
+    },
     /// A spot colour: one tint value pushed through `func` into `alternate`.
-    Separation { alternate: Box<ColorSpace>, func: Option<Func> },
+    Separation {
+        alternate: Box<ColorSpace>,
+        func: Option<Func>,
+    },
     /// DeviceN: several tints, approximated with the first one.
-    DeviceN { alternate: Box<ColorSpace>, func: Option<Func> },
+    DeviceN {
+        alternate: Box<ColorSpace>,
+        func: Option<Func>,
+    },
 }
 
 /// Tint transform of a Separation/DeviceN space (PDF function types 0 and 2).
 #[derive(Clone, Debug)]
 pub enum Func {
-    Exp { c0: Vec<f32>, c1: Vec<f32>, n: f32 },
-    Samples { dmin: f32, dmax: f32, size: usize, outs: usize, samples: Vec<f32> },
+    Exp {
+        c0: Vec<f32>,
+        c1: Vec<f32>,
+        n: f32,
+    },
+    Samples {
+        dmin: f32,
+        dmax: f32,
+        size: usize,
+        outs: usize,
+        samples: Vec<f32>,
+    },
 }
 
 impl Func {
@@ -1449,9 +1582,18 @@ impl Func {
         match self {
             Func::Exp { c0, c1, n } => {
                 let t = x.clamp(0.0, 1.0).powf(*n);
-                c0.iter().zip(c1.iter()).map(|(a, b)| a + t * (b - a)).collect()
+                c0.iter()
+                    .zip(c1.iter())
+                    .map(|(a, b)| a + t * (b - a))
+                    .collect()
             }
-            Func::Samples { dmin, dmax, size, outs, samples } => {
+            Func::Samples {
+                dmin,
+                dmax,
+                size,
+                outs,
+                samples,
+            } => {
                 let span = (dmax - dmin).abs().max(1e-6);
                 let t = ((x - dmin) / span).clamp(0.0, 1.0) * size.saturating_sub(1) as f32;
                 let i0 = t.floor() as usize;
@@ -1543,10 +1685,9 @@ impl Func {
                     };
                     let mut v = v as f32 / maxv.max(1.0);
                     let i = samples.len() % outs;
-                    if let (Some(a), Some(b)) = (
-                        decode.get(i * 2).copied(),
-                        decode.get(i * 2 + 1).copied(),
-                    ) {
+                    if let (Some(a), Some(b)) =
+                        (decode.get(i * 2).copied(), decode.get(i * 2 + 1).copied())
+                    {
                         v = a + v * (b - a);
                     }
                     let lo = range.get(i * 2).copied().unwrap_or(0.0);
@@ -1555,7 +1696,13 @@ impl Func {
                     samples.push(v);
                     bit += bits;
                 }
-                Some(Func::Samples { dmin, dmax, size, outs, samples })
+                Some(Func::Samples {
+                    dmin,
+                    dmax,
+                    size,
+                    outs,
+                    samples,
+                })
             }
             // Type 4 (PostScript) is rare for spot colours; the alternate space
             // with a plain tint is a usable approximation.
@@ -1598,7 +1745,8 @@ impl ColorSpace {
                 let e = table.get(i).copied().unwrap_or([0, 0, 0]);
                 [e[0], e[1], e[2], 255]
             }
-            ColorSpace::Separation { alternate, func } | ColorSpace::DeviceN { alternate, func } => {
+            ColorSpace::Separation { alternate, func }
+            | ColorSpace::DeviceN { alternate, func } => {
                 let mut comps = match func {
                     Some(f) => f.eval(comp(0)),
                     None => vec![comp(0)],
@@ -1639,11 +1787,18 @@ impl ColorSpace {
                     "Indexed" | "I" => {
                         let base = ColorSpace::from_obj(doc, &a.get(1).cloned());
                         let table = match a.get(3).map(|o| doc.resolve(o)) {
-                            Some(Obj::Stream(s)) => doc.decode_filters(&s.dict, &s.data).unwrap_or_default(),
+                            Some(Obj::Stream(s)) => {
+                                doc.decode_filters(&s.dict, &s.data).unwrap_or_default()
+                            }
                             Some(Obj::Str(s)) => s,
                             _ => Vec::new(),
                         };
-                        let palette: Vec<[u8; 3]> = table.as_chunks::<3>().0.iter().map(|c| [c[0], c[1], c[2]]).collect();
+                        let palette: Vec<[u8; 3]> = table
+                            .as_chunks::<3>()
+                            .0
+                            .iter()
+                            .map(|c| [c[0], c[1], c[2]])
+                            .collect();
                         let _ = base;
                         ColorSpace::Indexed { table: palette }
                     }
@@ -1743,7 +1898,13 @@ fn apply_predictor(data: Vec<u8>, parm: Option<&Obj>, resolve: &dyn Fn(&Obj) -> 
                     let pa = (p - a as i32).abs();
                     let pb = (p - b as i32).abs();
                     let pc = (p - c as i32).abs();
-                    let pr = if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c };
+                    let pr = if pa <= pb && pa <= pc {
+                        a
+                    } else if pb <= pc {
+                        b
+                    } else {
+                        c
+                    };
                     cur[i].wrapping_add(pr)
                 }
                 _ => cur[i],
