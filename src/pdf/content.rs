@@ -5,7 +5,7 @@ use super::font::FontData;
 use super::parse::{parse_obj, Dict, DictExt, Doc, Lexer, Obj, Page, Stream};
 use super::SceneImage;
 use crate::pdf::{map_rect, Draw, Scene};
-use crate::raster::{Affine, FillRule, Path, Pixmap, Rect, Rgba, Pt};
+use crate::raster::{Affine, FillRule, Path, Pixmap, Pt, Rect, Rgba};
 use ab_glyph::Font as _;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -84,7 +84,9 @@ pub(crate) fn extract_text(doc: &Arc<Doc>, page: &Page) -> Result<Vec<TextSpan>,
     if data.is_empty() {
         return Ok(Vec::new());
     }
-    let display_from_scene = super::scene_from_display(page).invert().unwrap_or(Affine::IDENTITY);
+    let display_from_scene = super::scene_from_display(page)
+        .invert()
+        .unwrap_or(Affine::IDENTITY);
     let mut interp = Interp::new(doc, page);
     interp.text_only = true;
     interp.display_from_scene = display_from_scene;
@@ -167,7 +169,10 @@ impl<'a> Interp<'a> {
         Self {
             doc,
             page,
-            scene: Scene { draws: Vec::new(), images: Vec::new() },
+            scene: Scene {
+                draws: Vec::new(),
+                images: Vec::new(),
+            },
             state,
             stack: Vec::new(),
             path: Path::new(FillRule::NonZero),
@@ -252,7 +257,26 @@ impl<'a> Interp<'a> {
         if self.text_only
             && matches!(
                 op,
-                b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" | b"n" | b"W" | b"W*" | b"w" | b"sh"
+                b"m" | b"l"
+                    | b"c"
+                    | b"v"
+                    | b"y"
+                    | b"h"
+                    | b"re"
+                    | b"f"
+                    | b"F"
+                    | b"f*"
+                    | b"S"
+                    | b"s"
+                    | b"B"
+                    | b"B*"
+                    | b"b"
+                    | b"b*"
+                    | b"n"
+                    | b"W"
+                    | b"W*"
+                    | b"w"
+                    | b"sh"
             )
         {
             return;
@@ -318,7 +342,11 @@ impl<'a> Interp<'a> {
                 self.path.close();
             }
             b"f" | b"F" | b"f*" => {
-                let rule = if op == b"f*" { FillRule::EvenOdd } else { FillRule::NonZero };
+                let rule = if op == b"f*" {
+                    FillRule::EvenOdd
+                } else {
+                    FillRule::NonZero
+                };
                 self.apply_clip();
                 self.fill_path(rule);
             }
@@ -338,12 +366,17 @@ impl<'a> Interp<'a> {
                 if op == b"b" || op == b"b*" {
                     self.path.close();
                 }
-                let rule = if op == b"B*" || op == b"b*" { FillRule::EvenOdd } else { FillRule::NonZero };
+                let rule = if op == b"B*" || op == b"b*" {
+                    FillRule::EvenOdd
+                } else {
+                    FillRule::NonZero
+                };
                 self.apply_clip();
                 let stroke = self.stroke_outline();
                 let mut fill_path = self.path.clone();
                 fill_path.rule = rule;
-                let (color, alpha, clip) = (self.state.fill, self.state.fill_alpha, self.state.clip);
+                let (color, alpha, clip) =
+                    (self.state.fill, self.state.fill_alpha, self.state.clip);
                 self.push_fill(fill_path, color, alpha, clip);
                 let (color, alpha) = (self.state.stroke, self.state.stroke_alpha);
                 self.push_fill(stroke, color, alpha, clip);
@@ -356,7 +389,11 @@ impl<'a> Interp<'a> {
             }
             b"W" | b"W*" => {
                 let mut p = self.path.clone();
-                p.rule = if op == b"W*" { FillRule::EvenOdd } else { FillRule::NonZero };
+                p.rule = if op == b"W*" {
+                    FillRule::EvenOdd
+                } else {
+                    FillRule::NonZero
+                };
                 self.pending_clip = Some(p);
             }
             b"w" => self.state.lw = n(0).abs().max(0.02),
@@ -366,7 +403,11 @@ impl<'a> Interp<'a> {
             }
             b"ET" => {}
             b"Tf" => {
-                let name = args.first().and_then(|o| o.as_name()).unwrap_or("").to_string();
+                let name = args
+                    .first()
+                    .and_then(|o| o.as_name())
+                    .unwrap_or("")
+                    .to_string();
                 self.state.fsize = n(1);
                 self.state.font = self.load_font(&name);
             }
@@ -451,7 +492,11 @@ impl<'a> Interp<'a> {
             b"k" => self.state.fill = cmyk(n(0), n(1), n(2), n(3)),
             b"K" => self.state.stroke = cmyk(n(0), n(1), n(2), n(3)),
             b"cs" | b"CS" => {
-                let name = args.first().and_then(|o| o.as_name()).unwrap_or("").to_string();
+                let name = args
+                    .first()
+                    .and_then(|o| o.as_name())
+                    .unwrap_or("")
+                    .to_string();
                 let cs = self.load_colorspace(&name);
                 match (op, cs) {
                     (b"cs", Some(cs)) => self.state.fill_cs = cs,
@@ -472,11 +517,19 @@ impl<'a> Interp<'a> {
                 }
             }
             b"gs" => {
-                let name = args.first().and_then(|o| o.as_name()).unwrap_or("").to_string();
+                let name = args
+                    .first()
+                    .and_then(|o| o.as_name())
+                    .unwrap_or("")
+                    .to_string();
                 self.apply_gs(&name);
             }
             b"Do" => {
-                let name = args.first().and_then(|o| o.as_name()).unwrap_or("").to_string();
+                let name = args
+                    .first()
+                    .and_then(|o| o.as_name())
+                    .unwrap_or("")
+                    .to_string();
                 self.do_xobject(&name);
             }
             b"sh" => {}
@@ -589,7 +642,13 @@ impl<'a> Interp<'a> {
         if bounds.is_empty() {
             return;
         }
-        self.scene.draws.push(Draw::Fill { path: Arc::new(path), color, alpha, clip, bounds });
+        self.scene.draws.push(Draw::Fill {
+            path: Arc::new(path),
+            color,
+            alpha,
+            clip,
+            bounds,
+        });
     }
 
     fn stroke_outline(&self) -> Path {
@@ -634,14 +693,25 @@ impl<'a> Interp<'a> {
             let adv = font.advance(code) / 1000.0 * fsize;
             if tr != 3 && tr != 7 {
                 let tm = self.state.tm;
-                let glyph_m = self.state.ctm.mul(tm).mul(Affine::translate(0.0, self.state.ts)).mul(Affine::scale(th * scale, scale));
+                let glyph_m = self
+                    .state
+                    .ctm
+                    .mul(tm)
+                    .mul(Affine::translate(0.0, self.state.ts))
+                    .mul(Affine::scale(th * scale, scale));
                 if let Some(path) = font.glyph_path(code, &glyph_m) {
                     let bounds = path.bounds();
                     if !bounds.is_empty() {
                         let color = self.state.fill;
                         let alpha = self.state.fill_alpha;
                         let clip = self.state.clip;
-                        self.scene.draws.push(Draw::Fill { path: Arc::new(path), color, alpha, clip, bounds });
+                        self.scene.draws.push(Draw::Fill {
+                            path: Arc::new(path),
+                            color,
+                            alpha,
+                            clip,
+                            bounds,
+                        });
                     }
                 }
             }
@@ -673,7 +743,11 @@ impl<'a> Interp<'a> {
         let ts = self.state.ts;
         let upem = font.upem;
         let two_byte = font.two_byte;
-        let mut codes: Vec<u32> = Vec::with_capacity(if two_byte { bytes.len() / 2 } else { bytes.len() });
+        let mut codes: Vec<u32> = Vec::with_capacity(if two_byte {
+            bytes.len() / 2
+        } else {
+            bytes.len()
+        });
         if two_byte {
             let mut i = 0;
             while i + 1 < bytes.len() {
@@ -697,11 +771,18 @@ impl<'a> Interp<'a> {
         let desc_ratio = desc_ratio.clamp(0.05, 0.5);
         let y_top = ts + asc_ratio * fsize;
         let y_bot = ts - desc_ratio * fsize;
-        let (y0, y1) = if y_top >= y_bot { (y_bot, y_top) } else { (y_top, y_bot) };
+        let (y0, y1) = if y_top >= y_bot {
+            (y_bot, y_top)
+        } else {
+            (y_top, y_bot)
+        };
         // Direction the pen travels in display space (handles mirrored text
         // drawn with a negative horizontal scale or font size).
         let flow = if fsize * th >= 0.0 { 1.0f32 } else { -1.0f32 };
-        let mut span = TextSpan { op: self.op_seq, ..Default::default() };
+        let mut span = TextSpan {
+            op: self.op_seq,
+            ..Default::default()
+        };
         let mut bbox: Option<Rect> = None;
         let mut text_buf = String::new();
         let mut first = true;
@@ -748,7 +829,11 @@ impl<'a> Interp<'a> {
                     if finite {
                         for ch in text_buf.chars() {
                             span.text.push(ch);
-                            span.chars.push(TextChar { rect, origin: origin_arr, end: end_arr });
+                            span.chars.push(TextChar {
+                                rect,
+                                origin: origin_arr,
+                                end: end_arr,
+                            });
                         }
                         if first {
                             span.baseline_start = origin_arr;
@@ -758,7 +843,12 @@ impl<'a> Interp<'a> {
                         }
                         if !r.is_empty() {
                             bbox = Some(match bbox {
-                                Some(b) => Rect::new(b.x0.min(r.x0), b.y0.min(r.y0), b.x1.max(r.x1), b.y1.max(r.y1)),
+                                Some(b) => Rect::new(
+                                    b.x0.min(r.x0),
+                                    b.y0.min(r.y0),
+                                    b.x1.max(r.x1),
+                                    b.y1.max(r.y1),
+                                ),
                                 None => r,
                             });
                         }
@@ -771,7 +861,14 @@ impl<'a> Interp<'a> {
             }
         }
         if !span.text.is_empty() {
-            let b = bbox.unwrap_or_else(|| Rect::new(span.baseline_start[0], span.baseline_start[1], span.baseline_start[0], span.baseline_start[1]));
+            let b = bbox.unwrap_or_else(|| {
+                Rect::new(
+                    span.baseline_start[0],
+                    span.baseline_start[1],
+                    span.baseline_start[0],
+                    span.baseline_start[1],
+                )
+            });
             span.rect = [b.x0, b.y0, b.x1, b.y1];
             self.spans.push(span);
         }
@@ -817,7 +914,9 @@ impl<'a> Interp<'a> {
         if let Some(matrix) = stream.dict.arr("Matrix") {
             let v: Vec<f32> = matrix.iter().filter_map(|o| o.as_num()).collect();
             if v.len() >= 6 {
-                self.state.ctm = saved_state.ctm.mul(Affine::new(v[0], v[1], v[2], v[3], v[4], v[5]));
+                self.state.ctm = saved_state
+                    .ctm
+                    .mul(Affine::new(v[0], v[1], v[2], v[3], v[4], v[5]));
             }
         }
         if let Some(bbox) = stream.dict.arr("BBox") {
@@ -826,7 +925,12 @@ impl<'a> Interp<'a> {
                 let m = self.state.ctm;
                 let p0 = m.apply(Pt::new(v[0], v[1]));
                 let p1 = m.apply(Pt::new(v[2], v[3]));
-                let r = Rect::new(p0.x.min(p1.x), p0.y.min(p1.y), p0.x.max(p1.x), p0.y.max(p1.y));
+                let r = Rect::new(
+                    p0.x.min(p1.x),
+                    p0.y.min(p1.y),
+                    p0.x.max(p1.x),
+                    p0.y.max(p1.y),
+                );
                 self.state.clip = saved_state.clip.intersect(&r);
             }
         }
@@ -848,12 +952,20 @@ impl<'a> Interp<'a> {
     fn draw_image_xobject(&mut self, stream: &Arc<Stream>) {
         // Stencil masks use the current fill colour and are cheap to rebuild,
         // so they skip the colour-keyed image cache.
-        let stencil = stream.dict.dget("ImageMask").and_then(|o| o.as_bool()).unwrap_or(false);
+        let stencil = stream
+            .dict
+            .dget("ImageMask")
+            .and_then(|o| o.as_bool())
+            .unwrap_or(false);
         let index = if stencil {
             match self.doc.decode_stencil_mask(stream, self.state.fill) {
                 Ok(pix) => {
                     let idx = self.scene.images.len() as u32;
-                    self.scene.images.push(Arc::new(SceneImage { pix: Arc::new(pix), alpha: 1.0, mask: None }));
+                    self.scene.images.push(Arc::new(SceneImage {
+                        pix: Arc::new(pix),
+                        alpha: 1.0,
+                        mask: None,
+                    }));
                     idx
                 }
                 Err(_) => u32::MAX,
@@ -874,13 +986,21 @@ impl<'a> Interp<'a> {
                     let mask = self.load_mask(&stream.dict);
                     // A masked image may be stored pre-composited over `/Matte`.
                     if let Some(m) = &mask {
-                        if let Some(sm) = self.doc.rget(&stream.dict, "SMask").and_then(|o| o.as_stream().map(|s| s.dict.clone())) {
+                        if let Some(sm) = self
+                            .doc
+                            .rget(&stream.dict, "SMask")
+                            .and_then(|o| o.as_stream().map(|s| s.dict.clone()))
+                        {
                             self.doc.unmatte(&sm, &mut pix, m);
                         }
                     }
                     let alpha = stream.dict.num("CA").unwrap_or(1.0).clamp(0.0, 1.0);
                     let idx = self.scene.images.len() as u32;
-                    self.scene.images.push(Arc::new(SceneImage { pix: Arc::new(pix), alpha, mask }));
+                    self.scene.images.push(Arc::new(SceneImage {
+                        pix: Arc::new(pix),
+                        alpha,
+                        mask,
+                    }));
                     self.images.insert(key, idx);
                     idx
                 }
@@ -889,11 +1009,20 @@ impl<'a> Interp<'a> {
         if index == u32::MAX {
             return;
         }
-        let unit = self.state.ctm.mul(Affine::new(1.0, 0.0, 0.0, -1.0, 0.0, 1.0));
+        let unit = self
+            .state
+            .ctm
+            .mul(Affine::new(1.0, 0.0, 0.0, -1.0, 0.0, 1.0));
         let bounds = map_rect(&Rect::new(0.0, 0.0, 1.0, 1.0), &unit);
         let alpha = self.state.fill_alpha;
         let clip = self.state.clip;
-        self.scene.draws.push(Draw::Image { index, unit, alpha, clip, bounds });
+        self.scene.draws.push(Draw::Image {
+            index,
+            unit,
+            alpha,
+            clip,
+            bounds,
+        });
     }
 
     fn load_mask(&mut self, dict: &Dict) -> Option<Arc<Pixmap>> {
@@ -968,7 +1097,11 @@ impl<'a> Interp<'a> {
         let mut i = start;
         while i + 1 < data.len() {
             if data[i] == b'E' && data[i + 1] == b'I' {
-                let before_ok = i > start && (data[i - 1] == b' ' || data[i - 1] == b'\n' || data[i - 1] == b'\r' || data[i - 1] == b'\t');
+                let before_ok = i > start
+                    && (data[i - 1] == b' '
+                        || data[i - 1] == b'\n'
+                        || data[i - 1] == b'\r'
+                        || data[i - 1] == b'\t');
                 let after_ok = i + 2 >= data.len() || !data[i + 2].is_ascii_alphanumeric();
                 if before_ok && after_ok {
                     end = i;
@@ -982,26 +1115,53 @@ impl<'a> Interp<'a> {
         }
         if self.text_only {
             // Skip the inline image payload without decoding it.
-            return if end + 2 < data.len() { end + 2 } else { data.len() };
+            return if end + 2 < data.len() {
+                end + 2
+            } else {
+                data.len()
+            };
         }
         let raw = data[start..end].to_vec();
         let stream = Stream { dict, data: raw };
-        let is_mask = stream.dict.dget("ImageMask").and_then(|o| o.as_bool()).unwrap_or(false);
+        let is_mask = stream
+            .dict
+            .dget("ImageMask")
+            .and_then(|o| o.as_bool())
+            .unwrap_or(false);
         let pix = match if is_mask {
             self.doc.decode_stencil_mask(&stream, self.state.fill)
         } else {
             self.doc.decode_image_stream(&stream)
         } {
             Ok(p) => p,
-            Err(_) => return if end + 2 < data.len() { end + 2 } else { data.len() },
+            Err(_) => {
+                return if end + 2 < data.len() {
+                    end + 2
+                } else {
+                    data.len()
+                }
+            }
         };
         let idx = self.scene.images.len() as u32;
-        self.scene.images.push(Arc::new(SceneImage { pix: Arc::new(pix), alpha: 1.0, mask: None }));
-        let unit = self.state.ctm.mul(Affine::new(1.0, 0.0, 0.0, -1.0, 0.0, 1.0));
+        self.scene.images.push(Arc::new(SceneImage {
+            pix: Arc::new(pix),
+            alpha: 1.0,
+            mask: None,
+        }));
+        let unit = self
+            .state
+            .ctm
+            .mul(Affine::new(1.0, 0.0, 0.0, -1.0, 0.0, 1.0));
         let bounds = map_rect(&Rect::new(0.0, 0.0, 1.0, 1.0), &unit);
         let alpha = self.state.fill_alpha;
         let clip = self.state.clip;
-        self.scene.draws.push(Draw::Image { index: idx, unit, alpha, clip, bounds });
+        self.scene.draws.push(Draw::Image {
+            index: idx,
+            unit,
+            alpha,
+            clip,
+            bounds,
+        });
         if end + 2 < data.len() {
             end + 2
         } else {

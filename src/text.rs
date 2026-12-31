@@ -100,7 +100,10 @@ unsafe impl Sync for FontProgram {}
 
 impl std::fmt::Debug for FontProgram {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FontProgram").field("upem", &self.upem).field("arabic_ok", &self.arabic_ok).finish()
+        f.debug_struct("FontProgram")
+            .field("upem", &self.upem)
+            .field("arabic_ok", &self.arabic_ok)
+            .finish()
     }
 }
 
@@ -112,7 +115,8 @@ impl FontProgram {
         // SAFETY: `bytes` points into `data`'s heap allocation, which is kept
         // alive by the `data` field for as long as `self` exists and is never
         // mutated or reallocated. `face` is dropped before `data`.
-        let static_bytes: &'static [u8] = unsafe { std::mem::transmute::<&[u8], &'static [u8]>(bytes) };
+        let static_bytes: &'static [u8] =
+            unsafe { std::mem::transmute::<&[u8], &'static [u8]>(bytes) };
         let face = rustybuzz::Face::from_slice(static_bytes, 0)?;
         let upem = face.units_per_em() as f32;
         if !(upem.is_finite() && upem > 0.0) {
@@ -131,7 +135,12 @@ impl FontProgram {
             let lam_alef = probe_shape(&face, "لا", Direction::RightToLeft);
             arabic_ok = joined && lam_alef.len() == 1 && lam_alef[0] != 0;
         }
-        Some(Self { face, _data: data, upem, arabic_ok })
+        Some(Self {
+            face,
+            _data: data,
+            upem,
+            arabic_ok,
+        })
     }
 
     /// The shaping face backed by this program's font data.
@@ -174,7 +183,10 @@ fn probe_shape(face: &rustybuzz::Face<'_>, text: &str, dir: Direction) -> Vec<u1
     buffer.push_str(text);
     buffer.set_direction(dir);
     let out = rustybuzz::shape(face, &[], buffer);
-    out.glyph_infos().iter().map(|i| i.glyph_id as u16).collect()
+    out.glyph_infos()
+        .iter()
+        .map(|i| i.glyph_id as u16)
+        .collect()
 }
 
 /// One physical face ready for drawing and shaping.
@@ -186,7 +198,9 @@ pub struct FaceEntry {
 
 impl std::fmt::Debug for FaceEntry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FaceEntry").field("upem", &self.upem).finish()
+        f.debug_struct("FaceEntry")
+            .field("upem", &self.upem)
+            .finish()
     }
 }
 
@@ -246,13 +260,28 @@ fn fallback_candidates() -> &'static [(&'static [&'static str], &'static [&'stat
             ],
         ),
         // Faces shipped with Windows 10/11 (Arabic, Persian, Hebrew, Latin).
-        (&["C:/Windows/Fonts/segoeui.ttf"], &["C:/Windows/Fonts/segoeuib.ttf"]),
         (
-            &["C:/Windows/Fonts/tahoma.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"],
-            &["C:/Windows/Fonts/tahomabd.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"],
+            &["C:/Windows/Fonts/segoeui.ttf"],
+            &["C:/Windows/Fonts/segoeuib.ttf"],
         ),
-        (&["C:/Windows/Fonts/arial.ttf"], &["C:/Windows/Fonts/arialbd.ttf"]),
-        (&["C:/Windows/Fonts/Dubai-Regular.ttf"], &["C:/Windows/Fonts/DUBAI-BOLD.TTF"]),
+        (
+            &[
+                "C:/Windows/Fonts/tahoma.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            ],
+            &[
+                "C:/Windows/Fonts/tahomabd.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            ],
+        ),
+        (
+            &["C:/Windows/Fonts/arial.ttf"],
+            &["C:/Windows/Fonts/arialbd.ttf"],
+        ),
+        (
+            &["C:/Windows/Fonts/Dubai-Regular.ttf"],
+            &["C:/Windows/Fonts/DUBAI-BOLD.TTF"],
+        ),
     ]
 }
 
@@ -263,7 +292,9 @@ fn fallback_set() -> &'static FallbackSet {
             if families.len() >= MAX_FALLBACK_FAMILIES {
                 break;
             }
-            let Some(regular) = regular_paths.iter().find_map(|p| load_face_file(p)) else { continue; };
+            let Some(regular) = regular_paths.iter().find_map(|p| load_face_file(p)) else {
+                continue;
+            };
             let probe_ok = ARABIC_PROBE.chars().all(|c| regular.program.covers(c));
             if !probe_ok || !regular.program.arabic_capable() {
                 continue;
@@ -272,10 +303,14 @@ fn fallback_set() -> &'static FallbackSet {
             let bold = bold_paths
                 .iter()
                 .find_map(|p| load_face_file(p))
-                .filter(|b| ARABIC_PROBE.chars().all(|c| b.program.covers(c)) && b.program.arabic_capable())
+                .filter(|b| {
+                    ARABIC_PROBE.chars().all(|c| b.program.covers(c)) && b.program.arabic_capable()
+                })
                 .map(Arc::new)
                 .unwrap_or_else(|| regular.clone());
-            families.push(FallbackFamily { roles: [regular.clone(), bold.clone(), regular, bold] });
+            families.push(FallbackFamily {
+                roles: [regular.clone(), bold.clone(), regular, bold],
+            });
         }
         FallbackSet { families }
     })
@@ -335,7 +370,9 @@ impl TextFonts {
         let mut out = Vec::with_capacity(1 + MAX_FALLBACK_FAMILIES);
         out.push(FaceId(role as u16));
         for family in 0..fallback_family_count() {
-            out.push(FaceId(FALLBACK_BASE + (family * PRIMARY_FACES) as u16 + role as u16));
+            out.push(FaceId(
+                FALLBACK_BASE + (family * PRIMARY_FACES) as u16 + role as u16,
+            ));
         }
         out
     }
@@ -347,7 +384,12 @@ impl TextFonts {
     /// `forced_base` overrides the paragraph direction (`Some(true)` = RTL,
     /// `Some(false)` = LTR); `None` lets UAX #9 rules P2/P3 pick it from the
     /// first strong character.
-    pub fn resolve_paragraph(&self, roles: &[usize], texts: &[&str], forced_base: Option<bool>) -> Vec<ShapedWord> {
+    pub fn resolve_paragraph(
+        &self,
+        roles: &[usize],
+        texts: &[&str],
+        forced_base: Option<bool>,
+    ) -> Vec<ShapedWord> {
         let n = texts.len();
         if n == 0 {
             return Vec::new();
@@ -370,7 +412,10 @@ impl TextFonts {
         };
         let info = ParagraphBidiInfo::new(&para, default_level);
         let base_rtl = info.paragraph_level.is_rtl();
-        let char_levels: Vec<u8> = para.char_indices().map(|(byte, _)| info.levels[byte].number()).collect();
+        let char_levels: Vec<u8> = para
+            .char_indices()
+            .map(|(byte, _)| info.levels[byte].number())
+            .collect();
         // Language hint for the whole paragraph: a paragraph containing
         // Persian-specific letters is shaped as Persian, so fonts with `locl`
         // rules pick Farsi yeh/kaf forms consistently for every word.
@@ -396,11 +441,21 @@ impl TextFonts {
             let (start, end) = ranges[i];
             let levels = &char_levels[start..end];
             let gap_level = if i == 0 {
-                levels.first().copied().unwrap_or(if base_rtl { 1 } else { 0 })
+                levels
+                    .first()
+                    .copied()
+                    .unwrap_or(if base_rtl { 1 } else { 0 })
             } else {
                 char_levels[start - 1]
             };
-            let word = self.shape_word_with_hint(roles.get(i).copied().unwrap_or(0), texts[i], levels, base_rtl, gap_level, lang_hint);
+            let word = self.shape_word_with_hint(
+                roles.get(i).copied().unwrap_or(0),
+                texts[i],
+                levels,
+                base_rtl,
+                gap_level,
+                lang_hint,
+            );
             out.push(word);
         }
         out
@@ -408,11 +463,26 @@ impl TextFonts {
 
     /// Shape one word given the resolved bidi level of each of its characters
     /// (Unicode scalar order, same length as `text.chars().count()`).
-    pub fn shape_word(&self, role: usize, text: &str, levels: &[u8], base_rtl: bool, gap_level: u8) -> ShapedWord {
+    pub fn shape_word(
+        &self,
+        role: usize,
+        text: &str,
+        levels: &[u8],
+        base_rtl: bool,
+        gap_level: u8,
+    ) -> ShapedWord {
         self.shape_word_with_hint(role, text, levels, base_rtl, gap_level, None)
     }
 
-    fn shape_word_with_hint(&self, role: usize, text: &str, levels: &[u8], base_rtl: bool, gap_level: u8, lang_hint: Option<&'static str>) -> ShapedWord {
+    fn shape_word_with_hint(
+        &self,
+        role: usize,
+        text: &str,
+        levels: &[u8],
+        base_rtl: bool,
+        gap_level: u8,
+        lang_hint: Option<&'static str>,
+    ) -> ShapedWord {
         let chars: Vec<char> = text.chars().collect();
         let n = chars.len();
         let role = role.min(PRIMARY_FACES - 1);
@@ -462,18 +532,39 @@ impl TextFonts {
         let rtl = level % 2 == 1;
         let arabic = script == Some(Script::Arabic);
         let candidates = self.candidates(role);
-        let usable: Vec<(FaceId, &Arc<FontProgram>)> =
-            candidates.iter().filter_map(|id| self.program(*id).filter(|p| !arabic || p.arabic_capable()).map(|p| (*id, p))).collect();
+        let usable: Vec<(FaceId, &Arc<FontProgram>)> = candidates
+            .iter()
+            .filter_map(|id| {
+                self.program(*id)
+                    .filter(|p| !arabic || p.arabic_capable())
+                    .map(|p| (*id, p))
+            })
+            .collect();
         let slice = &chars[a..b];
         // First choice: one face covering the entire range.
-        if let Some((id, program)) = usable.iter().find(|(_, program)| slice.iter().all(|c| !needs_glyph(*c) || program.covers(*c))) {
+        if let Some((id, program)) = usable
+            .iter()
+            .find(|(_, program)| slice.iter().all(|c| !needs_glyph(*c) || program.covers(*c)))
+        {
             let text: String = slice.iter().collect();
-            out.push(shape_run(&text, a as u16, level, rtl, *id, program, language_for(script, slice, lang_hint)));
+            out.push(shape_run(
+                &text,
+                a as u16,
+                level,
+                rtl,
+                *id,
+                program,
+                language_for(script, slice, lang_hint),
+            ));
             return;
         }
         // Last resort (no single font has every glyph): greedily group
         // consecutive characters covered by the same face.
-        let fallback_face = usable.first().copied().or_else(|| candidates.iter().find_map(|id| self.program(*id).map(|p| (*id, p))));
+        let fallback_face = usable.first().copied().or_else(|| {
+            candidates
+                .iter()
+                .find_map(|id| self.program(*id).map(|p| (*id, p)))
+        });
         let Some((default_id, default_program)) = fallback_face else {
             // No shaping program at all: keep an empty run so the word still
             // has a visual box. The EPUB layer only reaches this for styles
@@ -504,13 +595,24 @@ impl TextFonts {
                 // Extend while the same face covers the next character; a
                 // character another face covers ends the run, while one with
                 // no glyph anywhere stays in the current run.
-                if needs_glyph(ce) && !chosen.1.covers(ce) && usable.iter().any(|(_, p)| p.covers(ce)) {
+                if needs_glyph(ce)
+                    && !chosen.1.covers(ce)
+                    && usable.iter().any(|(_, p)| p.covers(ce))
+                {
                     break;
                 }
                 e += 1;
             }
             let text: String = chars[k..e].iter().collect();
-            out.push(shape_run(&text, k as u16, level, rtl, chosen.0, chosen.1, language_for(script, &chars[k..e], lang_hint)));
+            out.push(shape_run(
+                &text,
+                k as u16,
+                level,
+                rtl,
+                chosen.0,
+                chosen.1,
+                language_for(script, &chars[k..e], lang_hint),
+            ));
             k = e;
         }
     }
@@ -623,7 +725,9 @@ impl ShapedWord {
     /// The run containing logical character `index`, if any.
     #[allow(dead_code)] // geometry helper for selection/hit-testing layered on top
     pub fn run_at_char(&self, index: u16) -> Option<&ShapedRun> {
-        self.runs.iter().find(|r| r.char_start <= index && index < r.char_end)
+        self.runs
+            .iter()
+            .find(|r| r.char_start <= index && index < r.char_end)
     }
 }
 
@@ -632,17 +736,36 @@ fn is_arabic_script_char(c: char) -> bool {
 }
 
 fn is_persian_marker(c: char) -> bool {
-    matches!(c, '\u{067E}' | '\u{0686}' | '\u{0698}' | '\u{06AF}' | '\u{06A9}' | '\u{06CC}' | '\u{06C0}')
+    matches!(
+        c,
+        '\u{067E}' | '\u{0686}' | '\u{0698}' | '\u{06AF}' | '\u{06A9}' | '\u{06CC}' | '\u{06C0}'
+    )
 }
 
 fn is_urdu_marker(c: char) -> bool {
-    matches!(c, '\u{0679}' | '\u{0688}' | '\u{0691}' | '\u{06BA}' | '\u{06BE}' | '\u{06C1}' | '\u{06C2}' | '\u{06C3}' | '\u{06D2}' | '\u{06D3}')
+    matches!(
+        c,
+        '\u{0679}'
+            | '\u{0688}'
+            | '\u{0691}'
+            | '\u{06BA}'
+            | '\u{06BE}'
+            | '\u{06C1}'
+            | '\u{06C2}'
+            | '\u{06C3}'
+            | '\u{06D2}'
+            | '\u{06D3}'
+    )
 }
 
 /// Language tag for a shaped run: Arabic script runs get `fa`/`ur` when the
 /// text uses Persian/Urdu-specific letters (or the paragraph hint says so),
 /// otherwise `ar`; other scripts leave the language unset.
-fn language_for(script: Option<Script>, chars: &[char], hint: Option<&'static str>) -> Option<&'static str> {
+fn language_for(
+    script: Option<Script>,
+    chars: &[char],
+    hint: Option<&'static str>,
+) -> Option<&'static str> {
     if script != Some(Script::Arabic) {
         return None;
     }
@@ -670,7 +793,9 @@ fn split_scripts(chars: &[char], a: usize, b: usize) -> Vec<(usize, usize, Optio
     let mut rs = a;
     let mut script: Option<Script> = None;
     for i in a..b {
-        let Some(s) = strong_script(chars[i]) else { continue; };
+        let Some(s) = strong_script(chars[i]) else {
+            continue;
+        };
         match script {
             None => script = Some(s),
             Some(cur) if cur != s => {
@@ -721,11 +846,23 @@ fn needs_glyph(c: char) -> bool {
 
 /// Shape `text` with one font program in one direction.
 #[allow(clippy::too_many_arguments)]
-fn shape_run(text: &str, char_start: u16, level: u8, rtl: bool, face: FaceId, program: &FontProgram, lang: Option<&'static str>) -> ShapedRun {
+fn shape_run(
+    text: &str,
+    char_start: u16,
+    level: u8,
+    rtl: bool,
+    face: FaceId,
+    program: &FontProgram,
+    lang: Option<&'static str>,
+) -> ShapedRun {
     let upem = program.upem;
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(text);
-    buffer.set_direction(if rtl { Direction::RightToLeft } else { Direction::LeftToRight });
+    buffer.set_direction(if rtl {
+        Direction::RightToLeft
+    } else {
+        Direction::LeftToRight
+    });
     if let Some(tag) = lang {
         if let Ok(language) = tag.parse::<Language>() {
             buffer.set_language(language);
@@ -737,7 +874,11 @@ fn shape_run(text: &str, char_start: u16, level: u8, rtl: bool, face: FaceId, pr
     char_bytes.push(text.len() as u32);
     let mut glyphs: Vec<ShapedGlyph> = Vec::with_capacity(output.glyph_infos().len());
     let mut pen = 0.0f32;
-    for (info, pos) in output.glyph_infos().iter().zip(output.glyph_positions().iter()) {
+    for (info, pos) in output
+        .glyph_infos()
+        .iter()
+        .zip(output.glyph_positions().iter())
+    {
         let advance = pos.x_advance as f32 / upem;
         let x_offset = pos.x_offset as f32 / upem;
         let y_offset = pos.y_offset as f32 / upem;
@@ -762,7 +903,10 @@ fn shape_run(text: &str, char_start: u16, level: u8, rtl: bool, face: FaceId, pr
     }
     // Cluster extents in logical order: each glyph's cluster spans up to the
     // next larger cluster start in the run (or the run end).
-    let mut starts: Vec<u16> = glyphs.iter().map(|g| g.cluster_start.saturating_sub(char_start)).collect();
+    let mut starts: Vec<u16> = glyphs
+        .iter()
+        .map(|g| g.cluster_start.saturating_sub(char_start))
+        .collect();
     starts.sort_unstable();
     starts.dedup();
     for glyph in &mut glyphs {
@@ -773,7 +917,15 @@ fn shape_run(text: &str, char_start: u16, level: u8, rtl: bool, face: FaceId, pr
         };
         glyph.cluster_end = char_start.saturating_add(end.max(relative));
     }
-    ShapedRun { char_start, char_end: char_start.saturating_add(char_count), level, rtl, face, glyphs, advance_em: pen }
+    ShapedRun {
+        char_start,
+        char_end: char_start.saturating_add(char_count),
+        level,
+        rtl,
+        face,
+        glyphs,
+        advance_em: pen,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -877,10 +1029,19 @@ impl VisualLayout {
 /// The shaped runs and space gaps are reordered with UAX #9 rule L2 through
 /// `unicode_bidi`. RTL-base lines are right-aligned to `right`; LTR-base lines
 /// are left-aligned to `left`.
-pub fn layout_line<W: LineWord>(words: &[W], left: f32, right: f32, letter_spacing: f32, stretch: f32) -> VisualLayout {
+pub fn layout_line<W: LineWord>(
+    words: &[W],
+    left: f32,
+    right: f32,
+    letter_spacing: f32,
+    stretch: f32,
+) -> VisualLayout {
     let n = words.len();
     if n == 0 {
-        return VisualLayout { origin_x: left, ..Default::default() };
+        return VisualLayout {
+            origin_x: left,
+            ..Default::default()
+        };
     }
     let base_rtl = words[0].shaped().base_rtl;
     enum Atom {
@@ -898,22 +1059,46 @@ pub fn layout_line<W: LineWord>(words: &[W], left: f32, right: f32, letter_spaci
             } else {
                 size * WORD_SPACE_EM + letter_spacing + stretch
             };
-            let prev_level = words[wi - 1].shaped().runs.last().map(|r| r.level).unwrap_or(0);
+            let prev_level = words[wi - 1]
+                .shaped()
+                .runs
+                .last()
+                .map(|r| r.level)
+                .unwrap_or(0);
             let next_level = shaped.runs.first().map(|r| r.level).unwrap_or(0);
             // Character-split pieces have no space character; the zero-width
             // letter-spacing glue takes the higher neighbouring level so L2
             // never separates it from either neighbour.
-            let gap_level = if word.is_cont() { prev_level.max(next_level) } else { shaped.gap_level };
+            let gap_level = if word.is_cont() {
+                prev_level.max(next_level)
+            } else {
+                shaped.gap_level
+            };
             atoms.push((Atom::Gap, gap_level, gap));
         }
         for (ri, run) in shaped.runs.iter().enumerate() {
-            atoms.push((Atom::Run { word: wi as u16, run: ri as u16 }, run.level, 0.0));
+            atoms.push((
+                Atom::Run {
+                    word: wi as u16,
+                    run: ri as u16,
+                },
+                run.level,
+                0.0,
+            ));
         }
     }
     if atoms.is_empty() {
-        return VisualLayout { origin_x: left, base_rtl, word_boxes: vec![(left, left); n], ..Default::default() };
+        return VisualLayout {
+            origin_x: left,
+            base_rtl,
+            word_boxes: vec![(left, left); n],
+            ..Default::default()
+        };
     }
-    let levels: Vec<Level> = atoms.iter().map(|(_, level, _)| Level::from(*level)).collect();
+    let levels: Vec<Level> = atoms
+        .iter()
+        .map(|(_, level, _)| Level::from(*level))
+        .collect();
     // UAX #9 L2: visual index -> logical index.
     let order = ParagraphBidiInfo::reorder_visual(&levels);
     // Rightmost (last visual) run of every word: only that run omits the
@@ -936,7 +1121,12 @@ pub fn layout_line<W: LineWord>(words: &[W], left: f32, right: f32, letter_spaci
                 if count <= 0.0 {
                     0.0
                 } else {
-                    let trailing = count - if last_visual_run[word as usize] == Some(run) { 1.0 } else { 0.0 };
+                    let trailing = count
+                        - if last_visual_run[word as usize] == Some(run) {
+                            1.0
+                        } else {
+                            0.0
+                        };
                     r.advance_em * size + letter_spacing * trailing
                 }
             }
@@ -976,7 +1166,13 @@ pub fn layout_line<W: LineWord>(words: &[W], left: f32, right: f32, letter_spaci
             *b = (origin, origin);
         }
     }
-    VisualLayout { runs, width: total, origin_x: origin, base_rtl, word_boxes: boxes }
+    VisualLayout {
+        runs,
+        width: total,
+        origin_x: origin,
+        base_rtl,
+        word_boxes: boxes,
+    }
 }
 
 #[cfg(test)]
@@ -984,11 +1180,17 @@ mod tests {
     use super::*;
 
     fn load_system_program(names: &[&str]) -> Option<Arc<FontProgram>> {
-        let dirs = ["C:/Windows/Fonts", "/usr/share/fonts/truetype/msttcorefonts", "/Library/Fonts"];
+        let dirs = [
+            "C:/Windows/Fonts",
+            "/usr/share/fonts/truetype/msttcorefonts",
+            "/Library/Fonts",
+        ];
         for name in names {
             for dir in dirs {
                 let path = format!("{dir}/{name}");
-                let Ok(bytes) = std::fs::read(&path) else { continue; };
+                let Ok(bytes) = std::fs::read(&path) else {
+                    continue;
+                };
                 let data: Arc<[u8]> = Arc::from(bytes.as_slice());
                 if let Some(program) = FontProgram::new(data) {
                     return Some(Arc::new(program));
@@ -1004,15 +1206,32 @@ mod tests {
         let bold = load_system_program(&["timesbd.ttf"]).unwrap_or_else(|| body.clone());
         let italic = load_system_program(&["timesi.ttf"]).unwrap_or_else(|| body.clone());
         let bold_italic = load_system_program(&["timesbi.ttf"]).unwrap_or_else(|| bold.clone());
-        Some(TextFonts::new([Some(body), Some(bold), Some(italic), Some(bold_italic)]))
+        Some(TextFonts::new([
+            Some(body),
+            Some(bold),
+            Some(italic),
+            Some(bold_italic),
+        ]))
     }
 
     /// A system font with Latin glyphs but no Arabic shaping, emulating a
     /// Latin-only reading font (Lora, Inter, a custom Latin font, ...).
     fn latin_only_program() -> Option<Arc<FontProgram>> {
-        for name in ["consola.ttf", "georgia.ttf", "cour.ttf", "calibri.ttf", "segoepr.ttf"] {
-            let Some(program) = load_system_program(&[name]) else { continue; };
-            if program.covers('A') && program.covers('1') && !program.arabic_capable() && !program.covers('س') {
+        for name in [
+            "consola.ttf",
+            "georgia.ttf",
+            "cour.ttf",
+            "calibri.ttf",
+            "segoepr.ttf",
+        ] {
+            let Some(program) = load_system_program(&[name]) else {
+                continue;
+            };
+            if program.covers('A')
+                && program.covers('1')
+                && !program.arabic_capable()
+                && !program.covers('س')
+            {
                 return Some(program);
             }
         }
@@ -1043,7 +1262,14 @@ mod tests {
     }
 
     fn test_words(shaped: Vec<ShapedWord>, size: f32) -> Vec<TestWord> {
-        shaped.into_iter().map(|w| TestWord { shaped: w, size, cont: false }).collect()
+        shaped
+            .into_iter()
+            .map(|w| TestWord {
+                shaped: w,
+                size,
+                cont: false,
+            })
+            .collect()
     }
 
     fn close(a: f32, b: f32) -> bool {
@@ -1052,21 +1278,33 @@ mod tests {
 
     #[test]
     fn persian_paragraph_is_rtl_right_aligned_and_ordered_visually() {
-        let Some(fonts) = times_fonts() else { return; };
+        let Some(fonts) = times_fonts() else {
+            return;
+        };
         let texts = ["سلام", "دنیا", "چطور", "هستید؟"];
         let shaped = fonts.resolve_paragraph(&[0, 0, 0, 0], &texts, None);
         assert_eq!(shaped.len(), 4);
         for word in &shaped {
             assert!(word.base_rtl, "Persian paragraph has an RTL base direction");
             assert!(word.has_rtl());
-            assert_eq!(word.runs.len(), 1, "a pure Persian word is one directional run");
+            assert_eq!(
+                word.runs.len(),
+                1,
+                "a pure Persian word is one directional run"
+            );
             let run = &word.runs[0];
             assert!(run.rtl && run.level % 2 == 1);
             assert!(!run.glyphs.is_empty());
-            assert!(run.glyphs.iter().all(|g| g.gid != 0), "Times New Roman has every Persian glyph");
+            assert!(
+                run.glyphs.iter().all(|g| g.gid != 0),
+                "Times New Roman has every Persian glyph"
+            );
             // Visual glyph order is right-to-left logical order reversed:
             // the leftmost glyph belongs to the last logical character.
-            assert_eq!(run.glyphs.first().unwrap().cluster_start, word.char_count - 1);
+            assert_eq!(
+                run.glyphs.first().unwrap().cluster_start,
+                word.char_count - 1
+            );
             assert_eq!(run.glyphs.last().unwrap().cluster_end, 1);
             // Advances are positive and glyph x positions increase left-to-right.
             let mut prev = f32::NEG_INFINITY;
@@ -1092,17 +1330,33 @@ mod tests {
         let b1 = layout.word_box(1).unwrap();
         let b2 = layout.word_box(2).unwrap();
         let b3 = layout.word_box(3).unwrap();
-        assert!(close(b0.1, right), "first logical word ends at the right margin: {b0:?}");
-        assert!(b0.0 > b1.0 && b1.0 > b2.0 && b2.0 > b3.0, "logical words march right-to-left");
+        assert!(
+            close(b0.1, right),
+            "first logical word ends at the right margin: {b0:?}"
+        );
+        assert!(
+            b0.0 > b1.0 && b1.0 > b2.0 && b2.0 > b3.0,
+            "logical words march right-to-left"
+        );
         assert!(close(b3.0, layout.origin_x) && close(layout.origin_x, right - layout.width));
-        assert!(layout.width < right - left, "short line is right-aligned, not stretched");
-        let expected: f32 = words.iter().map(|w| w.shaped.width(size, 0.0)).sum::<f32>() + 3.0 * size * WORD_SPACE_EM;
-        assert!(close(layout.width, expected), "{} vs {expected}", layout.width);
+        assert!(
+            layout.width < right - left,
+            "short line is right-aligned, not stretched"
+        );
+        let expected: f32 = words.iter().map(|w| w.shaped.width(size, 0.0)).sum::<f32>()
+            + 3.0 * size * WORD_SPACE_EM;
+        assert!(
+            close(layout.width, expected),
+            "{} vs {expected}",
+            layout.width
+        );
     }
 
     #[test]
     fn arabic_shaping_joins_forms_lam_alef_marks_tatweel_and_zwnj() {
-        let Some(fonts) = times_fonts() else { return; };
+        let Some(fonts) = times_fonts() else {
+            return;
+        };
         let primary = fonts.primary(0).unwrap().clone();
 
         // سلام: seen-initial + lam-alef ligature + meem-isolated => 3 glyphs.
@@ -1111,27 +1365,59 @@ mod tests {
         assert_eq!(salam.runs.len(), 1);
         let run = &salam.runs[0];
         assert_eq!(run.face, FaceId::BODY);
-        assert_eq!(run.glyphs.len(), 3, "four letters shape into three glyphs thanks to the lam-alef ligature");
+        assert_eq!(
+            run.glyphs.len(),
+            3,
+            "four letters shape into three glyphs thanks to the lam-alef ligature"
+        );
         assert_eq!(salam.glyph_count, 3);
         assert_eq!(salam.char_count, 4);
         // Visual order (left-to-right) is meem (logical 3), lam-alef (1..3), seen (0..1).
-        assert_eq!((run.glyphs[0].cluster_start, run.glyphs[0].cluster_end), (3, 4));
-        assert_eq!((run.glyphs[1].cluster_start, run.glyphs[1].cluster_end), (1, 3));
-        assert_eq!((run.glyphs[2].cluster_start, run.glyphs[2].cluster_end), (0, 1));
+        assert_eq!(
+            (run.glyphs[0].cluster_start, run.glyphs[0].cluster_end),
+            (3, 4)
+        );
+        assert_eq!(
+            (run.glyphs[1].cluster_start, run.glyphs[1].cluster_end),
+            (1, 3)
+        );
+        assert_eq!(
+            (run.glyphs[2].cluster_start, run.glyphs[2].cluster_end),
+            (0, 1)
+        );
         // Seen is drawn with its joined initial form, not the isolated cmap
         // glyph; the final meem (after the non-joining alef) stays isolated.
         let raw_seen = cmap_gid(&primary, 'س').unwrap();
-        assert_ne!(run.glyphs[2].gid, raw_seen, "seen must be a joined initial form");
-        assert_eq!(run.glyphs[0].gid, cmap_gid(&primary, 'م').unwrap(), "meem after alef remains isolated");
+        assert_ne!(
+            run.glyphs[2].gid, raw_seen,
+            "seen must be a joined initial form"
+        );
+        assert_eq!(
+            run.glyphs[0].gid,
+            cmap_gid(&primary, 'م').unwrap(),
+            "meem after alef remains isolated"
+        );
         for c in ['\u{0644}', '\u{0627}'] {
-            assert!(![run.glyphs[1].gid].contains(&cmap_gid(&primary, c).unwrap()), "lam-alef is a ligature glyph");
+            assert!(
+                ![run.glyphs[1].gid].contains(&cmap_gid(&primary, c).unwrap()),
+                "lam-alef is a ligature glyph"
+            );
         }
         // Explicit lam-alef: one glyph covering both characters.
         let la = fonts.shape_word(0, "لا", &[1, 1], true, 1);
         assert_eq!(la.runs[0].glyphs.len(), 1);
-        assert_eq!((la.runs[0].glyphs[0].cluster_start, la.runs[0].glyphs[0].cluster_end), (0, 2));
+        assert_eq!(
+            (
+                la.runs[0].glyphs[0].cluster_start,
+                la.runs[0].glyphs[0].cluster_end
+            ),
+            (0, 2)
+        );
         let raw_la: Vec<u16> = "لا".chars().filter_map(|c| cmap_gid(&primary, c)).collect();
-        assert!(!raw_la.contains(&la.runs[0].glyphs[0].gid), "lam-alef is a real ligature glyph");
+        assert!(
+            !raw_la.contains(&la.runs[0].glyphs[0].gid),
+            "lam-alef is a real ligature glyph"
+        );
         // The whole-word advance equals the shaped advance (width tracks ligatures).
         assert!(close(salam.width(30.0, 0.0), salam.advance_em * 30.0));
         assert_eq!(primary.arabic_capable(), true);
@@ -1140,7 +1426,10 @@ mod tests {
             // HarfBuzz reference for Windows Times New Roman (upem 2048):
             // visual glyph sequence [993, 1020, 947], clusters [6, 2, 0] bytes.
             if primary.upem() == 2048.0 && primary.covers('پ') {
-                assert_eq!(run.glyphs.iter().map(|g| g.gid).collect::<Vec<_>>(), vec![993, 1020, 947]);
+                assert_eq!(
+                    run.glyphs.iter().map(|g| g.gid).collect::<Vec<_>>(),
+                    vec![993, 1020, 947]
+                );
             }
         }
 
@@ -1149,12 +1438,30 @@ mod tests {
         let n = harakat.chars().count() as u16;
         let marked = fonts.shape_word(0, harakat, &vec![1u8; n as usize], true, 1);
         let run = &marked.runs[0];
-        assert!(run.glyphs.len() >= 7, "four base letters plus their marks: {:?}", run.glyphs);
-        assert!(run.glyphs.iter().all(|g| g.gid != 0 && g.cluster_end > g.cluster_start));
+        assert!(
+            run.glyphs.len() >= 7,
+            "four base letters plus their marks: {:?}",
+            run.glyphs
+        );
+        assert!(run
+            .glyphs
+            .iter()
+            .all(|g| g.gid != 0 && g.cluster_end > g.cluster_start));
         let marks: Vec<&ShapedGlyph> = run.glyphs.iter().filter(|g| g.advance_em == 0.0).collect();
         assert!(!marks.is_empty(), "harakat have zero advance");
-        assert!(marks.iter().any(|g| g.y_em.abs() > 1e-4 || (g.x_em - run.glyphs.iter().find(|b| b.cluster_start == g.cluster_start && b.advance_em > 0.0).map(|b| b.x_em).unwrap_or(0.0)).abs() > 1e-4),
-            "mark glyphs are positioned relative to their base: {marks:?}");
+        assert!(
+            marks.iter().any(|g| g.y_em.abs() > 1e-4
+                || (g.x_em
+                    - run
+                        .glyphs
+                        .iter()
+                        .find(|b| b.cluster_start == g.cluster_start && b.advance_em > 0.0)
+                        .map(|b| b.x_em)
+                        .unwrap_or(0.0))
+                .abs()
+                    > 1e-4),
+            "mark glyphs are positioned relative to their base: {marks:?}"
+        );
         // Cluster spans cover every logical character of the word.
         let mut covered = vec![false; n as usize];
         for g in &run.glyphs {
@@ -1162,11 +1469,17 @@ mod tests {
                 covered[c as usize] = true;
             }
         }
-        assert!(covered.iter().all(|c| *c), "every logical character belongs to a glyph cluster");
+        assert!(
+            covered.iter().all(|c| *c),
+            "every logical character belongs to a glyph cluster"
+        );
 
         // Tatweel (kashida) elongates the joined word instead of breaking it.
         let extended = fonts.shape_word(0, "ســـلام", &[1, 1, 1, 1, 1, 1, 1], true, 1);
-        assert!(extended.advance_em > salam.advance_em * 1.2, "tatweel widens the word");
+        assert!(
+            extended.advance_em > salam.advance_em * 1.2,
+            "tatweel widens the word"
+        );
         assert!(extended.runs[0].glyphs.iter().all(|g| g.gid != 0));
         assert!(extended.runs[0].glyphs.len() >= 3);
 
@@ -1177,7 +1490,10 @@ mod tests {
         let joined = fonts.shape_word(0, "میروم", &[1; 5], true, 1);
         let zr = &zwnj.runs[0];
         assert!(zr.glyphs.iter().all(|g| g.gid != 0));
-        assert_ne!(zr.glyphs, joined.runs[0].glyphs, "ZWNJ changes contextual forms");
+        assert_ne!(
+            zr.glyphs, joined.runs[0].glyphs,
+            "ZWNJ changes contextual forms"
+        );
         for g in &zr.glyphs {
             if g.cluster_start == 2 || g.cluster_end == 3 && g.cluster_start <= 2 {
                 // Glyphs attached to the ZWNJ cluster (if any) are zero-width.
@@ -1189,7 +1505,9 @@ mod tests {
 
     #[test]
     fn persian_letters_digits_and_bidi_runs() {
-        let Some(fonts) = times_fonts() else { return; };
+        let Some(fonts) = times_fonts() else {
+            return;
+        };
         // All Persian-specific letters plus both digit sets, in RTL context.
         let text = "پ چ ژ گ ک ی ۰۱۲۳۴۵۶۷۸۹ ٠١٢٣٤٥٦٧٨٩";
         let texts: Vec<&str> = text.split_whitespace().collect();
@@ -1197,7 +1515,10 @@ mod tests {
         for (word, &src) in shaped.iter().zip(texts.iter()) {
             assert!(word.base_rtl);
             for run in &word.runs {
-                assert!(run.glyphs.iter().all(|g| g.gid != 0), "missing glyph in {src:?}");
+                assert!(
+                    run.glyphs.iter().all(|g| g.gid != 0),
+                    "missing glyph in {src:?}"
+                );
                 // Every character of a shaped word maps into [0, char_count).
                 for g in &run.glyphs {
                     assert!(g.cluster_end <= word.char_count && g.cluster_start < g.cluster_end);
@@ -1219,19 +1540,41 @@ mod tests {
         assert!(shaped.iter().all(|w| w.base_rtl));
         let number = &shaped[1];
         assert_eq!(number.runs.len(), 1);
-        assert!(!number.runs[0].rtl && number.runs[0].level % 2 == 0, "digits are an LTR run inside RTL text: {:?}", number.runs[0]);
-        let clusters: Vec<u16> = number.runs[0].glyphs.iter().map(|g| g.cluster_start).collect();
-        assert_eq!(clusters, vec![0, 1, 2], "Persian digits keep left-to-right order");
-        assert!(number.runs[0].glyphs.iter().all(|g| g.gid != 0), "fallback covers Persian digits");
+        assert!(
+            !number.runs[0].rtl && number.runs[0].level % 2 == 0,
+            "digits are an LTR run inside RTL text: {:?}",
+            number.runs[0]
+        );
+        let clusters: Vec<u16> = number.runs[0]
+            .glyphs
+            .iter()
+            .map(|g| g.cluster_start)
+            .collect();
+        assert_eq!(
+            clusters,
+            vec![0, 1, 2],
+            "Persian digits keep left-to-right order"
+        );
+        assert!(
+            number.runs[0].glyphs.iter().all(|g| g.gid != 0),
+            "fallback covers Persian digits"
+        );
         let (left, right, size) = (0.0f32, 560.0f32, 30.0f32);
         let tw = test_words(shaped, size);
         let layout = layout_line(&tw, left, right, 0.0, 0.0);
         let order: Vec<u16> = layout.runs.iter().map(|r| r.word).collect();
-        assert_eq!(order, vec![2, 1, 0], "RTL words surround the LTR number in visual order");
+        assert_eq!(
+            order,
+            vec![2, 1, 0],
+            "RTL words surround the LTR number in visual order"
+        );
         let b_num = layout.word_box(1).unwrap();
         let b_ast = layout.word_box(2).unwrap();
         let b_adad = layout.word_box(0).unwrap();
-        assert!(b_ast.1 <= b_num.0 + 1e-3 && b_num.1 <= b_adad.0 + 1e-3, "visual boxes: است | ۱۲۳ | عدد: {b_ast:?} {b_num:?} {b_adad:?}");
+        assert!(
+            b_ast.1 <= b_num.0 + 1e-3 && b_num.1 <= b_adad.0 + 1e-3,
+            "visual boxes: است | ۱۲۳ | عدد: {b_ast:?} {b_num:?} {b_adad:?}"
+        );
         assert!(close(b_adad.1, right));
         // The digits themselves are drawn left-to-right inside their box.
         let number_run = &tw[1].shaped.runs[0];
@@ -1242,7 +1585,9 @@ mod tests {
 
     #[test]
     fn mixed_direction_layout_handles_latin_arabic_and_digits_in_both_bases() {
-        let Some(fonts) = times_fonts() else { return; };
+        let Some(fonts) = times_fonts() else {
+            return;
+        };
         let texts = ["Hello", "مرحبا", "123"];
         let (left, right, size) = (0.0f32, 600.0f32, 30.0f32);
 
@@ -1256,34 +1601,68 @@ mod tests {
         assert_eq!(shaped[0].runs[0].level % 2, 0);
         assert_eq!(shaped[1].runs[0].rtl, true);
         assert_eq!(shaped[1].runs[0].level % 2, 1);
-        assert_eq!(shaped[2].runs[0].rtl, false, "123 is an even-level (LTR) run");
+        assert_eq!(
+            shaped[2].runs[0].rtl, false,
+            "123 is an even-level (LTR) run"
+        );
         assert_eq!(shaped[2].runs[0].level % 2, 0);
         let tw = test_words(shaped, size);
         let layout = layout_line(&tw, left, right, 0.0, 0.0);
         assert!(!layout.base_rtl);
-        assert_eq!(layout.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![0, 2, 1]);
+        assert_eq!(
+            layout.runs.iter().map(|r| r.word).collect::<Vec<_>>(),
+            vec![0, 2, 1]
+        );
         let b0 = layout.word_box(0).unwrap();
         let b1 = layout.word_box(1).unwrap();
         let b2 = layout.word_box(2).unwrap();
         assert!(close(b0.0, left), "LTR-base paragraph is left aligned");
-        assert!(b0.1 <= b2.0 + 1e-3 && b2.1 <= b1.0 + 1e-3, "visual order Hello | 123 | مرحبا: {b0:?} {b2:?} {b1:?}");
-        let hello: String = tw[0].shaped.runs[0].glyphs.iter().map(|g| g.cluster_start).collect::<Vec<_>>().iter().map(|i| texts[0].chars().nth(*i as usize).unwrap()).collect();
+        assert!(
+            b0.1 <= b2.0 + 1e-3 && b2.1 <= b1.0 + 1e-3,
+            "visual order Hello | 123 | مرحبا: {b0:?} {b2:?} {b1:?}"
+        );
+        let hello: String = tw[0].shaped.runs[0]
+            .glyphs
+            .iter()
+            .map(|g| g.cluster_start)
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|i| texts[0].chars().nth(*i as usize).unwrap())
+            .collect();
         assert_eq!(hello, "Hello", "Latin word stays left-to-right");
-        let digits: String = tw[2].shaped.runs[0].glyphs.iter().map(|g| g.cluster_start).collect::<Vec<_>>().iter().map(|i| texts[2].chars().nth(*i as usize).unwrap()).collect();
+        let digits: String = tw[2].shaped.runs[0]
+            .glyphs
+            .iter()
+            .map(|g| g.cluster_start)
+            .collect::<Vec<_>>()
+            .iter()
+            .map(|i| texts[2].chars().nth(*i as usize).unwrap())
+            .collect();
         assert_eq!(digits, "123");
-        let ar_digits: Vec<u16> = tw[2].shaped.runs[0].glyphs.iter().map(|g| g.cluster_start).collect();
+        let ar_digits: Vec<u16> = tw[2].shaped.runs[0]
+            .glyphs
+            .iter()
+            .map(|g| g.cluster_start)
+            .collect();
         assert_eq!(ar_digits, vec![0, 1, 2]);
 
         // Forced RTL base ("dir=rtl"): "Hello" stays left-to-right but moves to
         // the rightmost slot, "123" becomes the leftmost word.
         let shaped = fonts.resolve_paragraph(&[0, 0, 0], &texts, Some(true));
         assert!(shaped[0].base_rtl);
-        assert_eq!(shaped[0].runs[0].rtl, false, "Latin word inside RTL paragraph is still shaped LTR");
+        assert_eq!(
+            shaped[0].runs[0].rtl, false,
+            "Latin word inside RTL paragraph is still shaped LTR"
+        );
         assert_eq!(shaped[0].runs[0].level % 2, 0);
         let tw = test_words(shaped, size);
         let layout = layout_line(&tw, left, right, 0.0, 0.0);
         assert!(layout.base_rtl);
-        assert_eq!(layout.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![2, 1, 0], "123 | مرحبا | Hello");
+        assert_eq!(
+            layout.runs.iter().map(|r| r.word).collect::<Vec<_>>(),
+            vec![2, 1, 0],
+            "123 | مرحبا | Hello"
+        );
         let b_hello = layout.word_box(0).unwrap();
         let b_ar = layout.word_box(1).unwrap();
         let b_num = layout.word_box(2).unwrap();
@@ -1293,30 +1672,52 @@ mod tests {
         // Latin glyph order inside the rightmost word is still H-e-l-l-o.
         let hello_idx = layout.runs.iter().find(|r| r.word == 0).unwrap();
         let hello_run = &tw[0].shaped.runs[hello_idx.run as usize];
-        let letters: Vec<char> = hello_run.glyphs.iter().map(|g| texts[0].chars().nth(g.cluster_start as usize).unwrap()).collect();
+        let letters: Vec<char> = hello_run
+            .glyphs
+            .iter()
+            .map(|g| texts[0].chars().nth(g.cluster_start as usize).unwrap())
+            .collect();
         assert_eq!(letters.iter().collect::<String>(), "Hello");
         // ...while the Arabic word is visually reversed.
         let ar_placed = layout.runs.iter().find(|r| r.word == 1).unwrap();
         let ar_run = &tw[1].shaped.runs[ar_placed.run as usize];
         let first_cluster = ar_run.glyphs.first().unwrap().cluster_start;
-        assert_eq!(first_cluster, 4, "leftmost Arabic glyph belongs to the final alef");
+        assert_eq!(
+            first_cluster, 4,
+            "leftmost Arabic glyph belongs to the final alef"
+        );
         // The digits in the RTL paragraph are still drawn 1-2-3 from the left.
         let num_placed = layout.runs.iter().find(|r| r.word == 2).unwrap();
         let num_run = &tw[2].shaped.runs[num_placed.run as usize];
         assert!(!num_placed.rtl);
-        assert_eq!(num_run.glyphs.iter().map(|g| g.cluster_start).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(
+            num_run
+                .glyphs
+                .iter()
+                .map(|g| g.cluster_start)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
     }
 
     #[test]
     fn parentheses_are_mirrored_and_placed_by_bidi() {
-        let Some(fonts) = times_fonts() else { return; };
+        let Some(fonts) = times_fonts() else {
+            return;
+        };
         let primary = fonts.primary(0).unwrap().clone();
-        let (open, close) = (cmap_gid(&primary, '(').unwrap(), cmap_gid(&primary, ')').unwrap());
+        let (open, close) = (
+            cmap_gid(&primary, '(').unwrap(),
+            cmap_gid(&primary, ')').unwrap(),
+        );
         assert_ne!(open, close);
         let word = "(سلام)";
         let n = word.chars().count();
         let shaped = fonts.resolve_paragraph(&[0], &[word], None);
-        assert!(shaped[0].base_rtl, "parenthesised Arabic is RTL by first strong character");
+        assert!(
+            shaped[0].base_rtl,
+            "parenthesised Arabic is RTL by first strong character"
+        );
         let run = &shaped[0].runs[0];
         assert!(run.rtl);
         assert!(run.glyphs.iter().all(|g| g.gid != 0));
@@ -1329,7 +1730,11 @@ mod tests {
         assert_eq!(first.gid, open, "logical ')' uses the mirrored '(' glyph");
         assert_eq!(last.cluster_start, 0);
         assert_eq!(last.gid, close, "logical '(' uses the mirrored ')' glyph");
-        assert_eq!(shaped[0].runs.len(), 1, "parentheses and Arabic letters form one RTL run");
+        assert_eq!(
+            shaped[0].runs.len(),
+            1,
+            "parentheses and Arabic letters form one RTL run"
+        );
         drop(fonts);
     }
 
@@ -1338,15 +1743,26 @@ mod tests {
         if fallback_family_count() == 0 {
             return; // no system fallback installed on this platform
         }
-        let Some(latin) = latin_only_program() else { return; };
+        let Some(latin) = latin_only_program() else {
+            return;
+        };
         assert!(!latin.arabic_capable());
-        let fonts = TextFonts::new([Some(latin.clone()), Some(latin.clone()), Some(latin.clone()), Some(latin)]);
+        let fonts = TextFonts::new([
+            Some(latin.clone()),
+            Some(latin.clone()),
+            Some(latin.clone()),
+            Some(latin),
+        ]);
         let texts = ["Hello", "مرحبا", "123", "سلام", "دنیا؛", "چطور", "هستید؟"];
         let shaped = fonts.resolve_paragraph(&[0; 7], &texts, Some(true));
         // Latin words and digits use the selected face...
         for idx in [0usize, 2] {
             let face = shaped[idx].runs[0].face;
-            assert_eq!(face, FaceId::BODY, "Latin/digits keep the selected reading face: {texts:?}");
+            assert_eq!(
+                face,
+                FaceId::BODY,
+                "Latin/digits keep the selected reading face: {texts:?}"
+            );
             assert!(shaped[idx].runs[0].glyphs.iter().all(|g| g.gid != 0));
         }
         // ...while Arabic/Persian words use an Arabic-capable system fallback.
@@ -1354,9 +1770,17 @@ mod tests {
             let word = &shaped[idx];
             assert!(word.has_rtl());
             for run in &word.runs {
-                assert!(!run.face.is_primary(), "{:?} must not be shaped with a Latin-only face", texts[idx]);
+                assert!(
+                    !run.face.is_primary(),
+                    "{:?} must not be shaped with a Latin-only face",
+                    texts[idx]
+                );
                 assert!(run.face.0 >= FALLBACK_BASE);
-                assert!(run.glyphs.iter().all(|g| g.gid != 0), "fallback face has every glyph of {:?}", texts[idx]);
+                assert!(
+                    run.glyphs.iter().all(|g| g.gid != 0),
+                    "fallback face has every glyph of {:?}",
+                    texts[idx]
+                );
                 assert!(!run.glyphs.is_empty());
             }
         }
@@ -1377,7 +1801,10 @@ mod tests {
         let tw = test_words(shaped, 30.0);
         let layout = layout_line(&tw, 0.0, 560.0, 0.0, 0.0);
         assert!(layout.base_rtl);
-        assert_eq!(layout.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![6, 5, 4, 3, 2, 1, 0]);
+        assert_eq!(
+            layout.runs.iter().map(|r| r.word).collect::<Vec<_>>(),
+            vec![6, 5, 4, 3, 2, 1, 0]
+        );
         assert!(close(layout.word_box(0).unwrap().1, 560.0));
         for r in &layout.runs {
             let face = tw[r.word as usize].shaped.runs[r.run as usize].face;
@@ -1401,12 +1828,27 @@ mod tests {
             assert!(word.base_rtl, "{src:?}");
             for run in &word.runs {
                 assert!(run.face.0 >= FALLBACK_BASE);
-                assert!(run.glyphs.iter().all(|g| g.gid != 0), "fallback glyphs for {src:?}");
+                assert!(
+                    run.glyphs.iter().all(|g| g.gid != 0),
+                    "fallback glyphs for {src:?}"
+                );
             }
         }
-        assert_eq!(shaped[0].runs[0].glyphs.len(), 3, "fallback performs lam-alef joining");
-        assert_eq!(shaped[1].runs[0].glyphs.len(), 4, "دنیا has four letters/glyphs");
-        assert_eq!(shaped[2].runs[0].face.role(), 1, "bold word uses the bold fallback face");
+        assert_eq!(
+            shaped[0].runs[0].glyphs.len(),
+            3,
+            "fallback performs lam-alef joining"
+        );
+        assert_eq!(
+            shaped[1].runs[0].glyphs.len(),
+            4,
+            "دنیا has four letters/glyphs"
+        );
+        assert_eq!(
+            shaped[2].runs[0].face.role(),
+            1,
+            "bold word uses the bold fallback face"
+        );
         // Hebrew is covered by the same fallback family and ordered RTL.
         let hebrew = fonts.resolve_paragraph(&[0], &["שלום"], None);
         assert!(hebrew[0].base_rtl);
@@ -1420,7 +1862,9 @@ mod tests {
 
     #[test]
     fn long_word_slices_shape_at_char_boundaries_and_visual_order_matches_source() {
-        let Some(fonts) = times_fonts() else { return; };
+        let Some(fonts) = times_fonts() else {
+            return;
+        };
         let text = "سلامدنیایزیبا";
         let n = text.chars().count();
         let shaped = fonts.resolve_paragraph(&[0], &[text], None);
@@ -1428,9 +1872,18 @@ mod tests {
         let full = &shaped[0];
         // Take the middle character range [2, 7) and shape just that slice:
         // cluster indices restart at zero and stay inside the slice.
-        let slice = fonts.shape_word(0, &text.chars().skip(2).take(5).collect::<String>(), &vec![1u8; 5], true, 1);
+        let slice = fonts.shape_word(
+            0,
+            &text.chars().skip(2).take(5).collect::<String>(),
+            &vec![1u8; 5],
+            true,
+            1,
+        );
         assert_eq!(slice.char_count, 5);
-        assert!(slice.runs.iter().all(|r| r.glyphs.iter().all(|g| g.cluster_end <= 5 && g.cluster_start < g.cluster_end)));
+        assert!(slice.runs.iter().all(|r| r
+            .glyphs
+            .iter()
+            .all(|g| g.cluster_end <= 5 && g.cluster_start < g.cluster_end)));
         assert!(slice.runs[0].rtl);
         // Reassembling glyph clusters from logical ranges would cover 0..n.
         let mut covered = vec![false; n];
@@ -1446,7 +1899,9 @@ mod tests {
 
     #[test]
     fn justified_rtl_line_spans_both_margins() {
-        let Some(fonts) = times_fonts() else { return; };
+        let Some(fonts) = times_fonts() else {
+            return;
+        };
         let texts = ["سلام", "دنیا", "چطور", "هستید؟"];
         let shaped = fonts.resolve_paragraph(&[0; 4], &texts, None);
         let tw = test_words(shaped, 30.0);
@@ -1456,28 +1911,64 @@ mod tests {
         let layout = layout_line(&tw, left, right, 0.0, stretch);
         let b_last = layout.word_box(3).unwrap();
         let b_first = layout.word_box(0).unwrap();
-        assert!(close(layout.width, right - left), "justified width fills the column");
-        assert!(close(b_last.0, left), "leftmost logical-last word reaches the left margin: {b_last:?}");
-        assert!(close(b_first.1, right), "logical-first word reaches the right margin: {b_first:?}");
+        assert!(
+            close(layout.width, right - left),
+            "justified width fills the column"
+        );
+        assert!(
+            close(b_last.0, left),
+            "leftmost logical-last word reaches the left margin: {b_last:?}"
+        );
+        assert!(
+            close(b_first.1, right),
+            "logical-first word reaches the right margin: {b_first:?}"
+        );
     }
 
     #[test]
     fn digits_inside_an_arabic_word_form_an_ltr_island() {
-        let Some(fonts) = times_fonts() else { return; };
+        let Some(fonts) = times_fonts() else {
+            return;
+        };
         // One word: Arabic letters, then ASCII digits, then an Arabic letter.
         let text = "سنة2024م";
         let n = text.chars().count();
         let shaped = fonts.resolve_paragraph(&[0], &[text], None);
         let word = &shaped[0];
         assert!(word.base_rtl);
-        assert_eq!(word.runs.len(), 3, "letters/digits/letters resolve into three level runs: {:?}", word.runs.iter().map(|r| r.level).collect::<Vec<_>>());
-        assert_eq!(word.runs.iter().map(|r| (r.char_start, r.char_end, r.level % 2)).collect::<Vec<_>>(), vec![(0, 3, 1), (3, 7, 0), (7, 8, 1)]);
+        assert_eq!(
+            word.runs.len(),
+            3,
+            "letters/digits/letters resolve into three level runs: {:?}",
+            word.runs.iter().map(|r| r.level).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            word.runs
+                .iter()
+                .map(|r| (r.char_start, r.char_end, r.level % 2))
+                .collect::<Vec<_>>(),
+            vec![(0, 3, 1), (3, 7, 0), (7, 8, 1)]
+        );
         let digits = &word.runs[1];
         assert!(!digits.rtl);
-        assert_eq!(digits.glyphs.iter().map(|g| g.cluster_start).collect::<Vec<_>>(), vec![3, 4, 5, 6], "2024 stays left-to-right");
+        assert_eq!(
+            digits
+                .glyphs
+                .iter()
+                .map(|g| g.cluster_start)
+                .collect::<Vec<_>>(),
+            vec![3, 4, 5, 6],
+            "2024 stays left-to-right"
+        );
         assert!(word.runs[0].rtl && word.runs[2].rtl);
         // Every logical character belongs to exactly one run.
-        assert_eq!(word.runs.iter().map(|r| (r.char_end - r.char_start) as usize).sum::<usize>(), n);
+        assert_eq!(
+            word.runs
+                .iter()
+                .map(|r| (r.char_end - r.char_start) as usize)
+                .sum::<usize>(),
+            n
+        );
         // In the visual line the trailing letter (run 2) comes first from the
         // left, then the LTR digits, then the leading letters (run 0): the
         // digits keep their own order inside the right-to-left word.

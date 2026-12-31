@@ -104,15 +104,24 @@ fn find_rc_dir() -> Option<std::path::PathBuf> {
     // 2. The standard Windows 10/11 SDK layout:
     //    <Program Files (x86)>\Windows Kits\10\bin\<version>\<arch>\rc.exe
     for var in ["ProgramFiles(x86)", "ProgramFiles"] {
-        let Some(root) = std::env::var_os(var) else { continue };
-        let bin = PathBuf::from(root).join("Windows Kits").join("10").join("bin");
-        let Ok(entries) = std::fs::read_dir(&bin) else { continue };
+        let Some(root) = std::env::var_os(var) else {
+            continue;
+        };
+        let bin = PathBuf::from(root)
+            .join("Windows Kits")
+            .join("10")
+            .join("bin");
+        let Ok(entries) = std::fs::read_dir(&bin) else {
+            continue;
+        };
         let mut versions: Vec<(Vec<u32>, PathBuf)> = Vec::new();
         for entry in entries.flatten() {
             if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
                 continue;
             }
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
             let parts: Option<Vec<u32>> = name.split('.').map(|p| p.parse().ok()).collect();
             if let Some(parts) = parts {
                 versions.push((parts, entry.path()));

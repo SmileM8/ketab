@@ -106,13 +106,24 @@ impl DocPanelOutput {
     /// Record a click on a table-of-contents entry.
     fn jump_to_contents(&mut self, page: usize) {
         self.jump_to = Some(page);
-        self.jump = Some(DocJump { page, kind: JumpKind::Contents, typography: None, anchor: None });
+        self.jump = Some(DocJump {
+            page,
+            kind: JumpKind::Contents,
+            typography: None,
+            anchor: None,
+        });
     }
 
     /// Record a click on a saved note or bookmark. The payload carries the
     /// saved typography and anchor of that mark (both `None` for legacy
     /// marks); notes and bookmarks on the same page keep separate contexts.
-    fn jump_to_mark(&mut self, store: &AnnotationStore, doc_key: &str, kind: JumpKind, page: usize) {
+    fn jump_to_mark(
+        &mut self,
+        store: &AnnotationStore,
+        doc_key: &str,
+        kind: JumpKind,
+        page: usize,
+    ) {
         let context = match kind {
             JumpKind::Note => store.note_context(doc_key, page),
             JumpKind::Bookmark => store.bookmark_context(doc_key, page),
@@ -161,8 +172,16 @@ impl ThemePalette {
         };
         // On light themes the raw muted/accent colours are a little thin for
         // 11-13 px text, so nudge them toward the body text colour.
-        let muted_rgb = if dark { colors.muted } else { mix_rgb(colors.muted, colors.text, 0.22) };
-        let accent_text_rgb = if dark { colors.accent } else { mix_rgb(colors.accent, colors.text, 0.22) };
+        let muted_rgb = if dark {
+            colors.muted
+        } else {
+            mix_rgb(colors.muted, colors.text, 0.22)
+        };
+        let accent_text_rgb = if dark {
+            colors.accent
+        } else {
+            mix_rgb(colors.accent, colors.text, 0.22)
+        };
         Self {
             chrome: ThemeColors::egui_color(colors.chrome),
             card: ThemeColors::egui_color(colors.card),
@@ -171,9 +190,21 @@ impl ThemePalette {
             accent,
             accent_text: ThemeColors::egui_color(accent_text_rgb),
             on_accent,
-            border: ThemeColors::egui_color(mix_rgb(colors.chrome, colors.muted, if dark { 0.38 } else { 0.30 })),
-            hover_bg: ThemeColors::egui_color(mix_rgb(colors.card, colors.accent, if dark { 0.12 } else { 0.08 })),
-            tint: ThemeColors::egui_color(mix_rgb(colors.chrome, colors.accent, if dark { 0.20 } else { 0.12 })),
+            border: ThemeColors::egui_color(mix_rgb(
+                colors.chrome,
+                colors.muted,
+                if dark { 0.38 } else { 0.30 },
+            )),
+            hover_bg: ThemeColors::egui_color(mix_rgb(
+                colors.card,
+                colors.accent,
+                if dark { 0.12 } else { 0.08 },
+            )),
+            tint: ThemeColors::egui_color(mix_rgb(
+                colors.chrome,
+                colors.accent,
+                if dark { 0.20 } else { 0.12 },
+            )),
             selection: ThemeColors::with_alpha(colors.accent, if dark { 110 } else { 80 }),
             error: if dark {
                 egui::Color32::from_rgb(255, 150, 138)
@@ -303,7 +334,10 @@ impl DocPanelUi {
             if stored_note != self.draft {
                 store.set_note_with_context(doc_key, page, &self.draft, &self.mark_context);
             }
-        } else if !self.dirty && self.draft != stored_note && !(self.draft.trim().is_empty() && stored_note.trim().is_empty()) {
+        } else if !self.dirty
+            && self.draft != stored_note
+            && !(self.draft.trim().is_empty() && stored_note.trim().is_empty())
+        {
             // Nothing unsaved locally, so follow the store if it changed
             // behind our back while the panel was closed (for example the
             // reader reloaded annotations from disk). A whitespace-only
@@ -313,7 +347,9 @@ impl DocPanelUi {
         }
 
         let palette = ThemePalette::from_theme(colors);
-        let frame = egui::Frame::NONE.fill(palette.chrome).inner_margin(egui::Margin::symmetric(12, 10));
+        let frame = egui::Frame::NONE
+            .fill(palette.chrome)
+            .inner_margin(egui::Margin::symmetric(12, 10));
         egui::SidePanel::left(PANEL_ID)
             .resizable(true)
             .default_width(PANEL_DEFAULT_WIDTH)
@@ -321,13 +357,25 @@ impl DocPanelUi {
             .max_width(PANEL_MAX_WIDTH)
             .frame(frame)
             .show(ctx, |ui| {
-                self.panel_contents(ui, store, doc_key, toc, page, total_pages, &palette, &mut output);
+                self.panel_contents(
+                    ui,
+                    store,
+                    doc_key,
+                    toc,
+                    page,
+                    total_pages,
+                    &palette,
+                    &mut output,
+                );
             });
 
         // Debounced autosave. Runs after drawing so a status change is picked
         // up on the immediate follow-up repaint.
         if self.dirty {
-            let elapsed = self.last_edit.map(|t| t.elapsed()).unwrap_or(AUTOSAVE_DELAY);
+            let elapsed = self
+                .last_edit
+                .map(|t| t.elapsed())
+                .unwrap_or(AUTOSAVE_DELAY);
             if elapsed >= AUTOSAVE_DELAY {
                 self.save_store_now(store);
                 if self.dirty {
@@ -338,7 +386,9 @@ impl DocPanelUi {
                     ctx.request_repaint();
                 }
             } else {
-                ctx.request_repaint_after((AUTOSAVE_DELAY - elapsed).max(Duration::from_millis(16)));
+                ctx.request_repaint_after(
+                    (AUTOSAVE_DELAY - elapsed).max(Duration::from_millis(16)),
+                );
             }
         }
 
@@ -357,7 +407,8 @@ impl DocPanelUi {
             // legacy note or have been saved under different typography) must
             // not rewrite the context it was saved with.
             if store.note(&key, page) != self.draft {
-                stored_changed = store.set_note_with_context(&key, page, &self.draft, &self.mark_context);
+                stored_changed =
+                    store.set_note_with_context(&key, page, &self.draft, &self.mark_context);
             }
             if stored_changed {
                 self.dirty = true;
@@ -444,7 +495,8 @@ impl DocPanelUi {
     /// module docs for the autosave model. Whitespace-only drafts remove the
     /// note and its context through the store.
     fn on_draft_changed(&mut self, store: &mut AnnotationStore, doc_key: &str, page: usize) {
-        let stored_changed = store.set_note_with_context(doc_key, page, &self.draft, &self.mark_context);
+        let stored_changed =
+            store.set_note_with_context(doc_key, page, &self.draft, &self.mark_context);
         if stored_changed {
             self.dirty = true;
             if self.mirror.is_none() {
@@ -463,7 +515,13 @@ impl DocPanelUi {
 
     /// Delete the note on `target_page` from the list. `current_page` is the
     /// page the editor is bound to. Saves immediately.
-    fn remove_note(&mut self, store: &mut AnnotationStore, doc_key: &str, current_page: usize, target_page: usize) {
+    fn remove_note(
+        &mut self,
+        store: &mut AnnotationStore,
+        doc_key: &str,
+        current_page: usize,
+        target_page: usize,
+    ) {
         if !store.set_note(doc_key, target_page, "") {
             return;
         }
@@ -485,7 +543,12 @@ impl DocPanelUi {
     /// Toggle the bookmark on `page` and save immediately. Adding attaches the
     /// current mark context; removing clears the bookmark's saved context.
     /// Returns the new bookmark state.
-    fn toggle_current_bookmark(&mut self, store: &mut AnnotationStore, doc_key: &str, page: usize) -> bool {
+    fn toggle_current_bookmark(
+        &mut self,
+        store: &mut AnnotationStore,
+        doc_key: &str,
+        page: usize,
+    ) -> bool {
         let now_bookmarked = store.toggle_bookmark_with_context(doc_key, page, &self.mark_context);
         self.dirty = true;
         self.save_store_now(store);
@@ -515,7 +578,12 @@ impl DocPanelUi {
 
         // ---- Header: small muted label on the left, close on the right ----
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("DOCUMENT").size(10.5).strong().color(p.muted));
+            ui.label(
+                egui::RichText::new("DOCUMENT")
+                    .size(10.5)
+                    .strong()
+                    .color(p.muted),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let close = ui.add(
                     egui::Button::new(egui::RichText::new("×").size(17.0).color(p.muted))
@@ -571,7 +639,9 @@ impl DocPanelUi {
             ui.add_space(6.0);
             let message = format!("Couldn't save annotations: {err}");
             ui.add(egui::Label::new(egui::RichText::new(message).size(11.5).color(p.error)).wrap())
-                .on_hover_text("Your changes are still kept in memory. Ketab retries saving automatically.");
+                .on_hover_text(
+                    "Your changes are still kept in memory. Ketab retries saving automatically.",
+                );
         }
 
         ui.add_space(8.0);
@@ -593,9 +663,21 @@ impl DocPanelUi {
         p: &ThemePalette,
         output: &mut DocPanelOutput,
     ) {
-        ui.label(egui::RichText::new(format!("Note on page {} of {}", page + 1, total_pages)).size(14.5).strong().color(p.text));
+        ui.label(
+            egui::RichText::new(format!("Note on page {} of {}", page + 1, total_pages))
+                .size(14.5)
+                .strong()
+                .color(p.text),
+        );
         ui.add_space(1.0);
-        ui.add(egui::Label::new(egui::RichText::new("Saved to this page automatically.").size(11.5).color(p.muted)).wrap());
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new("Saved to this page automatically.")
+                    .size(11.5)
+                    .color(p.muted),
+            )
+            .wrap(),
+        );
         ui.add_space(5.0);
 
         let editor = ui.add(
@@ -640,7 +722,11 @@ impl DocPanelUi {
         if notes.is_empty() {
             ui.add(
                 egui::Label::new(
-                    egui::RichText::new("No notes yet. Add one above and it will stay attached to this page.").size(12.5).color(p.muted),
+                    egui::RichText::new(
+                        "No notes yet. Add one above and it will stay attached to this page.",
+                    )
+                    .size(12.5)
+                    .color(p.muted),
                 )
                 .wrap(),
             );
@@ -682,11 +768,20 @@ impl DocPanelUi {
         p: &ThemePalette,
         output: &mut DocPanelOutput,
     ) {
-        ui.label(egui::RichText::new(format!("Page {}", page + 1)).size(14.5).strong().color(p.text));
+        ui.label(
+            egui::RichText::new(format!("Page {}", page + 1))
+                .size(14.5)
+                .strong()
+                .color(p.text),
+        );
         ui.add_space(6.0);
 
         let bookmarked = store.is_bookmarked(doc_key, page);
-        let label = if bookmarked { "Remove bookmark from this page" } else { "Bookmark this page" };
+        let label = if bookmarked {
+            "Remove bookmark from this page"
+        } else {
+            "Bookmark this page"
+        };
         let (fill, border, fg, ring) = if bookmarked {
             (p.tint, p.accent, p.accent_text, p.accent)
         } else {
@@ -720,7 +815,14 @@ impl DocPanelUi {
         }
 
         ui.add_space(5.0);
-        ui.add(egui::Label::new(egui::RichText::new("Bookmarked pages are saved with this document.").size(11.5).color(p.muted)).wrap());
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new("Bookmarked pages are saved with this document.")
+                    .size(11.5)
+                    .color(p.muted),
+            )
+            .wrap(),
+        );
 
         // ---- Bookmarks in this book ----
         ui.add_space(8.0);
@@ -730,11 +832,24 @@ impl DocPanelUi {
         heading_with_count(ui, p, "Bookmarks in this book", marks.len());
         ui.add_space(4.0);
         if marks.is_empty() {
-            ui.add(egui::Label::new(egui::RichText::new("No bookmarked pages yet.").size(12.5).color(p.muted)).wrap());
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("No bookmarked pages yet.")
+                        .size(12.5)
+                        .color(p.muted),
+                )
+                .wrap(),
+            );
             ui.add_space(2.0);
             ui.add(
-                egui::Label::new(egui::RichText::new("Use the Bookmark button in the toolbar or the button above.").size(11.5).color(p.muted))
-                    .wrap(),
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Use the Bookmark button in the toolbar or the button above.",
+                    )
+                    .size(11.5)
+                    .color(p.muted),
+                )
+                .wrap(),
             );
             return;
         }
@@ -838,11 +953,16 @@ fn pill_tab(ui: &mut egui::Ui, p: &ThemePalette, tab: PanelTab, selected: bool) 
         (p.card, p.border, p.text)
     };
     let response = ui.add(
-        egui::Button::new(egui::RichText::new(tab.label()).size(12.5).strong().color(fg))
-            .fill(fill)
-            .stroke(egui::Stroke::new(1.0_f32, border))
-            .corner_radius(egui::CornerRadius::same(14))
-            .min_size(egui::vec2(0.0, 27.0)),
+        egui::Button::new(
+            egui::RichText::new(tab.label())
+                .size(12.5)
+                .strong()
+                .color(fg),
+        )
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0_f32, border))
+        .corner_radius(egui::CornerRadius::same(14))
+        .min_size(egui::vec2(0.0, 27.0)),
     );
     if response.has_focus() {
         let ring = if selected { p.on_accent } else { p.accent };
@@ -854,9 +974,16 @@ fn pill_tab(ui: &mut egui::Ui, p: &ThemePalette, tab: PanelTab, selected: bool) 
         );
     } else if response.hovered() {
         let ring = if selected { p.on_accent } else { p.accent };
-        ui.painter().rect_stroke(response.rect, egui::CornerRadius::same(14), egui::Stroke::new(1.0_f32, ring), egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(
+            response.rect,
+            egui::CornerRadius::same(14),
+            egui::Stroke::new(1.0_f32, ring),
+            egui::StrokeKind::Inside,
+        );
     }
-    response.on_hover_text(format!("Show {}", tab.label())).on_hover_cursor(egui::CursorIcon::PointingHand)
+    response
+        .on_hover_text(format!("Show {}", tab.label()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Small borderless button with a drawn hover/focus ring. Used for the
@@ -886,11 +1013,20 @@ fn ghost_button(
         ui.painter().rect_stroke(
             response.rect,
             egui::CornerRadius::same(6),
-            egui::Stroke::new(if response.has_focus() { 1.5_f32 } else { 1.0_f32 }, hover_color),
+            egui::Stroke::new(
+                if response.has_focus() {
+                    1.5_f32
+                } else {
+                    1.0_f32
+                },
+                hover_color,
+            ),
             egui::StrokeKind::Inside,
         );
     }
-    response.on_hover_text(tooltip.into()).on_hover_cursor(egui::CursorIcon::PointingHand)
+    response
+        .on_hover_text(tooltip.into())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Heading on the left, a muted count on the right.
@@ -898,18 +1034,37 @@ fn heading_with_count(ui: &mut egui::Ui, p: &ThemePalette, title: &str, count: u
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(title).size(13.0).strong().color(p.text));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(egui::RichText::new(count.to_string()).size(11.5).color(p.muted))
-                .on_hover_text(format!("{count} in this document"));
+            ui.label(
+                egui::RichText::new(count.to_string())
+                    .size(11.5)
+                    .color(p.muted),
+            )
+            .on_hover_text(format!("{count} in this document"));
         });
     });
 }
 
-fn contents_tab(ui: &mut egui::Ui, toc: &[TocEntry], current_page: usize, p: &ThemePalette, output: &mut DocPanelOutput) {
-    ui.label(egui::RichText::new("Table of contents").size(11.5).color(p.muted));
+fn contents_tab(
+    ui: &mut egui::Ui,
+    toc: &[TocEntry],
+    current_page: usize,
+    p: &ThemePalette,
+    output: &mut DocPanelOutput,
+) {
+    ui.label(
+        egui::RichText::new("Table of contents")
+            .size(11.5)
+            .color(p.muted),
+    );
     if toc.is_empty() {
         ui.add_space(4.0);
         ui.add(
-            egui::Label::new(egui::RichText::new("No table of contents is available for this document.").size(12.5).color(p.muted)).wrap(),
+            egui::Label::new(
+                egui::RichText::new("No table of contents is available for this document.")
+                    .size(12.5)
+                    .color(p.muted),
+            )
+            .wrap(),
         );
         return;
     }
@@ -930,24 +1085,48 @@ fn contents_tab(ui: &mut egui::Ui, toc: &[TocEntry], current_page: usize, p: &Th
 
 /// One clickable table-of-contents row: indented, wrapping title on the left
 /// and the page number in small muted type on the right.
-fn toc_row(ui: &mut egui::Ui, p: &ThemePalette, entry: &TocEntry, selected: bool) -> egui::Response {
+fn toc_row(
+    ui: &mut egui::Ui,
+    p: &ThemePalette,
+    entry: &TocEntry,
+    selected: bool,
+) -> egui::Response {
     let indent = (entry.depth.min(6) as f32) * 13.0;
     let width = ui.available_width().max(0.0);
     let page_number = entry.page.saturating_add(1);
-    let page_galley =
-        ui.painter().layout_no_wrap(page_number.to_string(), egui::FontId::proportional(11.0), if selected { p.accent_text } else { p.muted });
+    let page_galley = ui.painter().layout_no_wrap(
+        page_number.to_string(),
+        egui::FontId::proportional(11.0),
+        if selected { p.accent_text } else { p.muted },
+    );
     let page_size = page_galley.size();
-    let title = if entry.title.trim().is_empty() { "(Untitled)".to_owned() } else { entry.title.clone() };
+    let title = if entry.title.trim().is_empty() {
+        "(Untitled)".to_owned()
+    } else {
+        entry.title.clone()
+    };
     let left = indent + 11.0;
     let right_pad = 8.0;
     let gap = 8.0;
     let title_width = (width - left - right_pad - page_size.x - gap).max(28.0);
     let title_color = if selected { p.accent_text } else { p.text };
-    let title_galley = ui.painter().layout(title.clone(), egui::FontId::proportional(13.0), title_color, title_width);
+    let title_galley = ui.painter().layout(
+        title.clone(),
+        egui::FontId::proportional(13.0),
+        title_color,
+        title_width,
+    );
     let title_size = title_galley.size();
     let row_height = title_size.y.max(page_size.y) + 12.0;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width.max(1.0), row_height), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{title}, page {page_number}")));
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(width.max(1.0), row_height), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            true,
+            format!("{title}, page {page_number}"),
+        )
+    });
 
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();
@@ -966,18 +1145,36 @@ fn toc_row(ui: &mut egui::Ui, p: &ThemePalette, entry: &TocEntry, selected: bool
         // the page number.
         let title_clip = egui::Rect::from_min_max(
             egui::pos2(rect.left(), rect.top()),
-            egui::pos2(rect.right() - right_pad - page_size.x - gap * 0.5, rect.bottom()),
+            egui::pos2(
+                rect.right() - right_pad - page_size.x - gap * 0.5,
+                rect.bottom(),
+            ),
         )
         .intersect(painter.clip_rect());
         let title_pos = egui::pos2(rect.left() + left, rect.center().y - title_size.y * 0.5);
-        painter.with_clip_rect(title_clip).galley(title_pos, title_galley, title_color);
-        let page_pos = egui::pos2(rect.right() - right_pad - page_size.x, rect.center().y - page_size.y * 0.5);
+        painter
+            .with_clip_rect(title_clip)
+            .galley(title_pos, title_galley, title_color);
+        let page_pos = egui::pos2(
+            rect.right() - right_pad - page_size.x,
+            rect.center().y - page_size.y * 0.5,
+        );
         painter.galley(page_pos, page_galley, p.muted);
 
         if response.has_focus() {
-            painter.rect_stroke(rect, radius, egui::Stroke::new(1.5_f32, p.accent), egui::StrokeKind::Inside);
+            painter.rect_stroke(
+                rect,
+                radius,
+                egui::Stroke::new(1.5_f32, p.accent),
+                egui::StrokeKind::Inside,
+            );
         } else if response.hovered() && !selected {
-            painter.rect_stroke(rect, radius, egui::Stroke::new(1.0_f32, p.border), egui::StrokeKind::Inside);
+            painter.rect_stroke(
+                rect,
+                radius,
+                egui::Stroke::new(1.0_f32, p.border),
+                egui::StrokeKind::Inside,
+            );
         }
     }
 
@@ -1011,37 +1208,74 @@ fn preview_text(text: &str, max_chars: usize) -> String {
 
 /// A rounded card for one note in the "all notes" list. The page label and
 /// the preview both jump; "Delete" removes the note.
-fn note_card(ui: &mut egui::Ui, p: &ThemePalette, note_page: usize, text: &str, current: bool) -> RowAction {
+fn note_card(
+    ui: &mut egui::Ui,
+    p: &ThemePalette,
+    note_page: usize,
+    text: &str,
+    current: bool,
+) -> RowAction {
     let mut action = RowAction::default();
     let page_n = note_page.saturating_add(1);
     let preview = preview_text(text, NOTE_PREVIEW_CHARS);
     egui::Frame::NONE
         .fill(p.tint)
-        .stroke(egui::Stroke::new(if current { 1.25_f32 } else { 1.0_f32 }, if current { p.accent } else { p.border }))
+        .stroke(egui::Stroke::new(
+            if current { 1.25_f32 } else { 1.0_f32 },
+            if current { p.accent } else { p.border },
+        ))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(6, 5))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let link = ghost_button(ui, &format!("Page {page_n}"), 12.0, true, p.accent_text, p.accent, format!("Go to page {page_n}"));
+                let link = ghost_button(
+                    ui,
+                    &format!("Page {page_n}"),
+                    12.0,
+                    true,
+                    p.accent_text,
+                    p.accent,
+                    format!("Go to page {page_n}"),
+                );
                 if link.clicked() {
                     action.jump = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let delete = ghost_button(ui, "Delete", 11.5, false, p.muted, p.error, format!("Delete the note on page {page_n}"));
+                    let delete = ghost_button(
+                        ui,
+                        "Delete",
+                        11.5,
+                        false,
+                        p.muted,
+                        p.error,
+                        format!("Delete the note on page {page_n}"),
+                    );
                     if delete.clicked() {
                         action.remove = true;
                     }
                 });
             });
             if !preview.is_empty() {
-                let label = egui::Label::new(egui::RichText::new(preview).size(12.5).color(p.text)).sense(egui::Sense::click()).wrap();
-                let response = ui.add(label).on_hover_text(text.to_owned()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let label = egui::Label::new(egui::RichText::new(preview).size(12.5).color(p.text))
+                    .sense(egui::Sense::click())
+                    .wrap();
+                let response = ui
+                    .add(label)
+                    .on_hover_text(text.to_owned())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if response.hovered() || response.has_focus() {
                     ui.painter().rect_stroke(
                         response.rect.expand(2.0),
                         egui::CornerRadius::same(4),
-                        egui::Stroke::new(if response.has_focus() { 1.5_f32 } else { 1.0_f32 }, p.accent),
+                        egui::Stroke::new(
+                            if response.has_focus() {
+                                1.5_f32
+                            } else {
+                                1.0_f32
+                            },
+                            p.accent,
+                        ),
                         egui::StrokeKind::Inside,
                     );
                 }
@@ -1054,25 +1288,49 @@ fn note_card(ui: &mut egui::Ui, p: &ThemePalette, note_page: usize, text: &str, 
 }
 
 /// A rounded row for one bookmark, with an optional note snippet.
-fn bookmark_row(ui: &mut egui::Ui, p: &ThemePalette, mark_page: usize, note: &str, current: bool) -> RowAction {
+fn bookmark_row(
+    ui: &mut egui::Ui,
+    p: &ThemePalette,
+    mark_page: usize,
+    note: &str,
+    current: bool,
+) -> RowAction {
     let mut action = RowAction::default();
     let page_n = mark_page.saturating_add(1);
     let snippet = preview_text(note, BOOKMARK_PREVIEW_CHARS);
     egui::Frame::NONE
         .fill(p.tint)
-        .stroke(egui::Stroke::new(if current { 1.25_f32 } else { 1.0_f32 }, if current { p.accent } else { p.border }))
+        .stroke(egui::Stroke::new(
+            if current { 1.25_f32 } else { 1.0_f32 },
+            if current { p.accent } else { p.border },
+        ))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(6, 4))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                let link = ghost_button(ui, &format!("Page {page_n}"), 12.5, true, p.accent_text, p.accent, format!("Go to page {page_n}"));
+                let link = ghost_button(
+                    ui,
+                    &format!("Page {page_n}"),
+                    12.5,
+                    true,
+                    p.accent_text,
+                    p.accent,
+                    format!("Go to page {page_n}"),
+                );
                 if link.clicked() {
                     action.jump = true;
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let remove =
-                        ghost_button(ui, "Remove", 11.5, false, p.muted, p.error, format!("Remove the bookmark on page {page_n}"));
+                    let remove = ghost_button(
+                        ui,
+                        "Remove",
+                        11.5,
+                        false,
+                        p.muted,
+                        p.error,
+                        format!("Remove the bookmark on page {page_n}"),
+                    );
                     if remove.clicked() {
                         action.remove = true;
                     }
@@ -1080,13 +1338,26 @@ fn bookmark_row(ui: &mut egui::Ui, p: &ThemePalette, mark_page: usize, note: &st
             });
             if !snippet.is_empty() {
                 let tip = format!("Go to page {page_n}\n\n{note}");
-                let label = egui::Label::new(egui::RichText::new(snippet).size(12.0).color(p.muted)).sense(egui::Sense::click()).wrap();
-                let response = ui.add(label).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let label =
+                    egui::Label::new(egui::RichText::new(snippet).size(12.0).color(p.muted))
+                        .sense(egui::Sense::click())
+                        .wrap();
+                let response = ui
+                    .add(label)
+                    .on_hover_text(tip)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if response.hovered() || response.has_focus() {
                     ui.painter().rect_stroke(
                         response.rect.expand(2.0),
                         egui::CornerRadius::same(4),
-                        egui::Stroke::new(if response.has_focus() { 1.5_f32 } else { 1.0_f32 }, p.accent),
+                        egui::Stroke::new(
+                            if response.has_focus() {
+                                1.5_f32
+                            } else {
+                                1.0_f32
+                            },
+                            p.accent,
+                        ),
                         egui::StrokeKind::Inside,
                     );
                 }
@@ -1116,8 +1387,14 @@ mod tests {
     impl TempDir {
         fn new(tag: &str) -> Self {
             let unique = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-            let path = std::env::temp_dir().join(format!("ketab-docpanel-{tag}-{}-{unique}-{nanos}", std::process::id()));
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let path = std::env::temp_dir().join(format!(
+                "ketab-docpanel-{tag}-{}-{unique}-{nanos}",
+                std::process::id()
+            ));
             fs::create_dir_all(&path).expect("create temp dir");
             Self { path }
         }
@@ -1139,21 +1416,39 @@ mod tests {
 
     fn sans_context() -> MarkContext {
         MarkContext::new(
-            Some(SavedTypography { family: "sans".into(), size: 38.0, line_spacing: 1.8, letter_spacing: 0.6, paragraph_spacing: 10.0 }),
+            Some(SavedTypography {
+                family: "sans".into(),
+                size: 38.0,
+                line_spacing: 1.8,
+                letter_spacing: 0.6,
+                paragraph_spacing: 10.0,
+            }),
             Some("epub:v1:anchor:note-42".into()),
         )
     }
 
     fn other_context() -> MarkContext {
         MarkContext::new(
-            Some(SavedTypography { family: "mono".into(), size: 24.0, line_spacing: 1.6, letter_spacing: 0.0, paragraph_spacing: 6.0 }),
+            Some(SavedTypography {
+                family: "mono".into(),
+                size: 24.0,
+                line_spacing: 1.6,
+                letter_spacing: 0.0,
+                paragraph_spacing: 6.0,
+            }),
             Some("epub:v1:anchor:other-7".into()),
         )
     }
 
     fn bookmark_context() -> MarkContext {
         MarkContext::new(
-            Some(SavedTypography { family: "custom:vazir".into(), size: 44.0, line_spacing: 2.0, letter_spacing: 1.25, paragraph_spacing: 14.0 }),
+            Some(SavedTypography {
+                family: "custom:vazir".into(),
+                size: 44.0,
+                line_spacing: 2.0,
+                letter_spacing: 1.25,
+                paragraph_spacing: 14.0,
+            }),
             Some("epub:v1:anchor:bookmark-9".into()),
         )
     }
@@ -1184,7 +1479,17 @@ mod tests {
         page_count: usize,
         colors: &ThemeColors,
     ) -> DocPanelOutput {
-        frame_with_context(ctx, panel, store, key, toc, page, page_count, colors, &MarkContext::default())
+        frame_with_context(
+            ctx,
+            panel,
+            store,
+            key,
+            toc,
+            page,
+            page_count,
+            colors,
+            &MarkContext::default(),
+        )
     }
 
     /// Like [`frame`], but hands `context` to [`DocPanelUi::show`] as the
@@ -1201,7 +1506,9 @@ mod tests {
         colors: &ThemeColors,
         context: &MarkContext,
     ) -> DocPanelOutput {
-        frame_on_with(ctx, panel, store, key, toc, page, page_count, colors, 900.0, 700.0, context)
+        frame_on_with(
+            ctx, panel, store, key, toc, page, page_count, colors, 900.0, 700.0, context,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1217,7 +1524,19 @@ mod tests {
         width: f32,
         height: f32,
     ) -> DocPanelOutput {
-        frame_on_with(ctx, panel, store, key, toc, page, page_count, colors, width, height, &MarkContext::default())
+        frame_on_with(
+            ctx,
+            panel,
+            store,
+            key,
+            toc,
+            page,
+            page_count,
+            colors,
+            width,
+            height,
+            &MarkContext::default(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1235,7 +1554,10 @@ mod tests {
         context: &MarkContext,
     ) -> DocPanelOutput {
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width, height),
+            )),
             ..Default::default()
         };
         let mut out = DocPanelOutput::default();
@@ -1261,7 +1583,10 @@ mod tests {
         events: Vec<egui::Event>,
     ) -> (DocPanelOutput, egui::FullOutput) {
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(900.0, 700.0),
+            )),
             events,
             ..Default::default()
         };
@@ -1277,7 +1602,9 @@ mod tests {
     fn text_centers(full: &egui::FullOutput, label: &str) -> Vec<egui::Pos2> {
         fn visit(shape: &egui::Shape, label: &str, centers: &mut Vec<egui::Pos2>) {
             match shape {
-                egui::Shape::Text(text) if text.galley.job.text == label => centers.push(text.visual_bounding_rect().center()),
+                egui::Shape::Text(text) if text.galley.job.text == label => {
+                    centers.push(text.visual_bounding_rect().center())
+                }
                 egui::Shape::Vec(shapes) => {
                     for shape in shapes {
                         visit(shape, label, centers);
@@ -1310,29 +1637,79 @@ mod tests {
         context: &MarkContext,
         label: &str,
     ) -> DocPanelOutput {
-        let (_, full) = frame_raw(ctx, panel, store, key, toc, page, page_count, colors, context, Vec::new());
+        let (_, full) = frame_raw(
+            ctx,
+            panel,
+            store,
+            key,
+            toc,
+            page,
+            page_count,
+            colors,
+            context,
+            Vec::new(),
+        );
         let centers = text_centers(&full, label);
         let pos = *centers
             .iter()
             .max_by(|a, b| a.y.total_cmp(&b.y))
             .unwrap_or_else(|| panic!("no visible text {label:?} was painted by the panel"));
-        let (out, _) = frame_raw(ctx, panel, store, key, toc, page, page_count, colors, context, vec![egui::Event::PointerMoved(pos)]);
-        assert!(out.jump.is_none(), "hovering {label:?} must not request a jump");
+        let (out, _) = frame_raw(
+            ctx,
+            panel,
+            store,
+            key,
+            toc,
+            page,
+            page_count,
+            colors,
+            context,
+            vec![egui::Event::PointerMoved(pos)],
+        );
+        assert!(
+            out.jump.is_none(),
+            "hovering {label:?} must not request a jump"
+        );
         let button = egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed: true,
             modifiers: egui::Modifiers::NONE,
         };
-        let (out, _) = frame_raw(ctx, panel, store, key, toc, page, page_count, colors, context, vec![button]);
-        assert!(out.jump.is_none(), "pressing {label:?} must not request a jump before release");
+        let (out, _) = frame_raw(
+            ctx,
+            panel,
+            store,
+            key,
+            toc,
+            page,
+            page_count,
+            colors,
+            context,
+            vec![button],
+        );
+        assert!(
+            out.jump.is_none(),
+            "pressing {label:?} must not request a jump before release"
+        );
         let button = egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed: false,
             modifiers: egui::Modifiers::NONE,
         };
-        let (out, _) = frame_raw(ctx, panel, store, key, toc, page, page_count, colors, context, vec![button]);
+        let (out, _) = frame_raw(
+            ctx,
+            panel,
+            store,
+            key,
+            toc,
+            page,
+            page_count,
+            colors,
+            context,
+            vec![button],
+        );
         out
     }
 
@@ -1347,7 +1724,13 @@ mod tests {
         assert!(panel.draft.is_empty());
         assert!(!panel.dirty);
         assert!(panel.save_error.is_none());
-        assert_eq!(DocPanelOutput::default(), DocPanelOutput { jump_to: None, jump: None });
+        assert_eq!(
+            DocPanelOutput::default(),
+            DocPanelOutput {
+                jump_to: None,
+                jump: None
+            }
+        );
         let from_default = DocPanelUi::default();
         assert!(!from_default.open);
         assert_eq!(from_default.active, PanelTab::Contents);
@@ -1384,7 +1767,12 @@ mod tests {
         let toc = sample_toc();
         let ctx = egui::Context::default();
 
-        for preset in [ThemePreset::Day, ThemePreset::Night, ThemePreset::LightSepia, ThemePreset::DarkSepia] {
+        for preset in [
+            ThemePreset::Day,
+            ThemePreset::Night,
+            ThemePreset::LightSepia,
+            ThemePreset::DarkSepia,
+        ] {
             let colors = ThemeColors::preset(preset);
             let mut panel = DocPanelUi::new();
 
@@ -1398,7 +1786,10 @@ mod tests {
                 assert!(panel.open);
                 for _ in 0..3 {
                     let out = frame(&ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors);
-                    assert_eq!(out.jump_to, None, "{tab:?} on {preset:?} must not jump without a click");
+                    assert_eq!(
+                        out.jump_to, None,
+                        "{tab:?} on {preset:?} must not jump without a click"
+                    );
                     assert!(panel.open);
                     assert_eq!(panel.active, tab);
                 }
@@ -1417,9 +1808,18 @@ mod tests {
         let dir = TempDir::new("populated");
         let mut store = store_in(&dir);
         let key = "populated/book.pdf";
-        let long_note = format!("{} {} {}", "A very long note that keeps going. ".repeat(12), "Unicode: کتاب سلام — note.", "é".repeat(120));
+        let long_note = format!(
+            "{} {} {}",
+            "A very long note that keeps going. ".repeat(12),
+            "Unicode: کتاب سلام — note.",
+            "é".repeat(120)
+        );
         assert!(store.set_note(key, 0, &long_note));
-        assert!(store.set_note(key, 2, "Short note on the third page.\nSecond line\twith   spacing."));
+        assert!(store.set_note(
+            key,
+            2,
+            "Short note on the third page.\nSecond line\twith   spacing."
+        ));
         assert!(store.set_note(key, 3, "Note on the last page."));
         assert!(store.toggle_bookmark(key, 2));
         assert!(store.toggle_bookmark(key, 0));
@@ -1427,7 +1827,12 @@ mod tests {
         let toc = sample_toc();
         let ctx = egui::Context::default();
 
-        for preset in [ThemePreset::Day, ThemePreset::Night, ThemePreset::LightSepia, ThemePreset::DarkSepia] {
+        for preset in [
+            ThemePreset::Day,
+            ThemePreset::Night,
+            ThemePreset::LightSepia,
+            ThemePreset::DarkSepia,
+        ] {
             let colors = ThemeColors::preset(preset);
             let mut panel = DocPanelUi::new();
             for tab in [PanelTab::Contents, PanelTab::Notes, PanelTab::Bookmarks] {
@@ -1442,7 +1847,9 @@ mod tests {
                     assert_eq!(out.jump_to, None);
                 }
                 // Tiny viewport: content must still lay out without panicking.
-                let out = frame_on(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, 260.0, 380.0);
+                let out = frame_on(
+                    &ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, 260.0, 380.0,
+                );
                 assert_eq!(out.jump_to, None);
                 panel.toggle_tab(tab);
                 assert!(!panel.open);
@@ -1454,8 +1861,23 @@ mod tests {
         let mut panel = DocPanelUi::new();
         for tab in [PanelTab::Contents, PanelTab::Notes, PanelTab::Bookmarks] {
             panel.toggle_tab(tab);
-            for (page, count) in [(999usize, 4usize), (4, 4), (0, 0), (usize::MAX, 0), (usize::MAX, usize::MAX)] {
-                let out = frame(&ctx, &mut panel, &mut store, key, &toc, page, count, &ThemeColors::preset(ThemePreset::Night));
+            for (page, count) in [
+                (999usize, 4usize),
+                (4, 4),
+                (0, 0),
+                (usize::MAX, 0),
+                (usize::MAX, usize::MAX),
+            ] {
+                let out = frame(
+                    &ctx,
+                    &mut panel,
+                    &mut store,
+                    key,
+                    &toc,
+                    page,
+                    count,
+                    &ThemeColors::preset(ThemePreset::Night),
+                );
                 assert_eq!(out.jump_to, None);
             }
             panel.toggle_tab(tab);
@@ -1463,7 +1885,10 @@ mod tests {
         }
         // No edits were made by rendering, so the display-only mutations were
         // never written and the original in-memory values remain intact.
-        assert_eq!(store.note(key, 2), "Short note on the third page.\nSecond line\twith   spacing.");
+        assert_eq!(
+            store.note(key, 2),
+            "Short note on the third page.\nSecond line\twith   spacing."
+        );
         assert_eq!(store.note_count(key), 3);
         assert_eq!(store.bookmarks(key), vec![0, 2, 3]);
         assert!(!dir.file("annotations.json").exists());
@@ -1549,7 +1974,11 @@ mod tests {
         let exact = "  My note survives exactly.  \nSecond line\n";
         panel.draft = exact.to_owned();
         panel.on_draft_changed(&mut store, key, 0);
-        assert_eq!(store.note(key, 0), exact, "edits are mirrored into the store immediately");
+        assert_eq!(
+            store.note(key, 0),
+            exact,
+            "edits are mirrored into the store immediately"
+        );
         assert!(panel.dirty);
         assert!(panel.last_edit.is_some());
         assert!(panel.mirror.is_some());
@@ -1558,7 +1987,10 @@ mod tests {
         let out = frame(&ctx, &mut panel, &mut store, key, &toc, 0, 3, &colors);
         assert_eq!(out.jump_to, None);
         assert!(panel.dirty);
-        assert!(!path.exists(), "autosave must wait for the debounce interval");
+        assert!(
+            !path.exists(),
+            "autosave must wait for the debounce interval"
+        );
 
         // Simulate the debounce timer elapsing; the next frame writes to disk.
         panel.last_edit = Some(Instant::now() - AUTOSAVE_DELAY - Duration::from_millis(100));
@@ -1569,7 +2001,11 @@ mod tests {
         assert!(panel.mirror.is_none());
         assert!(path.is_file());
         let on_disk = AnnotationStore::load_from(&path);
-        assert_eq!(on_disk.note(key, 0), exact, "exact user text survives the round trip to disk");
+        assert_eq!(
+            on_disk.note(key, 0),
+            exact,
+            "exact user text survives the round trip to disk"
+        );
         assert_eq!(on_disk, store);
 
         // A whitespace-only draft removes the note and autosaves the removal.
@@ -1593,7 +2029,10 @@ mod tests {
         panel.last_edit = Some(Instant::now() - AUTOSAVE_DELAY - Duration::from_millis(100));
         let _ = frame(&ctx, &mut panel, &mut store, key, &toc, 0, 3, &colors);
         assert!(!panel.dirty);
-        assert_eq!(AnnotationStore::load_from(&path).note(key, 0), "Second thought");
+        assert_eq!(
+            AnnotationStore::load_from(&path).note(key, 0),
+            "Second thought"
+        );
     }
 
     #[test]
@@ -1620,12 +2059,30 @@ mod tests {
         // Switch page before the debounce fires.
         let out = frame(&ctx, &mut panel, &mut store, key, &toc, 1, 3, &colors);
         assert_eq!(out.jump_to, None);
-        assert!(!panel.dirty, "changing page flushes the pending save of the previous page");
-        assert_eq!(panel.draft, "Page two's own note", "the new page loads its own note into the editor");
-        assert_eq!(store.note(key, 0), "Draft on page one", "old draft stayed on its own page");
-        assert_eq!(store.note(key, 1), "Page two's own note", "old draft was not written to the new page");
+        assert!(
+            !panel.dirty,
+            "changing page flushes the pending save of the previous page"
+        );
+        assert_eq!(
+            panel.draft, "Page two's own note",
+            "the new page loads its own note into the editor"
+        );
+        assert_eq!(
+            store.note(key, 0),
+            "Draft on page one",
+            "old draft stayed on its own page"
+        );
+        assert_eq!(
+            store.note(key, 1),
+            "Page two's own note",
+            "old draft was not written to the new page"
+        );
         let on_disk = AnnotationStore::load_from(&path);
-        assert_eq!(on_disk.note(key, 0), "Draft on page one", "previous page was flushed to disk");
+        assert_eq!(
+            on_disk.note(key, 0),
+            "Draft on page one",
+            "previous page was flushed to disk"
+        );
         assert_eq!(on_disk.note(key, 1), "Page two's own note");
         assert!(panel.save_error.is_none());
 
@@ -1643,11 +2100,23 @@ mod tests {
         // copies the draft into the other document.
         panel.draft = "Only for paged-book".to_owned();
         panel.on_draft_changed(&mut store, key, 1);
-        let _ = frame(&ctx, &mut panel, &mut store, "another-book", &toc, 1, 3, &colors);
+        let _ = frame(
+            &ctx,
+            &mut panel,
+            &mut store,
+            "another-book",
+            &toc,
+            1,
+            3,
+            &colors,
+        );
         assert_eq!(panel.draft, "");
         assert_eq!(store.note("another-book", 1), "");
         assert_eq!(store.note(key, 1), "Only for paged-book");
-        assert_eq!(AnnotationStore::load_from(&path).note(key, 1), "Only for paged-book");
+        assert_eq!(
+            AnnotationStore::load_from(&path).note(key, 1),
+            "Only for paged-book"
+        );
     }
 
     #[test]
@@ -1676,7 +2145,10 @@ mod tests {
         assert!(panel.save_error.is_none());
         assert!(panel.mirror.is_none());
         assert!(path.is_file());
-        assert_eq!(AnnotationStore::load_from(&path).note(key, 0), "typed just before closing");
+        assert_eq!(
+            AnnotationStore::load_from(&path).note(key, 0),
+            "typed just before closing"
+        );
 
         // The closed panel draws nothing, returns no jump and keeps the draft.
         let out = frame(&ctx, &mut panel, &mut store, key, &toc, 0, 2, &colors);
@@ -1696,7 +2168,10 @@ mod tests {
         // Closing and immediately flushing again is a harmless no-op.
         panel.flush(&mut store);
         assert!(!panel.dirty);
-        assert_eq!(AnnotationStore::load_from(&path).note(key, 0), "typed just before closing");
+        assert_eq!(
+            AnnotationStore::load_from(&path).note(key, 0),
+            "typed just before closing"
+        );
     }
 
     #[test]
@@ -1721,9 +2196,19 @@ mod tests {
         let out = frame(&ctx, &mut panel, &mut store, key, &toc, 0, 2, &colors);
         assert_eq!(out.jump_to, None);
         assert!(panel.dirty, "a failed save stays dirty for retry");
-        assert!(panel.save_error.is_some(), "the failure is surfaced for the UI");
-        assert!(panel.mirror.is_some(), "the mirrored snapshot is refreshed on failure");
-        assert_eq!(store.note(key, 0), "must not be lost", "the edit stays in memory");
+        assert!(
+            panel.save_error.is_some(),
+            "the failure is surfaced for the UI"
+        );
+        assert!(
+            panel.mirror.is_some(),
+            "the mirrored snapshot is refreshed on failure"
+        );
+        assert_eq!(
+            store.note(key, 0),
+            "must not be lost",
+            "the edit stays in memory"
+        );
         assert_eq!(panel.draft, "must not be lost");
 
         // Further frames still render and keep reporting the error.
@@ -1788,19 +2273,31 @@ mod tests {
         assert!(panel.dirty);
         assert!(store.set_note(key, 0, "Changed behind our back"));
         let _ = frame(&ctx, &mut panel, &mut store, key, &toc, 0, 2, &colors);
-        assert_eq!(panel.draft, "Local edit in progress", "a pending draft is never overwritten");
+        assert_eq!(
+            panel.draft, "Local edit in progress",
+            "a pending draft is never overwritten"
+        );
         assert_eq!(store.note(key, 0), "Local edit in progress");
         panel.flush(&mut store);
-        assert_eq!(AnnotationStore::load_from(&path).note(key, 0), "Local edit in progress");
+        assert_eq!(
+            AnnotationStore::load_from(&path).note(key, 0),
+            "Local edit in progress"
+        );
 
         // Typing only spaces into an empty page is not treated as stale.
         let _ = frame(&ctx, &mut panel, &mut store, key, &toc, 1, 2, &colors);
         assert!(panel.draft.is_empty());
         panel.draft = "   ".to_owned();
         panel.on_draft_changed(&mut store, key, 1);
-        assert!(!panel.dirty, "typing only spaces does not create a stored note or a pending save");
+        assert!(
+            !panel.dirty,
+            "typing only spaces does not create a stored note or a pending save"
+        );
         let _ = frame(&ctx, &mut panel, &mut store, key, &toc, 1, 2, &colors);
-        assert_eq!(panel.draft, "   ", "whitespace being typed is not erased by a clean resync");
+        assert_eq!(
+            panel.draft, "   ",
+            "whitespace being typed is not erased by a clean resync"
+        );
         assert_eq!(store.note(key, 1), "");
     }
 
@@ -1829,7 +2326,10 @@ mod tests {
         assert!(!panel.toggle_current_bookmark(&mut store, key, 2));
         assert!(!store.is_bookmarked(key, 2));
         assert!(store.bookmarks(key).is_empty());
-        assert_eq!(AnnotationStore::load_from(&path).bookmarks(key), Vec::<usize>::new());
+        assert_eq!(
+            AnnotationStore::load_from(&path).bookmarks(key),
+            Vec::<usize>::new()
+        );
 
         // Bookmarks on other pages, then remove one through the list action.
         store.set_bookmark(key, 0, true);
@@ -1854,17 +2354,26 @@ mod tests {
 
         panel.remove_note(&mut store, key, 2, 2);
         assert_eq!(store.note(key, 2), "");
-        assert!(panel.draft.is_empty(), "deleting the current page's note clears the editor draft");
+        assert!(
+            panel.draft.is_empty(),
+            "deleting the current page's note clears the editor draft"
+        );
         assert!(!panel.dirty);
         assert!(panel.save_error.is_none());
-        assert_eq!(AnnotationStore::load_from(&path).notes(key), vec![(0, "first page note".to_string())]);
+        assert_eq!(
+            AnnotationStore::load_from(&path).notes(key),
+            vec![(0, "first page note".to_string())]
+        );
 
         // Removing another page's note keeps the live draft (and saves it too).
         panel.draft = "Keep editing page three".to_owned();
         panel.on_draft_changed(&mut store, key, 2);
         panel.remove_note(&mut store, key, 2, 0);
         assert_eq!(panel.draft, "Keep editing page three");
-        assert_eq!(AnnotationStore::load_from(&path).notes(key), vec![(2, "Keep editing page three".to_string())]);
+        assert_eq!(
+            AnnotationStore::load_from(&path).notes(key),
+            vec![(2, "Keep editing page three".to_string())]
+        );
         assert!(!panel.dirty);
 
         // Deleting a page that has no stored note is a harmless no-op.
@@ -1883,7 +2392,11 @@ mod tests {
         assert_eq!(preview_text("", 80), "");
         assert_eq!(preview_text("   \n\t ", 80), "");
         let exact_80 = "a".repeat(80);
-        assert_eq!(preview_text(&exact_80, 80), exact_80, "text at the limit is not truncated");
+        assert_eq!(
+            preview_text(&exact_80, 80),
+            exact_80,
+            "text at the limit is not truncated"
+        );
         let long_ascii = format!("{}  \n  {}", "x".repeat(70), "y".repeat(30));
         let preview = preview_text(&long_ascii, 80);
         assert_eq!(preview.chars().count(), 80);
@@ -1918,21 +2431,64 @@ mod tests {
             let (la, lb) = (relative_luminance(a), relative_luminance(b));
             (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
         }
-        for preset in [ThemePreset::Day, ThemePreset::Night, ThemePreset::LightSepia, ThemePreset::DarkSepia] {
+        for preset in [
+            ThemePreset::Day,
+            ThemePreset::Night,
+            ThemePreset::LightSepia,
+            ThemePreset::DarkSepia,
+        ] {
             let p = ThemePalette::from_theme(&ThemeColors::preset(preset));
-            assert!(contrast(p.text, p.chrome) >= 7.0, "{preset:?} body text on chrome: {}", contrast(p.text, p.chrome));
-            assert!(contrast(p.text, p.card) >= 7.0, "{preset:?} body text on card: {}", contrast(p.text, p.card));
-            assert!(contrast(p.muted, p.chrome) >= 4.5, "{preset:?} muted text on chrome: {}", contrast(p.muted, p.chrome));
-            assert!(contrast(p.muted, p.card) >= 4.5, "{preset:?} muted text on card: {}", contrast(p.muted, p.card));
-            assert!(contrast(p.accent_text, p.tint) >= 4.5, "{preset:?} accent text on tint: {}", contrast(p.accent_text, p.tint));
-            assert!(contrast(p.accent_text, p.card) >= 4.5, "{preset:?} accent text on card: {}", contrast(p.accent_text, p.card));
-            assert!(contrast(p.on_accent, p.accent) >= 4.5, "{preset:?} active tab label on accent: {}", contrast(p.on_accent, p.accent));
-            assert!(contrast(p.error, p.chrome) >= 4.5, "{preset:?} error text on chrome: {}", contrast(p.error, p.chrome));
+            assert!(
+                contrast(p.text, p.chrome) >= 7.0,
+                "{preset:?} body text on chrome: {}",
+                contrast(p.text, p.chrome)
+            );
+            assert!(
+                contrast(p.text, p.card) >= 7.0,
+                "{preset:?} body text on card: {}",
+                contrast(p.text, p.card)
+            );
+            assert!(
+                contrast(p.muted, p.chrome) >= 4.5,
+                "{preset:?} muted text on chrome: {}",
+                contrast(p.muted, p.chrome)
+            );
+            assert!(
+                contrast(p.muted, p.card) >= 4.5,
+                "{preset:?} muted text on card: {}",
+                contrast(p.muted, p.card)
+            );
+            assert!(
+                contrast(p.accent_text, p.tint) >= 4.5,
+                "{preset:?} accent text on tint: {}",
+                contrast(p.accent_text, p.tint)
+            );
+            assert!(
+                contrast(p.accent_text, p.card) >= 4.5,
+                "{preset:?} accent text on card: {}",
+                contrast(p.accent_text, p.card)
+            );
+            assert!(
+                contrast(p.on_accent, p.accent) >= 4.5,
+                "{preset:?} active tab label on accent: {}",
+                contrast(p.on_accent, p.accent)
+            );
+            assert!(
+                contrast(p.error, p.chrome) >= 4.5,
+                "{preset:?} error text on chrome: {}",
+                contrast(p.error, p.chrome)
+            );
             // Every theme picks the expected side for active-tab text.
             if luma(ThemeColors::preset(preset).accent) > 0.55 {
-                assert!(relative_luminance(p.on_accent) < 0.1, "{preset:?} should use dark text on a light accent");
+                assert!(
+                    relative_luminance(p.on_accent) < 0.1,
+                    "{preset:?} should use dark text on a light accent"
+                );
             } else {
-                assert!(relative_luminance(p.on_accent) > 0.7, "{preset:?} should use light text on a dark accent");
+                assert!(
+                    relative_luminance(p.on_accent) > 0.7,
+                    "{preset:?} should use light text on a dark accent"
+                );
             }
         }
     }
@@ -1952,7 +2508,9 @@ mod tests {
         let second = bookmark_context();
 
         // Merely viewing an empty page stores nothing and returns no jump.
-        let out = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &first);
+        let out = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &first,
+        );
         assert_eq!(out, DocPanelOutput::default());
         assert!(panel.draft.is_empty());
         assert!(!panel.dirty);
@@ -1966,12 +2524,21 @@ mod tests {
         assert!(panel.dirty);
         assert_eq!(store.note(key, 1), "Remember this passage");
         assert_eq!(store.note_context(key, 1), Some(&first));
-        assert_eq!(panel.mirror.as_ref().and_then(|mirror| mirror.note_context(key, 1)), Some(&first), "autosave mirror carries the context");
+        assert_eq!(
+            panel
+                .mirror
+                .as_ref()
+                .and_then(|mirror| mirror.note_context(key, 1)),
+            Some(&first),
+            "autosave mirror carries the context"
+        );
         assert!(!path.exists(), "the write is still debounced");
 
         // Debounce elapses: text and context are written to disk together.
         panel.last_edit = Some(Instant::now() - AUTOSAVE_DELAY - Duration::from_millis(100));
-        let out = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &first);
+        let out = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &first,
+        );
         assert_eq!(out, DocPanelOutput::default());
         assert!(!panel.dirty);
         assert!(panel.mirror.is_none());
@@ -1982,14 +2549,26 @@ mod tests {
 
         // Merely viewing/flushing the note under other settings never rewrites
         // the context it was saved with.
-        let clean = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &second);
+        let clean = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &second,
+        );
         assert_eq!(clean, DocPanelOutput::default());
         assert!(!panel.dirty);
-        assert_eq!(panel.mark_context, second, "the panel tracks the latest current context");
+        assert_eq!(
+            panel.mark_context, second,
+            "the panel tracks the latest current context"
+        );
         panel.flush(&mut store);
         assert!(!panel.dirty);
-        assert_eq!(store.note_context(key, 1), Some(&first), "flush of an untouched note keeps its saved context");
-        assert_eq!(AnnotationStore::load_from(&path).note_context(key, 1), Some(&first));
+        assert_eq!(
+            store.note_context(key, 1),
+            Some(&first),
+            "flush of an untouched note keeps its saved context"
+        );
+        assert_eq!(
+            AnnotationStore::load_from(&path).note_context(key, 1),
+            Some(&first)
+        );
 
         // A real edit refreshes the context to the settings under which the
         // edit is made, and the refreshed context reaches the autosave mirror,
@@ -1998,12 +2577,23 @@ mod tests {
         panel.on_draft_changed(&mut store, key, 1);
         assert!(panel.dirty);
         assert_eq!(store.note_context(key, 1), Some(&second));
-        assert_eq!(panel.mirror.as_ref().and_then(|mirror| mirror.note_context(key, 1)), Some(&second));
+        assert_eq!(
+            panel
+                .mirror
+                .as_ref()
+                .and_then(|mirror| mirror.note_context(key, 1)),
+            Some(&second)
+        );
         panel.last_edit = Some(Instant::now() - AUTOSAVE_DELAY - Duration::from_millis(100));
-        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &second);
+        let _ = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &second,
+        );
         assert!(!panel.dirty);
         let on_disk = AnnotationStore::load_from(&path);
-        assert_eq!(on_disk.note(key, 1), "Remember this passage, edited under new type");
+        assert_eq!(
+            on_disk.note(key, 1),
+            "Remember this passage, edited under new type"
+        );
         assert_eq!(on_disk.note_context(key, 1), Some(&second));
         assert_eq!(on_disk, store);
 
@@ -2013,14 +2603,25 @@ mod tests {
         assert!(panel.dirty);
         assert_eq!(store.note(key, 1), "");
         assert!(store.note_context(key, 1).is_none());
-        assert_eq!(panel.mirror.as_ref().and_then(|mirror| mirror.note_context(key, 1)), None);
+        assert_eq!(
+            panel
+                .mirror
+                .as_ref()
+                .and_then(|mirror| mirror.note_context(key, 1)),
+            None
+        );
         panel.last_edit = Some(Instant::now() - AUTOSAVE_DELAY - Duration::from_millis(100));
-        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &second);
+        let _ = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &second,
+        );
         assert!(!panel.dirty);
         let on_disk = AnnotationStore::load_from(&path);
         assert_eq!(on_disk.note(key, 1), "");
         assert!(on_disk.note_context(key, 1).is_none());
-        assert!(on_disk.doc(key).is_none(), "the note and its context were the document's only content");
+        assert!(
+            on_disk.doc(key).is_none(),
+            "the note and its context were the document's only content"
+        );
     }
 
     #[test]
@@ -2039,17 +2640,24 @@ mod tests {
         assert!(store.set_note(key, 1, "Legacy note"));
         let mut panel = DocPanelUi::new();
         panel.toggle_tab(PanelTab::Notes);
-        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &current);
+        let _ = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 1, 4, &colors, &current,
+        );
         assert_eq!(panel.draft, "Legacy note");
         panel.flush(&mut store);
         assert!(!panel.dirty);
-        assert!(store.note_context(key, 1).is_none(), "flushing an untouched legacy note must not bind it to current settings");
+        assert!(
+            store.note_context(key, 1).is_none(),
+            "flushing an untouched legacy note must not bind it to current settings"
+        );
         assert!(!path.exists(), "nothing changed, so nothing was saved");
 
         // The same holds for a note saved under different typography.
         let old = other_context();
         assert!(store.set_note_with_context(key, 2, "Styled note", &old));
-        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current);
+        let _ = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current,
+        );
         assert_eq!(panel.draft, "Styled note");
         panel.flush(&mut store);
         assert_eq!(store.note_context(key, 2), Some(&old));
@@ -2057,7 +2665,9 @@ mod tests {
 
         // A changed draft that was not mirrored through on_draft_changed is
         // committed by flush together with the current context.
-        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 3, 4, &colors, &current);
+        let _ = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 3, 4, &colors, &current,
+        );
         assert_eq!(panel.draft, "");
         panel.draft = "Typed without the change hook".to_owned();
         panel.flush(&mut store);
@@ -2073,7 +2683,9 @@ mod tests {
 
         // Flushing the legacy note again after its context was saved never
         // attaches the current context retroactively.
-        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current);
+        let _ = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current,
+        );
         panel.flush(&mut store);
         assert_eq!(store.note_context(key, 2), Some(&old));
     }
@@ -2090,7 +2702,9 @@ mod tests {
         let current = sans_context();
         let mut panel = DocPanelUi::new();
         panel.toggle_tab(PanelTab::Notes);
-        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 3, &colors, &current);
+        let _ = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 1, 3, &colors, &current,
+        );
         panel.draft = "Local edit in progress".to_owned();
         panel.on_draft_changed(&mut store, key, 1);
         assert!(panel.dirty);
@@ -2103,7 +2717,9 @@ mod tests {
 
         // The pending draft wins and is mirrored back with its context.
         panel.last_edit = Some(Instant::now());
-        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 3, &colors, &current);
+        let _ = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 1, 3, &colors, &current,
+        );
         assert!(panel.dirty);
         assert_eq!(panel.draft, "Local edit in progress");
         assert_eq!(store.note(key, 1), "Local edit in progress");
@@ -2127,12 +2743,20 @@ mod tests {
         let current = sans_context();
         let mut panel = DocPanelUi::new();
         panel.toggle_tab(PanelTab::Notes);
-        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 0, 2, &colors, &current);
+        let _ = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 0, 2, &colors, &current,
+        );
 
         panel.draft = "typed then closed from the top bar".to_owned();
         panel.on_draft_changed(&mut store, key, 0);
         assert!(panel.dirty && panel.mirror.is_some());
-        assert_eq!(panel.mirror.as_ref().and_then(|mirror| mirror.note_context(key, 0)), Some(&current));
+        assert_eq!(
+            panel
+                .mirror
+                .as_ref()
+                .and_then(|mirror| mirror.note_context(key, 0)),
+            Some(&current)
+        );
         assert!(!path.exists(), "still inside the autosave debounce");
 
         // Closing the active tab from the top bar has no store handle; the
@@ -2151,12 +2775,17 @@ mod tests {
         // keeps the context captured when the note was edited.
         let next = other_context();
         panel.toggle_tab(PanelTab::Notes);
-        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 0, 2, &colors, &next);
+        let _ = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 0, 2, &colors, &next,
+        );
         assert_eq!(panel.draft, "typed then closed from the top bar");
         panel.flush(&mut store);
         assert!(!panel.dirty);
         assert_eq!(store.note_context(key, 0), Some(&current));
-        assert_eq!(AnnotationStore::load_from(&path).note_context(key, 0), Some(&current));
+        assert_eq!(
+            AnnotationStore::load_from(&path).note_context(key, 0),
+            Some(&current)
+        );
     }
 
     #[test]
@@ -2173,7 +2802,9 @@ mod tests {
         let current = bookmark_context();
 
         // Render the Bookmarks tab on page 2 under the current typography/anchor.
-        let out = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 2, 5, &colors, &current);
+        let out = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 2, 5, &colors, &current,
+        );
         assert_eq!(out, DocPanelOutput::default());
         assert!(!store.is_bookmarked(key, 2));
         assert!(!panel.dirty);
@@ -2192,9 +2823,13 @@ mod tests {
 
         // Re-rendering under another context does not rewrite the saved context.
         let other = sans_context();
-        let out = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 2, 5, &colors, &other);
+        let out = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 2, 5, &colors, &other,
+        );
         assert_eq!(out, DocPanelOutput::default());
-        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 2, 5, &colors, &other);
+        let _ = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 2, 5, &colors, &other,
+        );
         assert_eq!(store.bookmark_context(key, 2), Some(&current));
 
         // Toggling off removes the bookmark together with its context.
@@ -2212,7 +2847,9 @@ mod tests {
         assert!(store.toggle_bookmark_with_context(key, 0, &current));
         store.set_bookmark(key, 4, true);
         store.save().expect("seed bookmarks");
-        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 2, 5, &colors, &other);
+        let _ = frame_with_context(
+            &ctx, &mut panel, &mut store, key, &toc, 2, 5, &colors, &other,
+        );
         panel.remove_bookmark_on_page(&mut store, key, 0);
         assert_eq!(store.bookmarks(key), vec![4]);
         assert!(store.bookmark_context(key, 0).is_none());
@@ -2225,7 +2862,17 @@ mod tests {
         // bookmark and never invents a context for it.
         let mut plain_panel = DocPanelUi::new();
         plain_panel.toggle_tab(PanelTab::Bookmarks);
-        let _ = frame_with_context(&ctx, &mut plain_panel, &mut store, key, &toc, 3, 5, &colors, &MarkContext::default());
+        let _ = frame_with_context(
+            &ctx,
+            &mut plain_panel,
+            &mut store,
+            key,
+            &toc,
+            3,
+            5,
+            &colors,
+            &MarkContext::default(),
+        );
         assert!(plain_panel.toggle_current_bookmark(&mut store, key, 3));
         assert!(store.is_bookmarked(key, 3));
         assert!(store.bookmark_context(key, 3).is_none());
@@ -2255,7 +2902,17 @@ mod tests {
 
         let mut panel = DocPanelUi::new();
         panel.toggle_tab(PanelTab::Notes);
-        let _ = frame_with_context(&ctx, &mut panel, &mut store, key, &toc, 1, 5, &colors, &note_three);
+        let _ = frame_with_context(
+            &ctx,
+            &mut panel,
+            &mut store,
+            key,
+            &toc,
+            1,
+            5,
+            &colors,
+            &note_three,
+        );
         assert_eq!(panel.draft, "Page two note");
 
         // Deleting the note on the page being edited clears the editor draft,
@@ -2282,7 +2939,11 @@ mod tests {
         assert_eq!(store.bookmark_context(key, 1), Some(&bookmark_one));
         on_disk = AnnotationStore::load_from(&path);
         assert_eq!(on_disk.notes(key), Vec::<(usize, String)>::new());
-        assert!(on_disk.doc(key).expect("bookmark keeps document alive").note_contexts.is_empty());
+        assert!(on_disk
+            .doc(key)
+            .expect("bookmark keeps document alive")
+            .note_contexts
+            .is_empty());
         assert_eq!(on_disk.bookmark_context(key, 1), Some(&bookmark_one));
 
         // Deleting a page with no note is a no-op and leaves everything intact.
@@ -2316,18 +2977,39 @@ mod tests {
         assert_eq!(styled_note.jump_to, Some(0));
         assert_eq!(
             styled_note.jump,
-            Some(DocJump { page: 0, kind: JumpKind::Note, typography: note_full.typography.clone(), anchor: note_full.anchor.clone() })
+            Some(DocJump {
+                page: 0,
+                kind: JumpKind::Note,
+                typography: note_full.typography.clone(),
+                anchor: note_full.anchor.clone()
+            })
         );
 
         // Legacy note and legacy bookmark still jump by page, without context.
         let mut legacy_note = DocPanelOutput::default();
         legacy_note.jump_to_mark(&store, key, JumpKind::Note, 2);
         assert_eq!(legacy_note.jump_to, Some(2));
-        assert_eq!(legacy_note.jump, Some(DocJump { page: 2, kind: JumpKind::Note, typography: None, anchor: None }));
+        assert_eq!(
+            legacy_note.jump,
+            Some(DocJump {
+                page: 2,
+                kind: JumpKind::Note,
+                typography: None,
+                anchor: None
+            })
+        );
         let mut legacy_bookmark = DocPanelOutput::default();
         legacy_bookmark.jump_to_mark(&store, key, JumpKind::Bookmark, 0);
         assert_eq!(legacy_bookmark.jump_to, Some(0));
-        assert_eq!(legacy_bookmark.jump, Some(DocJump { page: 0, kind: JumpKind::Bookmark, typography: None, anchor: None }));
+        assert_eq!(
+            legacy_bookmark.jump,
+            Some(DocJump {
+                page: 0,
+                kind: JumpKind::Bookmark,
+                typography: None,
+                anchor: None
+            })
+        );
 
         // A bookmark carries the bookmark's own context even when the same
         // page also has a note with a different context.
@@ -2336,12 +3018,25 @@ mod tests {
         assert_eq!(styled_bookmark.jump_to, Some(2));
         assert_eq!(
             styled_bookmark.jump,
-            Some(DocJump { page: 2, kind: JumpKind::Bookmark, typography: bookmark_full.typography.clone(), anchor: bookmark_full.anchor.clone() })
+            Some(DocJump {
+                page: 2,
+                kind: JumpKind::Bookmark,
+                typography: bookmark_full.typography.clone(),
+                anchor: bookmark_full.anchor.clone()
+            })
         );
         let mut note_on_same_page = DocPanelOutput::default();
         note_on_same_page.jump_to_mark(&store, key, JumpKind::Note, 2);
         assert_eq!(note_on_same_page.jump_to, Some(2));
-        assert_eq!(note_on_same_page.jump, Some(DocJump { page: 2, kind: JumpKind::Note, typography: None, anchor: None }));
+        assert_eq!(
+            note_on_same_page.jump,
+            Some(DocJump {
+                page: 2,
+                kind: JumpKind::Note,
+                typography: None,
+                anchor: None
+            })
+        );
 
         // Contexts that carry only one part come back with only that part.
         let mut anchor_only = DocPanelOutput::default();
@@ -2349,31 +3044,65 @@ mod tests {
         assert_eq!(anchor_only.jump_to, Some(4));
         assert_eq!(
             anchor_only.jump,
-            Some(DocJump { page: 4, kind: JumpKind::Note, typography: None, anchor: Some("anchor-only:note".into()) })
+            Some(DocJump {
+                page: 4,
+                kind: JumpKind::Note,
+                typography: None,
+                anchor: Some("anchor-only:note".into())
+            })
         );
         let mut typography_only = DocPanelOutput::default();
         typography_only.jump_to_mark(&store, key, JumpKind::Bookmark, 4);
         assert_eq!(typography_only.jump_to, Some(4));
         assert_eq!(
             typography_only.jump,
-            Some(DocJump { page: 4, kind: JumpKind::Bookmark, typography: Some(SavedTypography::default()), anchor: None })
+            Some(DocJump {
+                page: 4,
+                kind: JumpKind::Bookmark,
+                typography: Some(SavedTypography::default()),
+                anchor: None
+            })
         );
 
         // Pages without the requested mark fall back to a plain page jump.
         let mut missing_note = DocPanelOutput::default();
         missing_note.jump_to_mark(&store, key, JumpKind::Note, 9);
         assert_eq!(missing_note.jump_to, Some(9));
-        assert_eq!(missing_note.jump, Some(DocJump { page: 9, kind: JumpKind::Note, typography: None, anchor: None }));
+        assert_eq!(
+            missing_note.jump,
+            Some(DocJump {
+                page: 9,
+                kind: JumpKind::Note,
+                typography: None,
+                anchor: None
+            })
+        );
         let mut missing_bookmark = DocPanelOutput::default();
         missing_bookmark.jump_to_mark(&store, key, JumpKind::Bookmark, 9);
         assert_eq!(missing_bookmark.jump_to, Some(9));
-        assert_eq!(missing_bookmark.jump, Some(DocJump { page: 9, kind: JumpKind::Bookmark, typography: None, anchor: None }));
+        assert_eq!(
+            missing_bookmark.jump,
+            Some(DocJump {
+                page: 9,
+                kind: JumpKind::Bookmark,
+                typography: None,
+                anchor: None
+            })
+        );
 
         // Contents jumps carry no context but populate both fields consistently.
         let mut contents = DocPanelOutput::default();
         contents.jump_to_contents(3);
         assert_eq!(contents.jump_to, Some(3));
-        assert_eq!(contents.jump, Some(DocJump { page: 3, kind: JumpKind::Contents, typography: None, anchor: None }));
+        assert_eq!(
+            contents.jump,
+            Some(DocJump {
+                page: 3,
+                kind: JumpKind::Contents,
+                typography: None,
+                anchor: None
+            })
+        );
 
         // Building outputs never mutates the store.
         assert_eq!(store, before);
@@ -2406,48 +3135,117 @@ mod tests {
         // Clicking the "Page 1" link of the styled note returns its saved context.
         let mut panel = DocPanelUi::new();
         panel.toggle_tab(PanelTab::Notes);
-        let out = click_visible_text(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Page 1");
+        let out = click_visible_text(
+            &ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Page 1",
+        );
         assert_eq!(out.jump_to, Some(0));
         assert_eq!(
             out.jump,
-            Some(DocJump { page: 0, kind: JumpKind::Note, typography: note_ctx.typography.clone(), anchor: note_ctx.anchor.clone() })
+            Some(DocJump {
+                page: 0,
+                kind: JumpKind::Note,
+                typography: note_ctx.typography.clone(),
+                anchor: note_ctx.anchor.clone()
+            })
         );
 
         // Clicking the legacy note's "Page 3" link still jumps by page, with no context.
-        let out = click_visible_text(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Page 3");
+        let out = click_visible_text(
+            &ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Page 3",
+        );
         assert_eq!(out.jump_to, Some(2));
-        assert_eq!(out.jump, Some(DocJump { page: 2, kind: JumpKind::Note, typography: None, anchor: None }));
+        assert_eq!(
+            out.jump,
+            Some(DocJump {
+                page: 2,
+                kind: JumpKind::Note,
+                typography: None,
+                anchor: None
+            })
+        );
 
         // Clicking a note's preview text (not just its page link) returns the note context.
-        let out = click_visible_text(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Styled note on the first page");
+        let out = click_visible_text(
+            &ctx,
+            &mut panel,
+            &mut store,
+            key,
+            &toc,
+            2,
+            4,
+            &colors,
+            &current,
+            "Styled note on the first page",
+        );
         assert_eq!(out.jump_to, Some(0));
         assert_eq!(
             out.jump,
-            Some(DocJump { page: 0, kind: JumpKind::Note, typography: note_ctx.typography.clone(), anchor: note_ctx.anchor.clone() })
+            Some(DocJump {
+                page: 0,
+                kind: JumpKind::Note,
+                typography: note_ctx.typography.clone(),
+                anchor: note_ctx.anchor.clone()
+            })
         );
 
         // Bookmarks tab on page 2: the styled bookmark row ("Page 3" is the
         // lowest such label; the header "Page 3" sits above it) returns the
         // bookmark's own saved context.
         panel.toggle_tab(PanelTab::Bookmarks);
-        let out = click_visible_text(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Page 3");
+        let out = click_visible_text(
+            &ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Page 3",
+        );
         assert_eq!(out.jump_to, Some(2));
         assert_eq!(
             out.jump,
-            Some(DocJump { page: 2, kind: JumpKind::Bookmark, typography: bookmark_ctx.typography.clone(), anchor: bookmark_ctx.anchor.clone() })
+            Some(DocJump {
+                page: 2,
+                kind: JumpKind::Bookmark,
+                typography: bookmark_ctx.typography.clone(),
+                anchor: bookmark_ctx.anchor.clone()
+            })
         );
 
         // The legacy bookmark for page 0 jumps by page with no context.
-        let out = click_visible_text(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Page 1");
+        let out = click_visible_text(
+            &ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Page 1",
+        );
         assert_eq!(out.jump_to, Some(0));
-        assert_eq!(out.jump, Some(DocJump { page: 0, kind: JumpKind::Bookmark, typography: None, anchor: None }));
+        assert_eq!(
+            out.jump,
+            Some(DocJump {
+                page: 0,
+                kind: JumpKind::Bookmark,
+                typography: None,
+                anchor: None
+            })
+        );
 
         // Contents rows keep working: jump_to is populated and jump says Contents.
         panel.toggle_tab(PanelTab::Contents);
-        let out = click_visible_text(&ctx, &mut panel, &mut store, key, &toc, 2, 4, &colors, &current, "Subsection 1.1");
+        let out = click_visible_text(
+            &ctx,
+            &mut panel,
+            &mut store,
+            key,
+            &toc,
+            2,
+            4,
+            &colors,
+            &current,
+            "Subsection 1.1",
+        );
         // (`sample_toc` gives "Subsection 1.1" page 1, depth 2.)
         assert_eq!(out.jump_to, Some(1));
-        assert_eq!(out.jump, Some(DocJump { page: 1, kind: JumpKind::Contents, typography: None, anchor: None }));
+        assert_eq!(
+            out.jump,
+            Some(DocJump {
+                page: 1,
+                kind: JumpKind::Contents,
+                typography: None,
+                anchor: None
+            })
+        );
 
         // None of this clicking edited or persisted anything.
         assert_eq!(store, before);

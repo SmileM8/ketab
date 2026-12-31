@@ -26,9 +26,9 @@ mod prefs_ui;
 mod raster;
 mod search;
 mod settings;
-mod theme;
 mod text;
 mod text_settings;
+mod theme;
 mod tiles;
 mod title_bar;
 mod toc;
@@ -74,7 +74,13 @@ fn main() -> eframe::Result<()> {
         let scale: f32 = args[7].parse().unwrap_or(1.0);
         match book::Document::open(&path) {
             Ok(doc) => {
-                let canvas = doc.render_tile(page, raster::Rect::new(x, y, x + w, y + h), scale, (w * scale).round().max(1.0) as usize, (h * scale).round().max(1.0) as usize);
+                let canvas = doc.render_tile(
+                    page,
+                    raster::Rect::new(x, y, x + w, y + h),
+                    scale,
+                    (w * scale).round().max(1.0) as usize,
+                    (h * scale).round().max(1.0) as usize,
+                );
                 match save_canvas(&canvas, &args[8]) {
                     Ok(_) => println!("wrote {} {}x{}", args[8], canvas.w, canvas.h),
                     Err(e) => println!("save error: {e}"),
@@ -88,7 +94,12 @@ fn main() -> eframe::Result<()> {
     if args.first().map(|s| s.as_str()) == Some("--info") && args.len() >= 2 {
         match book::Document::open(&PathBuf::from(&args[1])) {
             Ok(doc) => {
-                println!("{} ({}): {} pages", doc.title, doc.kind.label(), doc.page_count());
+                println!(
+                    "{} ({}): {} pages",
+                    doc.title,
+                    doc.kind.label(),
+                    doc.page_count()
+                );
                 if let Some(author) = &doc.author {
                     println!("  author: {author}");
                 }
@@ -108,7 +119,13 @@ fn main() -> eframe::Result<()> {
         match book::Document::open(&PathBuf::from(&args[1])) {
             Ok(doc) => {
                 let hits = doc.search(&query);
-                println!("{} hit(s) for \"{}\" in {} ({} pages)", hits.len(), query, doc.title, doc.page_count());
+                println!(
+                    "{} hit(s) for \"{}\" in {} ({} pages)",
+                    hits.len(),
+                    query,
+                    doc.title,
+                    doc.page_count()
+                );
                 for hit in hits.iter().take(12) {
                     println!("  page {}: {}", hit.page + 1, hit.preview);
                 }
@@ -212,7 +229,12 @@ fn setup_style(ctx: &eframe::egui::Context) {
     ctx.set_style(style);
 }
 
-fn render_page(path: &std::path::Path, page: usize, scale: f32, out: &str) -> Result<String, String> {
+fn render_page(
+    path: &std::path::Path,
+    page: usize,
+    scale: f32,
+    out: &str,
+) -> Result<String, String> {
     let doc = book::Document::open(path)?;
     if page >= doc.page_count() {
         return Err("page out of range".into());
@@ -235,7 +257,8 @@ fn save_canvas(canvas: &raster::Canvas, out: &str) -> Result<(), String> {
         let b = ((((p >> 16) & 0xFF) * 255) / alpha).min(255);
         buf.extend_from_slice(&[r as u8, g as u8, b as u8, a as u8]);
     }
-    let img = image::RgbaImage::from_raw(canvas.w as u32, canvas.h as u32, buf).ok_or("bad image size")?;
+    let img = image::RgbaImage::from_raw(canvas.w as u32, canvas.h as u32, buf)
+        .ok_or("bad image size")?;
     img.save(out).map_err(|e| e.to_string())?;
     Ok(())
 }

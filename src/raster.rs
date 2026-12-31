@@ -32,7 +32,12 @@ pub struct Rect {
 }
 
 impl Rect {
-    pub const EMPTY: Rect = Rect { x0: f32::INFINITY, y0: f32::INFINITY, x1: f32::NEG_INFINITY, y1: f32::NEG_INFINITY };
+    pub const EMPTY: Rect = Rect {
+        x0: f32::INFINITY,
+        y0: f32::INFINITY,
+        x1: f32::NEG_INFINITY,
+        y1: f32::NEG_INFINITY,
+    };
 
     #[inline]
     pub fn new(x0: f32, y0: f32, x1: f32, y1: f32) -> Self {
@@ -41,7 +46,12 @@ impl Rect {
 
     #[inline]
     pub fn from_xywh(x: f32, y: f32, w: f32, h: f32) -> Self {
-        Self { x0: x, y0: y, x1: x + w, y1: y + h }
+        Self {
+            x0: x,
+            y0: y,
+            x1: x + w,
+            y1: y + h,
+        }
     }
 
     #[inline]
@@ -79,9 +89,13 @@ impl Rect {
 
     #[inline]
     pub fn expand(&self, d: f32) -> Rect {
-        Rect { x0: self.x0 - d, y0: self.y0 - d, x1: self.x1 + d, y1: self.y1 + d }
+        Rect {
+            x0: self.x0 - d,
+            y0: self.y0 - d,
+            x1: self.x1 + d,
+            y1: self.y1 + d,
+        }
     }
-
 }
 
 /// Affine matrix: `x' = a*x + c*y + e`, `y' = b*x + d*y + f`.
@@ -102,7 +116,14 @@ impl Default for Affine {
 }
 
 impl Affine {
-    pub const IDENTITY: Affine = Affine { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 };
+    pub const IDENTITY: Affine = Affine {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        e: 0.0,
+        f: 0.0,
+    };
 
     #[inline]
     pub const fn new(a: f32, b: f32, c: f32, d: f32, e: f32, f: f32) -> Self {
@@ -134,7 +155,10 @@ impl Affine {
 
     #[inline]
     pub fn apply(&self, p: Pt) -> Pt {
-        Pt::new(self.a * p.x + self.c * p.y + self.e, self.b * p.x + self.d * p.y + self.f)
+        Pt::new(
+            self.a * p.x + self.c * p.y + self.e,
+            self.b * p.x + self.d * p.y + self.f,
+        )
     }
 
     pub fn det(&self) -> f32 {
@@ -175,8 +199,7 @@ pub enum Cmd {
     Close,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum FillRule {
     #[default]
     NonZero,
@@ -193,7 +216,6 @@ pub struct Path {
     start: Pt,
 }
 
-
 impl Default for Path {
     fn default() -> Self {
         Self::new(FillRule::NonZero)
@@ -202,7 +224,12 @@ impl Default for Path {
 
 impl Path {
     pub fn new(rule: FillRule) -> Self {
-        Self { cmds: Vec::new(), rule, cur: Pt::ZERO, start: Pt::ZERO }
+        Self {
+            cmds: Vec::new(),
+            rule,
+            cur: Pt::ZERO,
+            start: Pt::ZERO,
+        }
     }
 
     #[inline]
@@ -296,7 +323,8 @@ impl Path {
                     let p = Pt::new(x, y);
                     push_seg(m, cur, p, out);
                     cur = p;
-                }                Cmd::QuadTo(qx, qy, x, y) => {
+                }
+                Cmd::QuadTo(qx, qy, x, y) => {
                     let p = Pt::new(x, y);
                     let q = Pt::new(qx, qy);
                     flatten_quad(m, cur, q, p, 0, tol, out);
@@ -469,7 +497,11 @@ impl Canvas {
         self.order.extend(0..self.edges.len() as u32);
         let edges = &self.edges;
         self.order.sort_unstable_by(|&a, &b| {
-            edges[a as usize].1.min(edges[a as usize].3).partial_cmp(&edges[b as usize].1.min(edges[b as usize].3)).unwrap_or(std::cmp::Ordering::Equal)
+            edges[a as usize]
+                .1
+                .min(edges[a as usize].3)
+                .partial_cmp(&edges[b as usize].1.min(edges[b as usize].3))
+                .unwrap_or(std::cmp::Ordering::Equal)
         });
 
         let n = self.edges.len();
@@ -510,7 +542,11 @@ impl Canvas {
                 for &i in &self.active {
                     let e = &self.edges[i as usize];
                     let (x0, y0, x1, y1) = *e;
-                    let (ya, xa, yb, xb) = if y0 <= y1 { (y0, x0, y1, x1) } else { (y1, x1, y0, x0) };
+                    let (ya, xa, yb, xb) = if y0 <= y1 {
+                        (y0, x0, y1, x1)
+                    } else {
+                        (y1, x1, y0, x0)
+                    };
                     if y < ya || y >= yb {
                         continue;
                     }
@@ -522,7 +558,9 @@ impl Canvas {
                 if self.crossings.len() < 2 {
                     continue;
                 }
-                self.crossings.sort_unstable_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                self.crossings.sort_unstable_by(|a, b| {
+                    a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
+                });
                 let amount = 1.0 / SUBSAMPLES as f32;
                 let even_odd = path.rule == FillRule::EvenOdd;
                 let mut wind = 0i32;
@@ -574,7 +612,14 @@ impl Canvas {
     }
 
     /// Draw an image: `unit` maps the image's unit square to canvas pixels.
-    pub fn draw_image(&mut self, img: &Pixmap, unit: &Affine, alpha: f32, mask: Option<&Pixmap>, clip: Rect) {
+    pub fn draw_image(
+        &mut self,
+        img: &Pixmap,
+        unit: &Affine,
+        alpha: f32,
+        mask: Option<&Pixmap>,
+        clip: Rect,
+    ) {
         let inv = match unit.invert() {
             Some(i) => i,
             None => return,
@@ -609,12 +654,33 @@ impl Canvas {
         let mask = mask.and_then(|m| if m.w > 0 && m.h > 0 { Some(m) } else { None });
         let (dst_w, dst_h) = (self.w, self.h);
         if mask.is_some() {
-            draw_image_pixels::<true>(&mut self.px[..dst_w * dst_h], dst_w, img, &inv, alpha, mask, x0, x1, y0, y1);
+            draw_image_pixels::<true>(
+                &mut self.px[..dst_w * dst_h],
+                dst_w,
+                img,
+                &inv,
+                alpha,
+                mask,
+                x0,
+                x1,
+                y0,
+                y1,
+            );
         } else {
-            draw_image_pixels::<false>(&mut self.px[..dst_w * dst_h], dst_w, img, &inv, alpha, None, x0, x1, y0, y1);
+            draw_image_pixels::<false>(
+                &mut self.px[..dst_w * dst_h],
+                dst_w,
+                img,
+                &inv,
+                alpha,
+                None,
+                x0,
+                x1,
+                y0,
+                y1,
+            );
         }
     }
-
 }
 
 /// Inner loop of `Canvas::draw_image`, split out so the masked and unmasked
@@ -662,7 +728,13 @@ fn draw_image_pixels<const WITH_MASK: bool>(
             let mut k = alpha;
             if WITH_MASK {
                 if let Some(m) = m {
-                    let (_, _, _, ma) = sample_bilinear(&m.px, m.w, m.h, u * m.w as f32 - 0.5, v * m.h as f32 - 0.5);
+                    let (_, _, _, ma) = sample_bilinear(
+                        &m.px,
+                        m.w,
+                        m.h,
+                        u * m.w as f32 - 0.5,
+                        v * m.h as f32 - 0.5,
+                    );
                     k *= ma / 255.0;
                 }
             }
@@ -770,8 +842,22 @@ pub fn sample_bilinear(px: &[u32], w: usize, h: usize, fx: f32, fy: f32) -> (f32
     // are bit-for-bit the same.
     (
         bilinear_channel(p00 & 0xFF, p10 & 0xFF, p01 & 0xFF, p11 & 0xFF, tx, ty),
-        bilinear_channel((p00 >> 8) & 0xFF, (p10 >> 8) & 0xFF, (p01 >> 8) & 0xFF, (p11 >> 8) & 0xFF, tx, ty),
-        bilinear_channel((p00 >> 16) & 0xFF, (p10 >> 16) & 0xFF, (p01 >> 16) & 0xFF, (p11 >> 16) & 0xFF, tx, ty),
+        bilinear_channel(
+            (p00 >> 8) & 0xFF,
+            (p10 >> 8) & 0xFF,
+            (p01 >> 8) & 0xFF,
+            (p11 >> 8) & 0xFF,
+            tx,
+            ty,
+        ),
+        bilinear_channel(
+            (p00 >> 16) & 0xFF,
+            (p10 >> 16) & 0xFF,
+            (p01 >> 16) & 0xFF,
+            (p11 >> 16) & 0xFF,
+            tx,
+            ty,
+        ),
         bilinear_channel(p00 >> 24, p10 >> 24, p01 >> 24, p11 >> 24, tx, ty),
     )
 }
@@ -824,7 +910,9 @@ impl Pixmap {
             .as_chunks::<4>()
             .0
             .iter()
-            .map(|c| c[2] as u32 | ((c[1] as u32) << 8) | ((c[0] as u32) << 16) | ((c[3] as u32) << 24))
+            .map(|c| {
+                c[2] as u32 | ((c[1] as u32) << 8) | ((c[0] as u32) << 16) | ((c[3] as u32) << 24)
+            })
             .collect();
         Self { w, h, px }
     }
@@ -848,22 +936,38 @@ mod tests {
     }
 
     fn lcg(state: &mut u64) -> u32 {
-        *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (*state >> 32) as u32
     }
 
     fn noise_pixmap(w: usize, h: usize, seed: u64) -> Pixmap {
         let mut s = seed;
-        Pixmap { w, h, px: (0..w * h).map(|_| lcg(&mut s)).collect() }
+        Pixmap {
+            w,
+            h,
+            px: (0..w * h).map(|_| lcg(&mut s)).collect(),
+        }
     }
 
     #[test]
     fn canvas_new_starts_filled_with_the_background() {
-        for bg in [[255u8, 255, 255, 255], [248, 246, 242, 255], [10, 20, 30, 255], [0, 0, 0, 0], [7, 8, 9, 0]] {
+        for bg in [
+            [255u8, 255, 255, 255],
+            [248, 246, 242, 255],
+            [10, 20, 30, 255],
+            [0, 0, 0, 0],
+            [7, 8, 9, 0],
+        ] {
             let c = Canvas::new(5, 3, bg);
             assert_eq!((c.w, c.h, c.px.len()), (5, 3, 15));
             // A fully transparent background leaves the zeroed (empty) pixels.
-            let want = if bg[3] > 0 { pack_premul(bg[0], bg[1], bg[2], bg[3]) } else { 0 };
+            let want = if bg[3] > 0 {
+                pack_premul(bg[0], bg[1], bg[2], bg[3])
+            } else {
+                0
+            };
             assert!(c.px.iter().all(|&p| p == want), "bg {bg:?}");
         }
         let empty = Canvas::new(0, 0, [1, 2, 3, 255]);
@@ -873,17 +977,37 @@ mod tests {
     #[test]
     fn as_color32_preserves_premultiplied_channels() {
         let pm = noise_pixmap(17, 9, 7);
-        let c = Canvas { w: 17, h: 9, px: pm.px.clone(), cov: vec![0.0; 19], edges: Vec::new(), order: Vec::new(), active: Vec::new(), crossings: Vec::new() };
+        let c = Canvas {
+            w: 17,
+            h: 9,
+            px: pm.px.clone(),
+            cov: vec![0.0; 19],
+            edges: Vec::new(),
+            order: Vec::new(),
+            active: Vec::new(),
+            crossings: Vec::new(),
+        };
         let colors = c.as_color32();
         assert_eq!(colors.len(), pm.px.len());
         for (i, &p) in pm.px.iter().enumerate() {
-            let want = eframe::egui::Color32::from_rgba_premultiplied((p & 0xFF) as u8, ((p >> 8) & 0xFF) as u8, ((p >> 16) & 0xFF) as u8, ((p >> 24) & 0xFF) as u8);
+            let want = eframe::egui::Color32::from_rgba_premultiplied(
+                (p & 0xFF) as u8,
+                ((p >> 8) & 0xFF) as u8,
+                ((p >> 16) & 0xFF) as u8,
+                ((p >> 24) & 0xFF) as u8,
+            );
             assert_eq!(colors[i], want, "pixel {i}");
         }
     }
 
     /// Baseline per-pixel float bilinear sampler, for bit-exact comparison.
-    fn baseline_sample_bilinear(px: &[u32], w: usize, h: usize, fx: f32, fy: f32) -> (f32, f32, f32, f32) {
+    fn baseline_sample_bilinear(
+        px: &[u32],
+        w: usize,
+        h: usize,
+        fx: f32,
+        fy: f32,
+    ) -> (f32, f32, f32, f32) {
         if w == 0 || h == 0 {
             return (0.0, 0.0, 0.0, 0.0);
         }
@@ -916,10 +1040,26 @@ mod tests {
     #[test]
     fn sample_bilinear_is_bit_identical_to_the_original() {
         assert_eq!(sample_bilinear(&[], 0, 0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0));
-        assert_eq!(sample_bilinear(&[], 4, 4, 1.0, 1.0), (0.0, 0.0, 0.0, 0.0), "short buffer is rejected");
+        assert_eq!(
+            sample_bilinear(&[], 4, 4, 1.0, 1.0),
+            (0.0, 0.0, 0.0, 0.0),
+            "short buffer is rejected"
+        );
         for &(w, h) in &[(1usize, 1usize), (2, 2), (7, 5), (64, 33)] {
             let pm = noise_pixmap(w, h, 0xBEEF + w as u64);
-            let mut coords: Vec<f32> = vec![-10.0, -0.25, 0.0, 0.5, 1.0, (w - 1) as f32 * 0.5, (w - 1) as f32, (w - 1) as f32 + 0.25, w as f32 + 9.0, 0.0001, 0.9999];
+            let mut coords: Vec<f32> = vec![
+                -10.0,
+                -0.25,
+                0.0,
+                0.5,
+                1.0,
+                (w - 1) as f32 * 0.5,
+                (w - 1) as f32,
+                (w - 1) as f32 + 0.25,
+                w as f32 + 9.0,
+                0.0001,
+                0.9999,
+            ];
             let mut s = 99u64;
             for _ in 0..50 {
                 coords.push((lcg(&mut s) as f32 / u32::MAX as f32) * (w as f32 + 2.0) - 1.0);
@@ -930,8 +1070,18 @@ mod tests {
                 let want = baseline_sample_bilinear(&pm.px, w, h, fx, fy);
                 // Compare bit patterns: the arithmetic order is unchanged.
                 assert_eq!(
-                    [got.0.to_bits(), got.1.to_bits(), got.2.to_bits(), got.3.to_bits()],
-                    [want.0.to_bits(), want.1.to_bits(), want.2.to_bits(), want.3.to_bits()],
+                    [
+                        got.0.to_bits(),
+                        got.1.to_bits(),
+                        got.2.to_bits(),
+                        got.3.to_bits()
+                    ],
+                    [
+                        want.0.to_bits(),
+                        want.1.to_bits(),
+                        want.2.to_bits(),
+                        want.3.to_bits()
+                    ],
                     "{w}x{h} at ({fx}, {fy})"
                 );
             }
@@ -942,12 +1092,28 @@ mod tests {
     fn premultiplied_conversions_are_exact() {
         let mut s = 1234u64;
         let n = 257usize;
-        let rgba: Vec<u8> = (0..n * 4).map(|i| if i % 4 == 3 { [0u8, 255, 1, 127, 254, 128][(i / 4) % 6] } else { lcg(&mut s) as u8 }).collect();
+        let rgba: Vec<u8> = (0..n * 4)
+            .map(|i| {
+                if i % 4 == 3 {
+                    [0u8, 255, 1, 127, 254, 128][(i / 4) % 6]
+                } else {
+                    lcg(&mut s) as u8
+                }
+            })
+            .collect();
         let pm = Pixmap::from_rgba_straight(257, 1, &rgba);
         assert_eq!((pm.w, pm.h, pm.px.len()), (257, 1, 257));
         for i in 0..n {
-            let (r, g, b, a) = (rgba[i * 4] as u32, rgba[i * 4 + 1] as u32, rgba[i * 4 + 2] as u32, rgba[i * 4 + 3] as u32);
-            let want = (r * a + 127) / 255 | (((g * a + 127) / 255) << 8) | (((b * a + 127) / 255) << 16) | (a << 24);
+            let (r, g, b, a) = (
+                rgba[i * 4] as u32,
+                rgba[i * 4 + 1] as u32,
+                rgba[i * 4 + 2] as u32,
+                rgba[i * 4 + 3] as u32,
+            );
+            let want = (r * a + 127) / 255
+                | (((g * a + 127) / 255) << 8)
+                | (((b * a + 127) / 255) << 16)
+                | (a << 24);
             assert_eq!(pm.px[i], want, "straight pixel {i}");
             if a == 0 {
                 assert_eq!(pm.px[i], 0);
@@ -956,21 +1122,33 @@ mod tests {
                 assert_eq!(pm.px[i], r | (g << 8) | (b << 16) | 0xFF00_0000);
             }
             // Premultiplied colour never exceeds alpha for valid premultiplied data.
-            assert!(pm.px[i] & 0xFF <= a && (pm.px[i] >> 8) & 0xFF <= a && (pm.px[i] >> 16) & 0xFF <= a);
+            assert!(
+                pm.px[i] & 0xFF <= a && (pm.px[i] >> 8) & 0xFF <= a && (pm.px[i] >> 16) & 0xFF <= a
+            );
         }
         // from_bgra_premul is a pure channel swizzle.
         let bgra: Vec<u8> = (0..n * 4).map(|_| lcg(&mut s) as u8).collect();
         let pm = Pixmap::from_bgra_premul(1, 257, &bgra);
         assert_eq!((pm.w, pm.h, pm.px.len()), (1, 257, 257));
         for i in 0..n {
-            let want = bgra[i * 4 + 2] as u32 | ((bgra[i * 4 + 1] as u32) << 8) | ((bgra[i * 4] as u32) << 16) | ((bgra[i * 4 + 3] as u32) << 24);
+            let want = bgra[i * 4 + 2] as u32
+                | ((bgra[i * 4 + 1] as u32) << 8)
+                | ((bgra[i * 4] as u32) << 16)
+                | ((bgra[i * 4 + 3] as u32) << 24);
             assert_eq!(pm.px[i], want, "bgra pixel {i}");
         }
     }
 
     /// Baseline `Canvas::draw_image` inner loop (copied verbatim from the
     /// backup) for differential testing of the hoisted version.
-    fn baseline_draw_image(dst: &mut Canvas, img: &Pixmap, unit: &Affine, alpha: f32, mask: Option<&Pixmap>, clip: Rect) {
+    fn baseline_draw_image(
+        dst: &mut Canvas,
+        img: &Pixmap,
+        unit: &Affine,
+        alpha: f32,
+        mask: Option<&Pixmap>,
+        clip: Rect,
+    ) {
         let inv = match unit.invert() {
             Some(i) => i,
             None => return,
@@ -979,7 +1157,12 @@ mod tests {
         if clip.is_empty() || img.w == 0 || img.h == 0 {
             return;
         }
-        let corners = [unit.apply(Pt::new(0.0, 0.0)), unit.apply(Pt::new(1.0, 0.0)), unit.apply(Pt::new(0.0, 1.0)), unit.apply(Pt::new(1.0, 1.0))];
+        let corners = [
+            unit.apply(Pt::new(0.0, 0.0)),
+            unit.apply(Pt::new(1.0, 0.0)),
+            unit.apply(Pt::new(0.0, 1.0)),
+            unit.apply(Pt::new(1.0, 1.0)),
+        ];
         let mut bb = Rect::EMPTY;
         for c in corners {
             bb.union_pt(c.x, c.y);
@@ -1004,11 +1187,23 @@ mod tests {
                 if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
                     continue;
                 }
-                let (r, g, b, a) = sample_bilinear(&img.px, img.w, img.h, u * img.w as f32 - 0.5, v * img.h as f32 - 0.5);
+                let (r, g, b, a) = sample_bilinear(
+                    &img.px,
+                    img.w,
+                    img.h,
+                    u * img.w as f32 - 0.5,
+                    v * img.h as f32 - 0.5,
+                );
                 let mut cov = 1.0;
                 if let Some(m) = mask {
                     if m.w > 0 && m.h > 0 {
-                        let (_, _, _, ma) = sample_bilinear(&m.px, m.w, m.h, u * m.w as f32 - 0.5, v * m.h as f32 - 0.5);
+                        let (_, _, _, ma) = sample_bilinear(
+                            &m.px,
+                            m.w,
+                            m.h,
+                            u * m.w as f32 - 0.5,
+                            v * m.h as f32 - 0.5,
+                        );
                         cov = ma / 255.0;
                     }
                 }
@@ -1027,28 +1222,50 @@ mod tests {
         let img = noise_pixmap(37, 23, 0xABCD);
         let mask = noise_pixmap(19, 13, 0x1234);
         let transforms = [
-            Affine::new(120.0, 0.0, 0.0, 80.0, 20.0, 15.0),      // axis-aligned scale
-            Affine::new(160.0, 0.0, 0.0, 100.0, -12.0, -8.0),     // partly outside the canvas
-            Affine::new(70.0, 40.0, -35.0, 65.0, 90.0, 30.0),     // rotated + skewed
-            Affine::new(-90.0, 10.0, 15.0, 70.0, 230.0, 20.0),    // mirrored horizontally
-            Affine::new(0.3, 0.0, 0.0, 0.3, 5.0, 5.0),            // tiny
-            Affine::new(500.0, 0.0, 0.0, 500.0, 10.0, 10.0),      // larger than the canvas
+            Affine::new(120.0, 0.0, 0.0, 80.0, 20.0, 15.0), // axis-aligned scale
+            Affine::new(160.0, 0.0, 0.0, 100.0, -12.0, -8.0), // partly outside the canvas
+            Affine::new(70.0, 40.0, -35.0, 65.0, 90.0, 30.0), // rotated + skewed
+            Affine::new(-90.0, 10.0, 15.0, 70.0, 230.0, 20.0), // mirrored horizontally
+            Affine::new(0.3, 0.0, 0.0, 0.3, 5.0, 5.0),      // tiny
+            Affine::new(500.0, 0.0, 0.0, 500.0, 10.0, 10.0), // larger than the canvas
         ];
-        let clips = [Rect::from_xywh(0.0, 0.0, 256.0, 200.0), Rect::new(30.0, 25.0, 140.0, 120.0), Rect::new(200.0, 150.0, 210.0, 160.0)];
+        let clips = [
+            Rect::from_xywh(0.0, 0.0, 256.0, 200.0),
+            Rect::new(30.0, 25.0, 140.0, 120.0),
+            Rect::new(200.0, 150.0, 210.0, 160.0),
+        ];
         let alphas = [1.0f32, 0.5, 0.0, 1.5];
         let mut worst = 0i32;
         let mut compared = 0usize;
         for (ti, unit) in transforms.iter().enumerate() {
             for &alpha in &alphas {
                 for &clip in &clips {
-                    for (mi, m) in [None, Some(&mask), Some(&Pixmap { w: 0, h: 0, px: Vec::new() })].iter().enumerate() {
+                    for (mi, m) in [
+                        None,
+                        Some(&mask),
+                        Some(&Pixmap {
+                            w: 0,
+                            h: 0,
+                            px: Vec::new(),
+                        }),
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
                         let mut got = Canvas::new(180, 140, [250, 248, 240, 255]);
                         let mut want = Canvas::new(180, 140, [250, 248, 240, 255]);
                         got.draw_image(&img, unit, alpha, *m, clip);
                         baseline_draw_image(&mut want, &img, unit, alpha, *m, clip);
                         assert_eq!(got.px.len(), want.px.len());
                         for (i, (&a, &b)) in got.px.iter().zip(want.px.iter()).enumerate() {
-                            let d = (0..4).map(|ch| (((a >> (ch * 8)) & 0xFF) as i32 - ((b >> (ch * 8)) & 0xFF) as i32).abs()).max().unwrap();
+                            let d = (0..4)
+                                .map(|ch| {
+                                    (((a >> (ch * 8)) & 0xFF) as i32
+                                        - ((b >> (ch * 8)) & 0xFF) as i32)
+                                        .abs()
+                                })
+                                .max()
+                                .unwrap();
                             worst = worst.max(d);
                             compared += 1;
                             assert_eq!(d, 0, "transform {ti} alpha {alpha} mask {mi} pixel {i}: new {a:#010x} vs baseline {b:#010x}");
@@ -1063,7 +1280,13 @@ mod tests {
         // A non-invertible transform must leave the canvas untouched.
         let mut c = Canvas::new(8, 8, [1, 2, 3, 255]);
         let before = c.px.clone();
-        c.draw_image(&img, &Affine::new(0.0, 0.0, 0.0, 0.0, 1.0, 1.0), 1.0, None, Rect::from_xywh(0.0, 0.0, 8.0, 8.0));
+        c.draw_image(
+            &img,
+            &Affine::new(0.0, 0.0, 0.0, 0.0, 1.0, 1.0),
+            1.0,
+            None,
+            Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+        );
         assert_eq!(c.px, before);
     }
 
@@ -1081,23 +1304,42 @@ mod tests {
         };
         // Pixel-aligned rectangle: every interior pixel fully covered, outside untouched.
         let mut c = Canvas::new(32, 32, [255, 255, 255, 255]);
-        c.fill(&rect(4.0, 6.0, 12.0, 10.0), &Affine::IDENTITY, [200, 30, 10, 255], 1.0, full);
+        c.fill(
+            &rect(4.0, 6.0, 12.0, 10.0),
+            &Affine::IDENTITY,
+            [200, 30, 10, 255],
+            1.0,
+            full,
+        );
         for y in 0..32 {
             for x in 0..32 {
                 let inside = (4..12).contains(&x) && (6..10).contains(&y);
-                let want = if inside { pack_premul(200, 30, 10, 255) } else { 0xFFFF_FFFF };
+                let want = if inside {
+                    pack_premul(200, 30, 10, 255)
+                } else {
+                    0xFFFF_FFFF
+                };
                 assert_eq!(c.px[y * 32 + x], want, "aligned rect at {x},{y}");
             }
         }
         // Half-alpha black over white: 127/128 grey, alpha stays opaque.
         let mut c = Canvas::new(8, 8, [255, 255, 255, 255]);
-        c.fill(&rect(2.0, 2.0, 6.0, 6.0), &Affine::IDENTITY, [0, 0, 0, 255], 0.5, full);
+        c.fill(
+            &rect(2.0, 2.0, 6.0, 6.0),
+            &Affine::IDENTITY,
+            [0, 0, 0, 255],
+            0.5,
+            full,
+        );
         assert_eq!(c.px[0], 0xFFFF_FFFF);
         let p = c.px[3 * 8 + 3];
         assert_eq!(p >> 24, 255);
         for ch in 0..3 {
             let v = (p >> (ch * 8)) & 0xFF;
-            assert!((126..=128).contains(&v), "50% black over white: channel {ch} = {v}");
+            assert!(
+                (126..=128).contains(&v),
+                "50% black over white: channel {ch} = {v}"
+            );
         }
         // Non-zero winding fills a ring with both rects wound the same way;
         // even-odd leaves the inner rect untouched.
@@ -1119,19 +1361,47 @@ mod tests {
             let mut c = Canvas::new(16, 16, [255, 255, 255, 255]);
             c.fill(&outer, &Affine::IDENTITY, [0, 0, 0, 255], 1.0, full);
             assert_eq!(c.px[2 * 16 + 2], 0xFF00_0000, "{rule:?}: ring is filled");
-            assert_eq!(c.px[8 * 16 + 8], if hole { 0xFFFF_FFFF } else { 0xFF00_0000 }, "{rule:?}: inner rect");
+            assert_eq!(
+                c.px[8 * 16 + 8],
+                if hole { 0xFFFF_FFFF } else { 0xFF00_0000 },
+                "{rule:?}: inner rect"
+            );
         }
         // Clip restricts the affected area.
         let mut c = Canvas::new(16, 16, [255, 255, 255, 255]);
-        c.fill(&rect(0.0, 0.0, 16.0, 16.0), &Affine::IDENTITY, [0, 0, 0, 255], 1.0, Rect::new(2.0, 2.0, 6.0, 6.0));
+        c.fill(
+            &rect(0.0, 0.0, 16.0, 16.0),
+            &Affine::IDENTITY,
+            [0, 0, 0, 255],
+            1.0,
+            Rect::new(2.0, 2.0, 6.0, 6.0),
+        );
         assert_eq!(c.px[0], 0xFFFF_FFFF);
         assert_eq!(c.px[3 * 16 + 3], 0xFF00_0000);
         assert_eq!(c.px[6 * 16 + 6], 0xFFFF_FFFF);
         // Degenerate inputs are no-ops.
         let before = c.px.clone();
-        c.fill(&rect(1.0, 1.0, 5.0, 5.0), &Affine::IDENTITY, [1, 2, 3, 0], 1.0, full);
-        c.fill(&rect(1.0, 1.0, 5.0, 5.0), &Affine::IDENTITY, [1, 2, 3, 255], 0.0, full);
-        c.fill(&Path::default(), &Affine::IDENTITY, [1, 2, 3, 255], 1.0, full);
+        c.fill(
+            &rect(1.0, 1.0, 5.0, 5.0),
+            &Affine::IDENTITY,
+            [1, 2, 3, 0],
+            1.0,
+            full,
+        );
+        c.fill(
+            &rect(1.0, 1.0, 5.0, 5.0),
+            &Affine::IDENTITY,
+            [1, 2, 3, 255],
+            0.0,
+            full,
+        );
+        c.fill(
+            &Path::default(),
+            &Affine::IDENTITY,
+            [1, 2, 3, 255],
+            1.0,
+            full,
+        );
         assert_eq!(c.px, before);
     }
 }

@@ -103,7 +103,11 @@ struct CoverMsg {
 fn run_cover_worker(jobs: Receiver<CoverJob>, results: Sender<CoverMsg>) {
     while let Ok(job) = jobs.recv() {
         let result = produce_cover(&job);
-        let msg = CoverMsg { id: job.id, data_dir: job.data_dir, result };
+        let msg = CoverMsg {
+            id: job.id,
+            data_dir: job.data_dir,
+            result,
+        };
         if results.send(msg).is_err() {
             break;
         }
@@ -120,7 +124,10 @@ fn produce_cover(job: &CoverJob) -> Result<egui::ColorImage, String> {
     if let Ok(img) = library::load_cover_png_from(&job.data_dir, &job.id) {
         let (w, h) = img.dimensions();
         if w > 0 && h > 0 {
-            return Ok(egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw()));
+            return Ok(egui::ColorImage::from_rgba_unmultiplied(
+                [w as usize, h as usize],
+                img.as_raw(),
+            ));
         }
     }
     if !job.path.is_file() {
@@ -282,7 +289,11 @@ impl LibraryUi {
         self.toast = if text.trim().is_empty() {
             None
         } else {
-            Some(Toast { text, kind: ToastKind::Info, shown_at: f64::NAN })
+            Some(Toast {
+                text,
+                kind: ToastKind::Info,
+                shown_at: f64::NAN,
+            })
         };
     }
 
@@ -292,7 +303,11 @@ impl LibraryUi {
         self.toast = if text.trim().is_empty() {
             None
         } else {
-            Some(Toast { text, kind: ToastKind::Error, shown_at: f64::NAN })
+            Some(Toast {
+                text,
+                kind: ToastKind::Error,
+                shown_at: f64::NAN,
+            })
         };
     }
 
@@ -317,18 +332,32 @@ impl LibraryUi {
     }
 
     fn info(&mut self, text: impl Into<String>) {
-        self.toast = Some(Toast { text: text.into(), kind: ToastKind::Info, shown_at: self.last_time });
+        self.toast = Some(Toast {
+            text: text.into(),
+            kind: ToastKind::Info,
+            shown_at: self.last_time,
+        });
     }
 
     fn error(&mut self, text: impl Into<String>) {
-        self.toast = Some(Toast { text: text.into(), kind: ToastKind::Error, shown_at: self.last_time });
+        self.toast = Some(Toast {
+            text: text.into(),
+            kind: ToastKind::Error,
+            shown_at: self.last_time,
+        });
     }
 
     // ----- public entry point ---------------------------------------------
 
     /// Render the whole library screen into `ui`. Returns actions for the host
     /// to handle this frame.
-    pub fn show(&mut self, ui: &mut egui::Ui, library: &mut Library, colors: &ThemeColors, can_return_to_reader: bool) -> Vec<LibraryAction> {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        library: &mut Library,
+        colors: &ThemeColors,
+        can_return_to_reader: bool,
+    ) -> Vec<LibraryAction> {
         let mut actions: Vec<LibraryAction> = Vec::new();
         self.frame = self.frame.wrapping_add(1);
         self.last_time = ui.input(|i| i.time);
@@ -343,7 +372,11 @@ impl LibraryUi {
             }
         }
         if let Some(t) = &self.toast {
-            let life = if t.kind == ToastKind::Error { ERROR_TOAST_SECS } else { TOAST_SECS };
+            let life = if t.kind == ToastKind::Error {
+                ERROR_TOAST_SECS
+            } else {
+                TOAST_SECS
+            };
             let elapsed = now - t.shown_at;
             if elapsed < 0.0 || elapsed > life {
                 self.toast = None;
@@ -358,7 +391,8 @@ impl LibraryUi {
         let mut style: egui::Style = (**ui.style()).clone();
         apply_theme(&mut style, colors);
         ui.set_style(style.clone());
-        ui.painter().rect_filled(outer, egui::CornerRadius::ZERO, col(colors.app_bg));
+        ui.painter()
+            .rect_filled(outer, egui::CornerRadius::ZERO, col(colors.app_bg));
 
         egui::SidePanel::left(egui::Id::new("ketab-library-sidebar"))
             .resizable(false)
@@ -366,7 +400,12 @@ impl LibraryUi {
             .frame(
                 egui::Frame::NONE
                     .fill(col(colors.chrome))
-                    .inner_margin(egui::Margin { left: 12, right: 12, top: 14, bottom: 12 }),
+                    .inner_margin(egui::Margin {
+                        left: 12,
+                        right: 12,
+                        top: 14,
+                        bottom: 12,
+                    }),
             )
             .show_inside(ui, |ui| {
                 self.sidebar(ui, library, colors, &mut actions);
@@ -376,7 +415,12 @@ impl LibraryUi {
             .frame(
                 egui::Frame::NONE
                     .fill(col(colors.app_bg))
-                    .inner_margin(egui::Margin { left: 18, right: 18, top: 14, bottom: 12 }),
+                    .inner_margin(egui::Margin {
+                        left: 18,
+                        right: 18,
+                        top: 14,
+                        bottom: 12,
+                    }),
             )
             .show_inside(ui, |ui| {
                 self.main(ui, library, colors, can_return_to_reader, &mut actions);
@@ -384,7 +428,11 @@ impl LibraryUi {
 
         // Hairline between sidebar and content, matching the theme.
         let sep = tint(colors.text, if colors.is_dark() { 26 } else { 18 });
-        ui.painter().vline(outer.min.x + SIDEBAR_W, outer.min.y..=outer.max.y, egui::Stroke::new(1.0_f32, sep));
+        ui.painter().vline(
+            outer.min.x + SIDEBAR_W,
+            outer.min.y..=outer.max.y,
+            egui::Stroke::new(1.0_f32, sep),
+        );
 
         self.evict_textures();
         self.paint_toast(ui, colors, outer, now);
@@ -441,8 +489,18 @@ impl LibraryUi {
             self.pending.remove(&msg.id);
             match msg.result {
                 Ok(image) => {
-                    let handle = ctx.load_texture(format!("ketab-cover-{}", msg.id), image, egui::TextureOptions::LINEAR);
-                    self.textures.insert(msg.id.clone(), CachedTexture { handle, last_used: self.frame });
+                    let handle = ctx.load_texture(
+                        format!("ketab-cover-{}", msg.id),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.textures.insert(
+                        msg.id.clone(),
+                        CachedTexture {
+                            handle,
+                            last_used: self.frame,
+                        },
+                    );
                     self.failed.remove(&msg.id);
                 }
                 Err(_) => {
@@ -458,7 +516,9 @@ impl LibraryUi {
         }
         let (job_tx, job_rx) = mpsc::sync_channel::<CoverJob>(COVER_QUEUE_CAP);
         let (res_tx, res_rx) = mpsc::channel::<CoverMsg>();
-        let spawned = std::thread::Builder::new().name("ketab-cover-worker".into()).spawn(move || run_cover_worker(job_rx, res_tx));
+        let spawned = std::thread::Builder::new()
+            .name("ketab-cover-worker".into())
+            .spawn(move || run_cover_worker(job_rx, res_tx));
         if spawned.is_ok() {
             self.job_tx = Some(job_tx);
             self.result_rx = Some(res_rx);
@@ -471,11 +531,19 @@ impl LibraryUi {
     }
 
     fn request_cover(&mut self, id: &str, path: &Path, data_dir: &Path) {
-        if self.worker_failed || self.pending.contains(id) || self.failed.contains(id) || self.textures.contains_key(id) {
+        if self.worker_failed
+            || self.pending.contains(id)
+            || self.failed.contains(id)
+            || self.textures.contains_key(id)
+        {
             return;
         }
         self.ensure_worker();
-        let job = CoverJob { id: id.to_string(), path: path.to_path_buf(), data_dir: data_dir.to_path_buf() };
+        let job = CoverJob {
+            id: id.to_string(),
+            path: path.to_path_buf(),
+            data_dir: data_dir.to_path_buf(),
+        };
         let sent = match &self.job_tx {
             Some(tx) => Some(tx.try_send(job)),
             None => None,
@@ -515,7 +583,13 @@ impl LibraryUi {
 
     // ----- sidebar ---------------------------------------------------------
 
-    fn sidebar(&mut self, ui: &mut egui::Ui, library: &mut Library, colors: &ThemeColors, actions: &mut Vec<LibraryAction>) {
+    fn sidebar(
+        &mut self,
+        ui: &mut egui::Ui,
+        library: &mut Library,
+        colors: &ThemeColors,
+        actions: &mut Vec<LibraryAction>,
+    ) {
         let _ = actions;
         let counts = SidebarCounts::compute(library);
         let dark = colors.is_dark();
@@ -523,12 +597,21 @@ impl LibraryUi {
         // Brand header.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 9.0;
-            let (mark_rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+            let (mark_rect, _) =
+                ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
             paint_brand_mark(ui.painter(), mark_rect, colors);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(egui::RichText::new("Ketab").size(15.0).color(col(colors.text)));
-                ui.label(egui::RichText::new("Personal library").size(10.5).color(col(colors.muted)));
+                ui.label(
+                    egui::RichText::new("Ketab")
+                        .size(15.0)
+                        .color(col(colors.text)),
+                );
+                ui.label(
+                    egui::RichText::new("Personal library")
+                        .size(10.5)
+                        .color(col(colors.muted)),
+                );
             });
         });
         ui.add_space(14.0);
@@ -625,7 +708,11 @@ impl LibraryUi {
         let field = ui.add(
             egui::TextEdit::singleline(&mut self.new_category)
                 .id(input_id)
-                .hint_text(egui::RichText::new("Category name").size(12.5).color(tint(colors.muted, 170)))
+                .hint_text(
+                    egui::RichText::new("Category name")
+                        .size(12.5)
+                        .color(tint(colors.muted, 170)),
+                )
                 .desired_width(ui.available_width())
                 .char_limit(MAX_CATEGORY_CHARS)
                 .margin(egui::Margin::symmetric(8, 6))
@@ -635,8 +722,10 @@ impl LibraryUi {
             field.request_focus();
             self.focus_category_field = false;
         }
-        let enter = (field.lost_focus() || field.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let escape = (field.has_focus() || field.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let enter = (field.lost_focus() || field.has_focus())
+            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let escape = (field.has_focus() || field.lost_focus())
+            && ui.input(|i| i.key_pressed(egui::Key::Escape));
 
         let trimmed = self.new_category.trim();
         let valid = !trimmed.is_empty() && trimmed.chars().count() <= MAX_CATEGORY_CHARS;
@@ -659,17 +748,28 @@ impl LibraryUi {
                     submit = true;
                 }
             }
-            let cancel_btn = egui::Button::new(egui::RichText::new("Cancel").size(12.5).color(col(colors.muted)))
-                .frame(false)
-                .corner_radius(egui::CornerRadius::same(6))
-                .min_size(egui::vec2(0.0, 26.0));
+            let cancel_btn = egui::Button::new(
+                egui::RichText::new("Cancel")
+                    .size(12.5)
+                    .color(col(colors.muted)),
+            )
+            .frame(false)
+            .corner_radius(egui::CornerRadius::same(6))
+            .min_size(egui::vec2(0.0, 26.0));
             if ui.add(cancel_btn).clicked() {
                 cancel = true;
             }
         });
         if let Some(err) = &self.category_error {
             ui.add_space(3.0);
-            ui.add(egui::Label::new(egui::RichText::new(err).size(11.5).color(danger_text(colors))).wrap());
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(err)
+                        .size(11.5)
+                        .color(danger_text(colors)),
+                )
+                .wrap(),
+            );
         }
         if cancel {
             self.adding_category = false;
@@ -716,24 +816,45 @@ impl LibraryUi {
         let search_active = !self.search.trim().is_empty();
         let filtered = self.filter != LibraryFilter::All || search_active;
         let count_text = if filtered {
-            format!("{} of {} {}", visible.len(), total_all, if total_all == 1 { "book" } else { "books" })
+            format!(
+                "{} of {} {}",
+                visible.len(),
+                total_all,
+                if total_all == 1 { "book" } else { "books" }
+            )
         } else {
-            format!("{} {}", total_all, if total_all == 1 { "book" } else { "books" })
+            format!(
+                "{} {}",
+                total_all,
+                if total_all == 1 { "book" } else { "books" }
+            )
         };
 
         // Title row: heading + count.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 9.0;
-            ui.label(egui::RichText::new("Library").size(24.0).color(col(colors.text)));
+            ui.label(
+                egui::RichText::new("Library")
+                    .size(24.0)
+                    .color(col(colors.text)),
+            );
             ui.add_space(1.0);
-            ui.label(egui::RichText::new(&count_text).size(12.5).color(col(colors.muted)));
+            ui.label(
+                egui::RichText::new(&count_text)
+                    .size(12.5)
+                    .color(col(colors.muted)),
+            );
         });
         ui.add_space(9.0);
 
         // Toolbar: search first, then actions, wrapping on narrow windows.
         let avail = ui.available_width();
         let narrow = avail < 640.0;
-        let search_w = if narrow { (avail - SEARCH_CLEAR_W - 10.0).max(140.0) } else { 250.0 };
+        let search_w = if narrow {
+            (avail - SEARCH_CLEAR_W - 10.0).max(140.0)
+        } else {
+            250.0
+        };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 7.0);
             let search_id = ui.id().with("ketab-library-search");
@@ -811,9 +932,12 @@ impl LibraryUi {
         // share the leftover width evenly so cards stay around 145–190 px.
         let inner_w = (ui.available_width() - SCROLLBAR_GUTTER).max(MIN_CARD_W);
         let cols = (((inner_w + GRID_GAP) / (MIN_CARD_W + GRID_GAP)).floor() as usize).max(1);
-        let card_w = ((inner_w - GRID_GAP * (cols as f32 - 1.0)) / cols as f32).floor().max(MIN_CARD_W);
+        let card_w = ((inner_w - GRID_GAP * (cols as f32 - 1.0)) / cols as f32)
+            .floor()
+            .max(MIN_CARD_W);
         let cover_h = (card_w * COVER_ASPECT).round();
-        let row_h = cover_h + TITLE_TOP_GAP + TITLE_AREA_H + AUTHOR_AREA_H + CHIP_H + CARD_BOTTOM_PAD;
+        let row_h =
+            cover_h + TITLE_TOP_GAP + TITLE_AREA_H + AUTHOR_AREA_H + CHIP_H + CARD_BOTTOM_PAD;
         let rows = visible.len().div_ceil(cols);
         let cards = &library.data.books;
         let data_dir = library.data_dir.clone();
@@ -825,7 +949,10 @@ impl LibraryUi {
             .max_height(avail_h)
             .show_rows(ui, row_h, rows, |ui, row_range| {
                 for row in row_range {
-                    let (row_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), row_h), egui::Sense::hover());
+                    let (row_rect, _) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), row_h),
+                        egui::Sense::hover(),
+                    );
                     for column in 0..cols {
                         let slot = row * cols + column;
                         if slot >= visible.len() {
@@ -833,10 +960,23 @@ impl LibraryUi {
                         }
                         let book = &cards[visible[slot]];
                         let card_rect = egui::Rect::from_min_size(
-                            egui::pos2(row_rect.left() + column as f32 * (card_w + GRID_GAP), row_rect.top()),
+                            egui::pos2(
+                                row_rect.left() + column as f32 * (card_w + GRID_GAP),
+                                row_rect.top(),
+                            ),
                             egui::vec2(card_w, row_h),
                         );
-                        self.card(ui, colors, &data_dir, book, card_rect, card_w, cover_h, &mut pending_ops, actions);
+                        self.card(
+                            ui,
+                            colors,
+                            &data_dir,
+                            book,
+                            card_rect,
+                            card_w,
+                            cover_h,
+                            &mut pending_ops,
+                            actions,
+                        );
                     }
                 }
             });
@@ -846,7 +986,14 @@ impl LibraryUi {
         }
     }
 
-    fn empty_screen(&mut self, ui: &mut egui::Ui, library: &Library, colors: &ThemeColors, search_active: bool, actions: &mut Vec<LibraryAction>) {
+    fn empty_screen(
+        &mut self,
+        ui: &mut egui::Ui,
+        library: &Library,
+        colors: &ThemeColors,
+        search_active: bool,
+        actions: &mut Vec<LibraryAction>,
+    ) {
         const BOOK_ICON: NavIcon = NavIcon::Book;
         let no_books = library.data.books.is_empty();
         let mut title = String::new();
@@ -857,8 +1004,16 @@ impl LibraryUi {
         if no_books {
             title.push_str("Your library is empty");
             body.push_str("Add PDFs, EPUBs, comics or images to\nkeep them in one place. Nothing leaves this PC.");
-            buttons.push(EmptyButton { label: "+ Add books", style: ButtonStyle::Primary, action: EmptyAction::AddBooks });
-            buttons.push(EmptyButton { label: "Import a library export…", style: ButtonStyle::Subtle, action: EmptyAction::Import });
+            buttons.push(EmptyButton {
+                label: "+ Add books",
+                style: ButtonStyle::Primary,
+                action: EmptyAction::AddBooks,
+            });
+            buttons.push(EmptyButton {
+                label: "Import a library export…",
+                style: ButtonStyle::Subtle,
+                action: EmptyAction::Import,
+            });
         } else if search_active {
             let query = self.search.trim();
             let shown: String = if query.chars().count() > 34 {
@@ -869,7 +1024,11 @@ impl LibraryUi {
             icon = NavIcon::Search;
             title.push_str("No books found");
             body = format!("Nothing matches “{shown}” here.\nTry fewer or different words, or clear the search.");
-            buttons.push(EmptyButton { label: "Clear search", style: ButtonStyle::Primary, action: EmptyAction::ClearSearch });
+            buttons.push(EmptyButton {
+                label: "Clear search",
+                style: ButtonStyle::Primary,
+                action: EmptyAction::ClearSearch,
+            });
         } else {
             let filter = self.filter.clone();
             match filter {
@@ -878,37 +1037,67 @@ impl LibraryUi {
                     // every remaining book sits in Deleted.
                     title.push_str("No books on your shelves");
                     body.push_str("All of your books are in Deleted right now.\nRestore them or add something new.");
-                    buttons.push(EmptyButton { label: "+ Add books", style: ButtonStyle::Primary, action: EmptyAction::AddBooks });
-                    buttons.push(EmptyButton { label: "View Deleted", style: ButtonStyle::Secondary, action: EmptyAction::ShowDeleted });
+                    buttons.push(EmptyButton {
+                        label: "+ Add books",
+                        style: ButtonStyle::Primary,
+                        action: EmptyAction::AddBooks,
+                    });
+                    buttons.push(EmptyButton {
+                        label: "View Deleted",
+                        style: ButtonStyle::Secondary,
+                        action: EmptyAction::ShowDeleted,
+                    });
                 }
                 LibraryFilter::RecentlyRead => {
                     icon = NavIcon::Recent;
                     title.push_str("Nothing read yet");
-                    body.push_str("Books you open from your library will show up here,\nnewest first.");
-                    buttons.push(EmptyButton { label: "Browse all books", style: ButtonStyle::Secondary, action: EmptyAction::ShowAll });
+                    body.push_str(
+                        "Books you open from your library will show up here,\nnewest first.",
+                    );
+                    buttons.push(EmptyButton {
+                        label: "Browse all books",
+                        style: ButtonStyle::Secondary,
+                        action: EmptyAction::ShowAll,
+                    });
                 }
                 LibraryFilter::Favorites => {
                     icon = NavIcon::Favorite;
                     title.push_str("No favorites yet");
                     body.push_str("Right-click any book and choose\n“Add to favorites” to keep it handy here.");
-                    buttons.push(EmptyButton { label: "Browse all books", style: ButtonStyle::Secondary, action: EmptyAction::ShowAll });
+                    buttons.push(EmptyButton {
+                        label: "Browse all books",
+                        style: ButtonStyle::Secondary,
+                        action: EmptyAction::ShowAll,
+                    });
                 }
                 LibraryFilter::Read => {
                     icon = NavIcon::Read;
                     title.push_str(READ_EMPTY_TITLE);
                     body.push_str(READ_EMPTY_BODY);
-                    buttons.push(EmptyButton { label: "Browse all books", style: ButtonStyle::Secondary, action: EmptyAction::ShowAll });
+                    buttons.push(EmptyButton {
+                        label: "Browse all books",
+                        style: ButtonStyle::Secondary,
+                        action: EmptyAction::ShowAll,
+                    });
                 }
                 LibraryFilter::Deleted => {
                     icon = NavIcon::Deleted;
                     title.push_str("Deleted is empty");
-                    body.push_str("Books you move to Deleted appear here.\nYou can restore them at any time.");
+                    body.push_str(
+                        "Books you move to Deleted appear here.\nYou can restore them at any time.",
+                    );
                 }
                 LibraryFilter::Category(name) => {
                     icon = NavIcon::Folder;
                     title = format!("“{name}” is empty");
-                    body.push_str("Right-click any book and tick this category\nto put it on this shelf.");
-                    buttons.push(EmptyButton { label: "Browse all books", style: ButtonStyle::Secondary, action: EmptyAction::ShowAll });
+                    body.push_str(
+                        "Right-click any book and tick this category\nto put it on this shelf.",
+                    );
+                    buttons.push(EmptyButton {
+                        label: "Browse all books",
+                        style: ButtonStyle::Secondary,
+                        action: EmptyAction::ShowAll,
+                    });
                 }
             }
         }
@@ -949,7 +1138,10 @@ impl LibraryUi {
 
         // Self-heal: a cover that failed earlier may have appeared on disk
         // since (for example an embedded cover written by a library import).
-        if exists && self.failed.contains(&id) && library::cover_cache_path_in(data_dir, &id).is_file() {
+        if exists
+            && self.failed.contains(&id)
+            && library::cover_cache_path_in(data_dir, &id).is_file()
+        {
             self.failed.remove(&id);
         }
 
@@ -965,7 +1157,12 @@ impl LibraryUi {
         } else {
             None
         };
-        if exists && tex.is_none() && !self.worker_failed && !self.pending.contains(&id) && !self.failed.contains(&id) {
+        if exists
+            && tex.is_none()
+            && !self.worker_failed
+            && !self.pending.contains(&id)
+            && !self.failed.contains(&id)
+        {
             let path = book.path.clone();
             self.request_cover(&id, &path, data_dir);
         }
@@ -980,7 +1177,9 @@ impl LibraryUi {
         let book_cats: Vec<String> = book.categories.clone();
         let all_cats: Vec<String> = self.all_categories.clone();
         let remove_from_cat: Option<String> = match &self.filter {
-            LibraryFilter::Category(name) if book_cats.iter().any(|c| c == name) => Some(name.clone()),
+            LibraryFilter::Category(name) if book_cats.iter().any(|c| c == name) => {
+                Some(name.clone())
+            }
             _ => None,
         };
 
@@ -992,11 +1191,18 @@ impl LibraryUi {
 
         // Hover backdrop (expanded into the grid gap, painted before artwork).
         if hovered {
-            let hover_rect = egui::Rect::from_min_max(card_rect.min - egui::vec2(7.0, 7.0), card_rect.max + egui::vec2(7.0, 2.0));
+            let hover_rect = egui::Rect::from_min_max(
+                card_rect.min - egui::vec2(7.0, 7.0),
+                card_rect.max + egui::vec2(7.0, 2.0),
+            );
             painter.rect_filled(
                 hover_rect,
                 egui::CornerRadius::same(12),
-                col(mix(colors.app_bg, colors.card, if dark { 0.62 } else { 0.84 })),
+                col(mix(
+                    colors.app_bg,
+                    colors.card,
+                    if dark { 0.62 } else { 0.84 },
+                )),
             );
             if exists {
                 painter.rect_stroke(
@@ -1041,23 +1247,57 @@ impl LibraryUi {
         }
 
         if !exists {
-            painter.rect_stroke(cover_rect, radius, egui::Stroke::new(1.4_f32, danger_fill(colors)), egui::StrokeKind::Inside);
+            painter.rect_stroke(
+                cover_rect,
+                radius,
+                egui::Stroke::new(1.4_f32, danger_fill(colors)),
+                egui::StrokeKind::Inside,
+            );
             let dcol = danger_fill(colors);
             let pill_w = (cover_rect.width() - 22.0).clamp(86.0, 122.0);
-            let pill = egui::Rect::from_center_size(egui::pos2(cover_rect.center().x, cover_rect.bottom() - 19.0), egui::vec2(pill_w, 25.0));
+            let pill = egui::Rect::from_center_size(
+                egui::pos2(cover_rect.center().x, cover_rect.bottom() - 19.0),
+                egui::vec2(pill_w, 25.0),
+            );
             painter.rect_filled(pill, egui::CornerRadius::same(7), dcol);
-            painter.text(pill.center(), egui::Align2::CENTER_CENTER, "File missing", egui::FontId::proportional(12.0), egui::Color32::WHITE);
+            painter.text(
+                pill.center(),
+                egui::Align2::CENTER_CENTER,
+                "File missing",
+                egui::FontId::proportional(12.0),
+                egui::Color32::WHITE,
+            );
         }
 
         // ----- title (max two lines, ellipsised) ----------------------------
         let title_y = cover_rect.bottom() + TITLE_TOP_GAP;
-        let title_color = if exists { col(colors.text) } else { col(colors.muted) };
-        let title_galley = layout_clamped(ui, &title, egui::FontId::proportional(TITLE_SIZE), title_color, card_w, 2);
-        painter.galley(egui::pos2(card_rect.left(), title_y), title_galley, title_color);
+        let title_color = if exists {
+            col(colors.text)
+        } else {
+            col(colors.muted)
+        };
+        let title_galley = layout_clamped(
+            ui,
+            &title,
+            egui::FontId::proportional(TITLE_SIZE),
+            title_color,
+            card_w,
+            2,
+        );
+        painter.galley(
+            egui::pos2(card_rect.left(), title_y),
+            title_galley,
+            title_color,
+        );
 
         // ----- author (single line) -----------------------------------------
         let author_y = title_y + TITLE_AREA_H;
-        let author_text = ellipsize(painter, book.author_display(), egui::FontId::proportional(AUTHOR_SIZE), card_w);
+        let author_text = ellipsize(
+            painter,
+            book.author_display(),
+            egui::FontId::proportional(AUTHOR_SIZE),
+            card_w,
+        );
         painter.text(
             egui::pos2(card_rect.left(), author_y + 1.0),
             egui::Align2::LEFT_TOP,
@@ -1072,11 +1312,29 @@ impl LibraryUi {
         let mut cx = card_rect.left();
         if exists {
             if favorite {
-                cx = draw_chip(painter, cx, chip_y, chip_right, "Favorite", col(colors.accent), tint(colors.accent, if dark { 40 } else { 28 }), Some(NavIcon::Favorite));
+                cx = draw_chip(
+                    painter,
+                    cx,
+                    chip_y,
+                    chip_right,
+                    "Favorite",
+                    col(colors.accent),
+                    tint(colors.accent, if dark { 40 } else { 28 }),
+                    Some(NavIcon::Favorite),
+                );
             }
             if read {
                 let sc = success_rgb(colors);
-                cx = draw_chip(painter, cx, chip_y, chip_right, "Read", col(sc), tint(sc, if dark { 44 } else { 28 }), Some(NavIcon::Check));
+                cx = draw_chip(
+                    painter,
+                    cx,
+                    chip_y,
+                    chip_right,
+                    "Read",
+                    col(sc),
+                    tint(sc, if dark { 44 } else { 28 }),
+                    Some(NavIcon::Check),
+                );
             } else if book.last_read_at.is_some() {
                 let label = if book.progress_total > 0 {
                     let pct = (book.progress_fraction() * 100.0).round().clamp(1.0, 100.0) as u32;
@@ -1084,11 +1342,29 @@ impl LibraryUi {
                 } else {
                     "Reading".to_string()
                 };
-                cx = draw_chip(painter, cx, chip_y, chip_right, &label, col(colors.accent), tint(colors.accent, if dark { 34 } else { 22 }), Some(NavIcon::Recent));
+                cx = draw_chip(
+                    painter,
+                    cx,
+                    chip_y,
+                    chip_right,
+                    &label,
+                    col(colors.accent),
+                    tint(colors.accent, if dark { 34 } else { 22 }),
+                    Some(NavIcon::Recent),
+                );
             }
             let kind = book.kind.to_uppercase();
             if !kind.is_empty() {
-                let _ = draw_chip(painter, cx, chip_y, chip_right, &kind, col(colors.muted), tint(colors.text, if dark { 22 } else { 14 }), None);
+                let _ = draw_chip(
+                    painter,
+                    cx,
+                    chip_y,
+                    chip_right,
+                    &kind,
+                    col(colors.muted),
+                    tint(colors.text, if dark { 22 } else { 14 }),
+                    None,
+                );
             }
         }
 
@@ -1174,7 +1450,10 @@ impl LibraryUi {
         });
 
         if !exists {
-            let tip = format!("File missing:\n{}\nReconnect the file, or remove this entry from your library.", display_path(&path));
+            let tip = format!(
+                "File missing:\n{}\nReconnect the file, or remove this entry from your library.",
+                display_path(&path)
+            );
             resp.on_hover_text(tip);
         } else if clicked {
             actions.push(LibraryAction::Open(path));
@@ -1189,7 +1468,11 @@ impl LibraryUi {
                 LibraryOp::ToggleFavorite { id, title } => {
                     if let Some(on) = library.toggle_favorite(&id) {
                         changed = true;
-                        message = Some(if on { format!("Added “{title}” to favorites.") } else { format!("Removed “{title}” from favorites.") });
+                        message = Some(if on {
+                            format!("Added “{title}” to favorites.")
+                        } else {
+                            format!("Removed “{title}” from favorites.")
+                        });
                     }
                 }
                 LibraryOp::SetRead { id, title, read } => {
@@ -1198,16 +1481,27 @@ impl LibraryUi {
                         message = Some(read_toggle_message(&title, read));
                     }
                 }
-                LibraryOp::SetCategory { id, category, on, title } => {
+                LibraryOp::SetCategory {
+                    id,
+                    category,
+                    on,
+                    title,
+                } => {
                     if library.set_book_category(&id, &category, on) {
                         changed = true;
-                        message = Some(if on { format!("Added “{title}” to {category}.") } else { format!("Removed “{title}” from {category}.") });
+                        message = Some(if on {
+                            format!("Added “{title}” to {category}.")
+                        } else {
+                            format!("Removed “{title}” from {category}.")
+                        });
                     }
                 }
                 LibraryOp::SoftDelete { id, title } => {
                     if library.soft_delete(&id) {
                         changed = true;
-                        message = Some(format!("Moved “{title}” to Deleted. You can restore it any time."));
+                        message = Some(format!(
+                            "Moved “{title}” to Deleted. You can restore it any time."
+                        ));
                     }
                 }
                 LibraryOp::Restore { id, title } => {
@@ -1236,10 +1530,18 @@ impl LibraryUi {
     // ----- overlay: toast + confirmation dialogs ---------------------------
 
     fn paint_toast(&mut self, ui: &egui::Ui, colors: &ThemeColors, outer: egui::Rect, now: f64) {
-        let Some((text, kind, shown_at)) = self.toast.as_ref().map(|t| (t.text.clone(), t.kind, t.shown_at)) else {
+        let Some((text, kind, shown_at)) = self
+            .toast
+            .as_ref()
+            .map(|t| (t.text.clone(), t.kind, t.shown_at))
+        else {
             return;
         };
-        let life = if kind == ToastKind::Error { ERROR_TOAST_SECS } else { TOAST_SECS };
+        let life = if kind == ToastKind::Error {
+            ERROR_TOAST_SECS
+        } else {
+            TOAST_SECS
+        };
         let elapsed = now - shown_at;
         if !elapsed.is_finite() || elapsed < 0.0 || elapsed > life {
             return;
@@ -1249,42 +1551,91 @@ impl LibraryUi {
         let main_right = outer.right() - 18.0;
         let max_text_w = (main_right - main_left - 64.0).clamp(140.0, 480.0);
         let painter = ui.painter();
-        let text_color = if kind == ToastKind::Error { danger_text(colors) } else { col(colors.text) };
-        let galley = painter.layout(text, egui::FontId::proportional(13.0), text_color, max_text_w);
+        let text_color = if kind == ToastKind::Error {
+            danger_text(colors)
+        } else {
+            col(colors.text)
+        };
+        let galley = painter.layout(
+            text,
+            egui::FontId::proportional(13.0),
+            text_color,
+            max_text_w,
+        );
         let pad_x = 14.0;
         let pad_y = 10.0;
         let icon_w = 24.0;
-        let w = (galley.size().x + icon_w + pad_x * 2.0).max(150.0).min(main_right - main_left);
+        let w = (galley.size().x + icon_w + pad_x * 2.0)
+            .max(150.0)
+            .min(main_right - main_left);
         let h = galley.size().y + pad_y * 2.0;
         let center_x = (main_left + main_right) * 0.5;
-        let rect = egui::Rect::from_min_size(egui::pos2(center_x - w * 0.5, outer.bottom() - 16.0 - h), egui::vec2(w, h));
-        painter.rect_filled(rect.translate(egui::vec2(0.0, 3.0)), egui::CornerRadius::same(12), egui::Color32::from_black_alpha(if dark { 80 } else { 26 }));
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(center_x - w * 0.5, outer.bottom() - 16.0 - h),
+            egui::vec2(w, h),
+        );
+        painter.rect_filled(
+            rect.translate(egui::vec2(0.0, 3.0)),
+            egui::CornerRadius::same(12),
+            egui::Color32::from_black_alpha(if dark { 80 } else { 26 }),
+        );
         painter.rect_filled(rect, egui::CornerRadius::same(12), col(colors.card));
-        let border = if kind == ToastKind::Error { tint(danger_text_rgb(colors), 150) } else { border_color(colors) };
-        painter.rect_stroke(rect, egui::CornerRadius::same(12), egui::Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
+        let border = if kind == ToastKind::Error {
+            tint(danger_text_rgb(colors), 150)
+        } else {
+            border_color(colors)
+        };
+        painter.rect_stroke(
+            rect,
+            egui::CornerRadius::same(12),
+            egui::Stroke::new(1.0_f32, border),
+            egui::StrokeKind::Inside,
+        );
 
         let icon_c = egui::pos2(rect.left() + pad_x + 7.0, rect.center().y);
         if kind == ToastKind::Error {
             let d = danger_fill(colors);
             painter.circle_filled(icon_c, 8.0, d);
             let fg = egui::Color32::WHITE;
-            painter.line_segment([egui::pos2(icon_c.x, icon_c.y - 4.0), egui::pos2(icon_c.x, icon_c.y + 0.8)], egui::Stroke::new(1.7_f32, fg));
+            painter.line_segment(
+                [
+                    egui::pos2(icon_c.x, icon_c.y - 4.0),
+                    egui::pos2(icon_c.x, icon_c.y + 0.8),
+                ],
+                egui::Stroke::new(1.7_f32, fg),
+            );
             painter.circle_filled(egui::pos2(icon_c.x, icon_c.y + 3.9), 1.05, fg);
         } else {
             painter.circle_filled(icon_c, 8.0, tint(colors.accent, if dark { 46 } else { 34 }));
             let fg = col(colors.accent);
             painter.add(egui::Shape::line(
-                vec![egui::pos2(icon_c.x - 3.4, icon_c.y + 0.2), egui::pos2(icon_c.x - 0.9, icon_c.y + 2.7), egui::pos2(icon_c.x + 3.8, icon_c.y - 2.6)],
+                vec![
+                    egui::pos2(icon_c.x - 3.4, icon_c.y + 0.2),
+                    egui::pos2(icon_c.x - 0.9, icon_c.y + 2.7),
+                    egui::pos2(icon_c.x + 3.8, icon_c.y - 2.6),
+                ],
                 egui::Stroke::new(1.7_f32, fg),
             ));
         }
-        painter.galley(egui::pos2(rect.left() + pad_x + icon_w, rect.top() + pad_y), galley, text_color);
+        painter.galley(
+            egui::pos2(rect.left() + pad_x + icon_w, rect.top() + pad_y),
+            galley,
+            text_color,
+        );
 
         let remaining = (life - elapsed).max(0.02);
-        ui.ctx().request_repaint_after(Duration::from_secs_f64(remaining));
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(remaining));
     }
 
-    fn handle_modals(&mut self, ui: &egui::Ui, library: &mut Library, colors: &ThemeColors, style: &egui::Style, outer: egui::Rect) {
+    fn handle_modals(
+        &mut self,
+        ui: &egui::Ui,
+        library: &mut Library,
+        colors: &ThemeColors,
+        style: &egui::Style,
+        outer: egui::Rect,
+    ) {
         enum Which {
             RemoveBook(String, String),
             DeleteCategory(String),
@@ -1300,7 +1651,9 @@ impl LibraryUi {
         } else {
             None
         };
-        let Some(which) = which else { return; };
+        let Some(which) = which else {
+            return;
+        };
 
         let dark = colors.is_dark();
         let (title, body, confirm_label, confirm_hover): (String, String, &'static str, &'static str) = match &which {
@@ -1322,9 +1675,21 @@ impl LibraryUi {
 
         // Dim everything behind the dialog; the scrim also swallows clicks so
         // the grid underneath cannot be activated while the dialog is open.
-        ui.painter().rect_filled(outer, egui::CornerRadius::ZERO, egui::Color32::from_black_alpha(if dark { 150 } else { 92 }));
-        let scrim = ui.interact(outer, ui.id().with("ketab-lib-modal-scrim"), egui::Sense::click());
-        let mut choice: Option<Choice> = if scrim.clicked() { Some(Choice::Cancel) } else { None };
+        ui.painter().rect_filled(
+            outer,
+            egui::CornerRadius::ZERO,
+            egui::Color32::from_black_alpha(if dark { 150 } else { 92 }),
+        );
+        let scrim = ui.interact(
+            outer,
+            ui.id().with("ketab-lib-modal-scrim"),
+            egui::Sense::click(),
+        );
+        let mut choice: Option<Choice> = if scrim.clicked() {
+            Some(Choice::Cancel)
+        } else {
+            None
+        };
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             choice = Some(Choice::Cancel);
         }
@@ -1342,16 +1707,36 @@ impl LibraryUi {
                     .stroke(egui::Stroke::new(1.0_f32, border_color(colors)))
                     .corner_radius(egui::CornerRadius::same(14))
                     .inner_margin(egui::Margin::same(22))
-                    .shadow(egui::Shadow { offset: [0, 12], blur: 36, spread: 0, color: egui::Color32::from_black_alpha(if dark { 130 } else { 70 }) })
+                    .shadow(egui::Shadow {
+                        offset: [0, 12],
+                        blur: 36,
+                        spread: 0,
+                        color: egui::Color32::from_black_alpha(if dark { 130 } else { 70 }),
+                    })
                     .show(ui, |ui| {
                         ui.set_width(dialog_w - 44.0);
-                        ui.label(egui::RichText::new(&title).size(18.0).color(col(colors.text)));
+                        ui.label(
+                            egui::RichText::new(&title)
+                                .size(18.0)
+                                .color(col(colors.text)),
+                        );
                         ui.add_space(9.0);
-                        ui.add(egui::Label::new(egui::RichText::new(&body).size(13.0).color(col(colors.muted))).wrap());
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&body)
+                                    .size(13.0)
+                                    .color(col(colors.muted)),
+                            )
+                            .wrap(),
+                        );
                         ui.add_space(18.0);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            if ui.add(danger_button(confirm_label, colors)).on_hover_text(confirm_hover).clicked() {
+                            if ui
+                                .add(danger_button(confirm_label, colors))
+                                .on_hover_text(confirm_hover)
+                                .clicked()
+                            {
                                 choice = Some(Choice::Confirm);
                             }
                             if ui.add(secondary_button("Cancel", colors)).clicked() {
@@ -1389,7 +1774,9 @@ impl LibraryUi {
                             }
                         }
                         match library.save() {
-                            Ok(()) => self.info(format!("Category “{name}” deleted. Books were kept.")),
+                            Ok(()) => {
+                                self.info(format!("Category “{name}” deleted. Books were kept."))
+                            }
                             Err(e) => self.error(format!("Couldn’t save your library: {e}")),
                         }
                     }
@@ -1404,14 +1791,35 @@ impl LibraryUi {
 // ---------------------------------------------------------------------------
 
 enum LibraryOp {
-    ToggleFavorite { id: String, title: String },
+    ToggleFavorite {
+        id: String,
+        title: String,
+    },
     /// Explicit right-click "Add to Read" / "Remove from Read" choice. It is
     /// the only UI operation that changes [`LibraryBook::read`].
-    SetRead { id: String, title: String, read: bool },
-    SetCategory { id: String, title: String, category: String, on: bool },
-    SoftDelete { id: String, title: String },
-    Restore { id: String, title: String },
-    RequestRemove { id: String, title: String },
+    SetRead {
+        id: String,
+        title: String,
+        read: bool,
+    },
+    SetCategory {
+        id: String,
+        title: String,
+        category: String,
+        on: bool,
+    },
+    SoftDelete {
+        id: String,
+        title: String,
+    },
+    Restore {
+        id: String,
+        title: String,
+    },
+    RequestRemove {
+        id: String,
+        title: String,
+    },
 }
 
 /// Label of the right-click action that adds a book to, or removes it from,
@@ -1467,7 +1875,14 @@ struct SidebarCounts {
 
 impl SidebarCounts {
     fn compute(library: &Library) -> Self {
-        let mut counts = Self { all: 0, recent: 0, favorites: 0, read: 0, deleted: 0, categories: HashMap::new() };
+        let mut counts = Self {
+            all: 0,
+            recent: 0,
+            favorites: 0,
+            read: 0,
+            deleted: 0,
+            categories: HashMap::new(),
+        };
         for book in &library.data.books {
             if book.deleted {
                 counts.deleted += 1;
@@ -1484,14 +1899,20 @@ impl SidebarCounts {
                 counts.read += 1;
             }
             for category in &book.categories {
-                *counts.categories.entry(category.to_lowercase()).or_insert(0) += 1;
+                *counts
+                    .categories
+                    .entry(category.to_lowercase())
+                    .or_insert(0) += 1;
             }
         }
         counts
     }
 
     fn category(&self, name: &str) -> usize {
-        self.categories.get(&name.to_lowercase()).copied().unwrap_or(0)
+        self.categories
+            .get(&name.to_lowercase())
+            .copied()
+            .unwrap_or(0)
     }
 }
 
@@ -1521,7 +1942,11 @@ fn on_color(rgb: [u8; 3]) -> egui::Color32 {
 }
 
 fn border_color(colors: &ThemeColors) -> egui::Color32 {
-    col(mix(colors.card, colors.text, if colors.is_dark() { 0.17 } else { 0.14 }))
+    col(mix(
+        colors.card,
+        colors.text,
+        if colors.is_dark() { 0.17 } else { 0.14 },
+    ))
 }
 
 fn success_rgb(colors: &ThemeColors) -> [u8; 3] {
@@ -1555,7 +1980,11 @@ fn danger_fill(colors: &ThemeColors) -> egui::Color32 {
 /// into `style` so the library screen looks consistent in all five themes.
 fn apply_theme(style: &mut egui::Style, colors: &ThemeColors) {
     let dark = colors.is_dark();
-    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let mut v = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
     let card_rgb = colors.card;
     let app_rgb = colors.app_bg;
     let field_rgb = mix(card_rgb, app_rgb, if dark { 0.30 } else { 0.42 });
@@ -1572,8 +2001,18 @@ fn apply_theme(style: &mut egui::Style, colors: &ThemeColors) {
     v.window_stroke = egui::Stroke::new(1.0_f32, border);
     v.window_corner_radius = egui::CornerRadius::same(12);
     v.menu_corner_radius = egui::CornerRadius::same(9);
-    v.window_shadow = egui::Shadow { offset: [0, 8], blur: 28, spread: 0, color: egui::Color32::from_black_alpha(if dark { 120 } else { 36 }) };
-    v.popup_shadow = egui::Shadow { offset: [0, 5], blur: 18, spread: 0, color: egui::Color32::from_black_alpha(if dark { 130 } else { 44 }) };
+    v.window_shadow = egui::Shadow {
+        offset: [0, 8],
+        blur: 28,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(if dark { 120 } else { 36 }),
+    };
+    v.popup_shadow = egui::Shadow {
+        offset: [0, 5],
+        blur: 18,
+        spread: 0,
+        color: egui::Color32::from_black_alpha(if dark { 130 } else { 44 }),
+    };
     v.extreme_bg_color = col(field_rgb);
     v.faint_bg_color = col(mix(card_rgb, app_rgb, 0.45));
     v.hyperlink_color = col(colors.accent);
@@ -1583,29 +2022,64 @@ fn apply_theme(style: &mut egui::Style, colors: &ThemeColors) {
     v.selection.stroke = egui::Stroke::new(1.0_f32, col(colors.text));
 
     let radius = egui::CornerRadius::same(8);
-    let make = |bg: egui::Color32, stroke: egui::Stroke, fg: egui::Color32, expansion: f32| egui::style::WidgetVisuals {
-        bg_fill: bg,
-        weak_bg_fill: bg,
-        bg_stroke: stroke,
-        corner_radius: radius,
-        fg_stroke: egui::Stroke::new(1.0_f32, fg),
-        expansion,
+    let make = |bg: egui::Color32, stroke: egui::Stroke, fg: egui::Color32, expansion: f32| {
+        egui::style::WidgetVisuals {
+            bg_fill: bg,
+            weak_bg_fill: bg,
+            bg_stroke: stroke,
+            corner_radius: radius,
+            fg_stroke: egui::Stroke::new(1.0_f32, fg),
+            expansion,
+        }
     };
-    v.widgets.noninteractive = make(col(card_rgb), egui::Stroke::new(1.0_f32, border), col(colors.text), 0.0);
-    v.widgets.inactive = make(col(button_rgb), egui::Stroke::new(1.0_f32, border), col(colors.text), 0.0);
-    v.widgets.hovered = make(col(hover_rgb), egui::Stroke::new(1.0_f32, hover_border), col(colors.text), 0.0);
-    v.widgets.active = make(col(active_rgb), egui::Stroke::new(1.0_f32, col(colors.accent)), col(colors.text), 0.0);
-    v.widgets.open = make(col(active_rgb), egui::Stroke::new(1.0_f32, col(colors.accent)), col(colors.text), 0.0);
+    v.widgets.noninteractive = make(
+        col(card_rgb),
+        egui::Stroke::new(1.0_f32, border),
+        col(colors.text),
+        0.0,
+    );
+    v.widgets.inactive = make(
+        col(button_rgb),
+        egui::Stroke::new(1.0_f32, border),
+        col(colors.text),
+        0.0,
+    );
+    v.widgets.hovered = make(
+        col(hover_rgb),
+        egui::Stroke::new(1.0_f32, hover_border),
+        col(colors.text),
+        0.0,
+    );
+    v.widgets.active = make(
+        col(active_rgb),
+        egui::Stroke::new(1.0_f32, col(colors.accent)),
+        col(colors.text),
+        0.0,
+    );
+    v.widgets.open = make(
+        col(active_rgb),
+        egui::Stroke::new(1.0_f32, col(colors.accent)),
+        col(colors.text),
+        0.0,
+    );
     style.visuals = v;
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(11.0, 6.0);
     style.spacing.menu_margin = egui::Margin::same(6);
     // Keep widget text at the same sizes the host sets up, independent of the
     // style passed in (tests use egui's default style).
-    style.text_styles.insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
-    style.text_styles.insert(egui::TextStyle::Button, egui::FontId::proportional(13.5));
-    style.text_styles.insert(egui::TextStyle::Small, egui::FontId::proportional(11.5));
-    style.text_styles.insert(egui::TextStyle::Heading, egui::FontId::proportional(22.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(13.5));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Small, egui::FontId::proportional(11.5));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Heading, egui::FontId::proportional(22.0));
 }
 
 fn primary_button(label: &str, colors: &ThemeColors) -> egui::Button<'static> {
@@ -1619,36 +2093,64 @@ fn primary_button(label: &str, colors: &ThemeColors) -> egui::Button<'static> {
 
 fn secondary_button(label: &str, colors: &ThemeColors) -> egui::Button<'static> {
     let fill = mix(colors.card, colors.app_bg, 0.32);
-    egui::Button::new(egui::RichText::new(label).size(13.5).color(col(colors.text)))
-        .fill(col(fill))
-        .stroke(egui::Stroke::new(1.0_f32, border_color(colors)))
-        .corner_radius(egui::CornerRadius::same(8))
-        .min_size(egui::vec2(0.0, 32.0))
+    egui::Button::new(
+        egui::RichText::new(label)
+            .size(13.5)
+            .color(col(colors.text)),
+    )
+    .fill(col(fill))
+    .stroke(egui::Stroke::new(1.0_f32, border_color(colors)))
+    .corner_radius(egui::CornerRadius::same(8))
+    .min_size(egui::vec2(0.0, 32.0))
 }
 
 fn danger_button(label: &str, colors: &ThemeColors) -> egui::Button<'static> {
     let fill = danger_fill(colors);
-    egui::Button::new(egui::RichText::new(label).size(13.5).color(egui::Color32::WHITE))
-        .fill(fill)
-        .stroke(egui::Stroke::NONE)
-        .corner_radius(egui::CornerRadius::same(8))
-        .min_size(egui::vec2(0.0, 32.0))
+    egui::Button::new(
+        egui::RichText::new(label)
+            .size(13.5)
+            .color(egui::Color32::WHITE),
+    )
+    .fill(fill)
+    .stroke(egui::Stroke::NONE)
+    .corner_radius(egui::CornerRadius::same(8))
+    .min_size(egui::vec2(0.0, 32.0))
 }
 
 /// Muted text-link style button that warms up on hover (used for "Turn off
 /// library").
 fn link_button(ui: &mut egui::Ui, label: &str, colors: &ThemeColors) -> egui::Response {
     let font = egui::FontId::proportional(12.5);
-    let probe = ui.painter().layout_no_wrap(label.to_string(), font.clone(), col(colors.muted));
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(probe.size().x + 16.0, 32.0), egui::Sense::click());
+    let probe = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font.clone(), col(colors.muted));
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(probe.size().x + 16.0, 32.0),
+        egui::Sense::click(),
+    );
     let hovered = resp.hovered();
     let painter = ui.painter_at(rect);
     if hovered {
-        painter.rect_filled(rect, egui::CornerRadius::same(7), tint(colors.text, if colors.is_dark() { 22 } else { 12 }));
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(7),
+            tint(colors.text, if colors.is_dark() { 22 } else { 12 }),
+        );
     }
-    let fg = if hovered { col(colors.text) } else { col(colors.muted) };
+    let fg = if hovered {
+        col(colors.text)
+    } else {
+        col(colors.muted)
+    };
     let galley = painter.layout_no_wrap(label.to_string(), font, fg);
-    painter.galley(egui::pos2(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5), galley, fg);
+    painter.galley(
+        egui::pos2(
+            rect.center().x - galley.size().x * 0.5,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        fg,
+    );
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -1658,11 +2160,22 @@ fn link_button(ui: &mut egui::Ui, label: &str, colors: &ThemeColors) -> egui::Re
 fn paint_brand_mark(painter: &egui::Painter, rect: egui::Rect, colors: &ThemeColors) {
     painter.rect_filled(rect, egui::CornerRadius::same(8), col(colors.accent));
     painter.add(
-        egui::Shadow { offset: [0, 2], blur: 6, spread: 0, color: egui::Color32::from_black_alpha(if colors.is_dark() { 70 } else { 30 }) }
-            .as_shape(rect, egui::CornerRadius::same(8)),
+        egui::Shadow {
+            offset: [0, 2],
+            blur: 6,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(if colors.is_dark() { 70 } else { 30 }),
+        }
+        .as_shape(rect, egui::CornerRadius::same(8)),
     );
     painter.rect_filled(rect, egui::CornerRadius::same(8), col(colors.accent));
-    paint_icon(painter, NavIcon::Book, rect.center(), 16.0, on_color(colors.accent));
+    paint_icon(
+        painter,
+        NavIcon::Book,
+        rect.center(),
+        16.0,
+        on_color(colors.accent),
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1691,8 +2204,17 @@ fn paint_icon(painter: &egui::Painter, icon: NavIcon, c: egui::Pos2, s: f32, col
         NavIcon::All => {
             let side = s * 0.34;
             let r = (s * 0.08).round().clamp(1.0, 2.0) as u8;
-            for (dx, dy) in [(-0.26f32, -0.26f32), (0.26, -0.26), (-0.26, 0.26), (0.26, 0.26)] {
-                painter.rect_filled(egui::Rect::from_center_size(p(dx, dy), egui::vec2(side, side)), egui::CornerRadius::same(r), color);
+            for (dx, dy) in [
+                (-0.26f32, -0.26f32),
+                (0.26, -0.26),
+                (-0.26, 0.26),
+                (0.26, 0.26),
+            ] {
+                painter.rect_filled(
+                    egui::Rect::from_center_size(p(dx, dy), egui::vec2(side, side)),
+                    egui::CornerRadius::same(r),
+                    color,
+                );
             }
         }
         NavIcon::Recent => {
@@ -1707,16 +2229,40 @@ fn paint_icon(painter: &egui::Painter, icon: NavIcon, c: egui::Pos2, s: f32, col
                 let r = if i % 2 == 0 { 0.49 } else { 0.22 };
                 pts.push(p(angle.cos() * r, angle.sin() * r));
             }
-            painter.add(egui::epaint::PathShape { points: pts, closed: true, fill: color, stroke: egui::epaint::PathStroke::NONE });
+            painter.add(egui::epaint::PathShape {
+                points: pts,
+                closed: true,
+                fill: color,
+                stroke: egui::epaint::PathStroke::NONE,
+            });
         }
         NavIcon::Read => {
             painter.circle_stroke(c, s * 0.42, stroke);
-            painter.add(egui::Shape::line(vec![p(-0.20, 0.01), p(-0.05, 0.16), p(0.22, -0.15)], stroke));
+            painter.add(egui::Shape::line(
+                vec![p(-0.20, 0.01), p(-0.05, 0.16), p(0.22, -0.15)],
+                stroke,
+            ));
         }
         NavIcon::Deleted => {
             painter.line_segment([p(-0.44, -0.27), p(0.44, -0.27)], stroke);
-            painter.add(egui::Shape::line(vec![p(-0.17, -0.27), p(-0.13, -0.41), p(0.13, -0.41), p(0.17, -0.27)], stroke));
-            painter.add(egui::Shape::line(vec![p(-0.32, -0.13), p(-0.27, 0.42), p(0.27, 0.42), p(0.32, -0.13)], stroke));
+            painter.add(egui::Shape::line(
+                vec![
+                    p(-0.17, -0.27),
+                    p(-0.13, -0.41),
+                    p(0.13, -0.41),
+                    p(0.17, -0.27),
+                ],
+                stroke,
+            ));
+            painter.add(egui::Shape::line(
+                vec![
+                    p(-0.32, -0.13),
+                    p(-0.27, 0.42),
+                    p(0.27, 0.42),
+                    p(0.32, -0.13),
+                ],
+                stroke,
+            ));
             let thin = egui::Stroke::new(sw * 0.85, color);
             painter.line_segment([p(-0.10, 0.02), p(-0.08, 0.28)], thin);
             painter.line_segment([p(0.10, 0.02), p(0.08, 0.28)], thin);
@@ -1731,17 +2277,37 @@ fn paint_icon(painter: &egui::Painter, icon: NavIcon, c: egui::Pos2, s: f32, col
         NavIcon::Book => {
             let outline = egui::Rect::from_min_max(p(-0.37, -0.48), p(0.37, 0.48));
             let r = (s * 0.09).round().clamp(1.0, 5.0) as u8;
-            painter.rect_stroke(outline, egui::CornerRadius::same(r), stroke, egui::StrokeKind::Middle);
-            painter.line_segment([p(-0.20, -0.45), p(-0.20, 0.45)], egui::Stroke::new(sw * 0.8, color));
-            painter.line_segment([p(-0.06, -0.14), p(0.20, -0.14)], egui::Stroke::new(sw * 0.8, color));
-            painter.line_segment([p(-0.06, 0.03), p(0.20, 0.03)], egui::Stroke::new(sw * 0.8, color));
+            painter.rect_stroke(
+                outline,
+                egui::CornerRadius::same(r),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            painter.line_segment(
+                [p(-0.20, -0.45), p(-0.20, 0.45)],
+                egui::Stroke::new(sw * 0.8, color),
+            );
+            painter.line_segment(
+                [p(-0.06, -0.14), p(0.20, -0.14)],
+                egui::Stroke::new(sw * 0.8, color),
+            );
+            painter.line_segment(
+                [p(-0.06, 0.03), p(0.20, 0.03)],
+                egui::Stroke::new(sw * 0.8, color),
+            );
         }
         NavIcon::Search => {
             painter.circle_stroke(p(-0.08, -0.08), s * 0.29, stroke);
-            painter.line_segment([p(0.14, 0.14), p(0.40, 0.40)], egui::Stroke::new(sw * 1.15, color));
+            painter.line_segment(
+                [p(0.14, 0.14), p(0.40, 0.40)],
+                egui::Stroke::new(sw * 1.15, color),
+            );
         }
         NavIcon::Check => {
-            painter.add(egui::Shape::line(vec![p(-0.30, 0.02), p(-0.08, 0.24), p(0.32, -0.22)], egui::Stroke::new(sw * 1.2, color)));
+            painter.add(egui::Shape::line(
+                vec![p(-0.30, 0.02), p(-0.08, 0.24), p(0.32, -0.22)],
+                egui::Stroke::new(sw * 1.2, color),
+            ));
         }
     }
 }
@@ -1762,7 +2328,10 @@ fn ellipsize(painter: &egui::Painter, text: &str, font: egui::FontId, max_w: f32
         let mid = (lo + hi + 1) / 2;
         let mut probe: String = chars[..mid].iter().collect();
         probe.push('…');
-        let w = painter.layout_no_wrap(probe, font.clone(), egui::Color32::WHITE).size().x;
+        let w = painter
+            .layout_no_wrap(probe, font.clone(), egui::Color32::WHITE)
+            .size()
+            .x;
         if w <= max_w {
             lo = mid;
         } else {
@@ -1777,8 +2346,17 @@ fn ellipsize(painter: &egui::Painter, text: &str, font: egui::FontId, max_w: f32
 /// Word-wrap `text` to `width`, clamping to `max_lines` with a trailing
 /// ellipsis on the last line. Uses egui's own text layout so wrapping matches
 /// the rest of the UI.
-fn layout_clamped(ui: &egui::Ui, text: &str, font: egui::FontId, color: egui::Color32, width: f32, max_lines: usize) -> Arc<egui::Galley> {
-    let full = ui.painter().layout(text.to_string(), font.clone(), color, width);
+fn layout_clamped(
+    ui: &egui::Ui,
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    width: f32,
+    max_lines: usize,
+) -> Arc<egui::Galley> {
+    let full = ui
+        .painter()
+        .layout(text.to_string(), font.clone(), color, width);
     if full.rows.len() <= max_lines {
         return full;
     }
@@ -1803,7 +2381,16 @@ fn layout_clamped(ui: &egui::Ui, text: &str, font: egui::FontId, color: egui::Co
 
 /// Small rounded status pill with optional leading icon. Returns the x
 /// coordinate where the next chip should start (unchanged if it did not fit).
-fn draw_chip(painter: &egui::Painter, x: f32, y: f32, right: f32, label: &str, fg: egui::Color32, bg: egui::Color32, icon: Option<NavIcon>) -> f32 {
+fn draw_chip(
+    painter: &egui::Painter,
+    x: f32,
+    y: f32,
+    right: f32,
+    label: &str,
+    fg: egui::Color32,
+    bg: egui::Color32,
+    icon: Option<NavIcon>,
+) -> f32 {
     let font = egui::FontId::proportional(CHIP_SIZE);
     let galley = painter.layout_no_wrap(label.to_string(), font, fg);
     let icon_w = if icon.is_some() { 12.0 } else { 0.0 };
@@ -1819,7 +2406,11 @@ fn draw_chip(painter: &egui::Painter, x: f32, y: f32, right: f32, label: &str, f
         paint_icon(painter, ic, egui::pos2(tx + 5.0, rect.center().y), 10.5, fg);
         tx += icon_w;
     }
-    painter.galley(egui::pos2(tx, rect.center().y - galley.size().y * 0.5), galley, fg);
+    painter.galley(
+        egui::pos2(tx, rect.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
     rect.right() + 5.0
 }
 
@@ -1827,33 +2418,71 @@ fn draw_chip(painter: &egui::Painter, x: f32, y: f32, right: f32, label: &str, f
 // Painted sidebar rows
 // ---------------------------------------------------------------------------
 
-fn nav_row(ui: &mut egui::Ui, colors: &ThemeColors, icon: NavIcon, label: &str, count: usize, selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
+fn nav_row(
+    ui: &mut egui::Ui,
+    colors: &ThemeColors,
+    icon: NavIcon,
+    label: &str,
+    count: usize,
+    selected: bool,
+) -> egui::Response {
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
     let dark = colors.is_dark();
     let accent = col(colors.accent);
     let hovered = resp.hovered();
     let painter = ui.painter_at(rect);
     if selected {
-        painter.rect_filled(rect, egui::CornerRadius::same(8), tint(colors.accent, if dark { 44 } else { 28 }));
-        let bar = egui::Rect::from_min_size(egui::pos2(rect.left() + 3.0, rect.center().y - 8.0), egui::vec2(3.0, 16.0));
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(8),
+            tint(colors.accent, if dark { 44 } else { 28 }),
+        );
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 3.0, rect.center().y - 8.0),
+            egui::vec2(3.0, 16.0),
+        );
         painter.rect_filled(bar, egui::CornerRadius::same(2), accent);
     } else if hovered {
-        painter.rect_filled(rect, egui::CornerRadius::same(8), tint(colors.text, if dark { 22 } else { 13 }));
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(8),
+            tint(colors.text, if dark { 22 } else { 13 }),
+        );
     }
     let fg = if selected { accent } else { col(colors.text) };
-    paint_icon(&painter, icon, egui::pos2(rect.left() + 19.0, rect.center().y), 14.0, if selected { accent } else { col(colors.muted) });
+    paint_icon(
+        &painter,
+        icon,
+        egui::pos2(rect.left() + 19.0, rect.center().y),
+        14.0,
+        if selected { accent } else { col(colors.muted) },
+    );
 
     let count_color = if selected { accent } else { col(colors.muted) };
-    let count_galley = painter.layout_no_wrap(count.to_string(), egui::FontId::proportional(12.0), count_color);
+    let count_galley = painter.layout_no_wrap(
+        count.to_string(),
+        egui::FontId::proportional(12.0),
+        count_color,
+    );
     let count_w = count_galley.size().x;
-    let count_pos = egui::pos2(rect.right() - 12.0 - count_w, rect.center().y - count_galley.size().y * 0.5);
+    let count_pos = egui::pos2(
+        rect.right() - 12.0 - count_w,
+        rect.center().y - count_galley.size().y * 0.5,
+    );
     painter.galley(count_pos, count_galley, count_color);
 
     let label_x = rect.left() + 35.0;
     let max_w = (rect.right() - 12.0 - count_w - 8.0 - label_x).max(16.0);
     let font = egui::FontId::proportional(14.0);
     let text = ellipsize(&painter, label, font.clone(), max_w);
-    painter.text(egui::pos2(label_x, rect.center().y), egui::Align2::LEFT_CENTER, text, font, fg);
+    painter.text(
+        egui::pos2(label_x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        font,
+        fg,
+    );
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -1861,20 +2490,37 @@ fn nav_row(ui: &mut egui::Ui, colors: &ThemeColors, icon: NavIcon, label: &str, 
 }
 
 fn categories_header(ui: &mut egui::Ui, colors: &ThemeColors, expanded: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 27.0), egui::Sense::click());
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 27.0), egui::Sense::click());
     let hovered = resp.hovered();
     let painter = ui.painter_at(rect);
     if hovered {
-        painter.rect_filled(rect, egui::CornerRadius::same(6), tint(colors.text, if colors.is_dark() { 20 } else { 12 }));
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(6),
+            tint(colors.text, if colors.is_dark() { 20 } else { 12 }),
+        );
     }
     let cx = rect.left() + 13.0;
     let cy = rect.center().y;
     let pts = if expanded {
-        vec![egui::pos2(cx - 4.0, cy - 2.0), egui::pos2(cx + 4.0, cy - 2.0), egui::pos2(cx, cy + 3.5)]
+        vec![
+            egui::pos2(cx - 4.0, cy - 2.0),
+            egui::pos2(cx + 4.0, cy - 2.0),
+            egui::pos2(cx, cy + 3.5),
+        ]
     } else {
-        vec![egui::pos2(cx - 2.0, cy - 4.0), egui::pos2(cx + 3.5, cy), egui::pos2(cx - 2.0, cy + 4.0)]
+        vec![
+            egui::pos2(cx - 2.0, cy - 4.0),
+            egui::pos2(cx + 3.5, cy),
+            egui::pos2(cx - 2.0, cy + 4.0),
+        ]
     };
-    painter.add(egui::Shape::convex_polygon(pts, col(colors.muted), egui::Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(
+        pts,
+        col(colors.muted),
+        egui::Stroke::NONE,
+    ));
     painter.text(
         egui::pos2(rect.left() + 25.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -1890,49 +2536,117 @@ fn categories_header(ui: &mut egui::Ui, colors: &ThemeColors, expanded: bool) ->
 
 /// Category row. Returns `(row_clicked, delete_clicked)`; the small × button is
 /// a nested hit target that never selects the row.
-fn category_row(ui: &mut egui::Ui, colors: &ThemeColors, name: &str, count: usize, selected: bool) -> (bool, bool) {
+fn category_row(
+    ui: &mut egui::Ui,
+    colors: &ThemeColors,
+    name: &str,
+    count: usize,
+    selected: bool,
+) -> (bool, bool) {
     let dark = colors.is_dark();
     let accent = col(colors.accent);
     let muted = col(colors.muted);
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
-    let del_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 16.0, rect.center().y), egui::vec2(24.0, 24.0));
-    let del_resp = ui.interact(del_rect, ui.id().with(("ketab-lib-del-category", name)), egui::Sense::click());
+    let (rect, resp) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+    let del_rect = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - 16.0, rect.center().y),
+        egui::vec2(24.0, 24.0),
+    );
+    let del_resp = ui.interact(
+        del_rect,
+        ui.id().with(("ketab-lib-del-category", name)),
+        egui::Sense::click(),
+    );
     let del_clicked = del_resp.clicked();
     let del_hovered = del_resp.hovered();
     let row_hovered = resp.hovered();
     let painter = ui.painter_at(rect);
     if selected {
-        painter.rect_filled(rect, egui::CornerRadius::same(8), tint(colors.accent, if dark { 44 } else { 28 }));
-        let bar = egui::Rect::from_min_size(egui::pos2(rect.left() + 3.0, rect.center().y - 8.0), egui::vec2(3.0, 16.0));
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(8),
+            tint(colors.accent, if dark { 44 } else { 28 }),
+        );
+        let bar = egui::Rect::from_min_size(
+            egui::pos2(rect.left() + 3.0, rect.center().y - 8.0),
+            egui::vec2(3.0, 16.0),
+        );
         painter.rect_filled(bar, egui::CornerRadius::same(2), accent);
     } else if row_hovered || del_hovered {
-        painter.rect_filled(rect, egui::CornerRadius::same(8), tint(colors.text, if dark { 20 } else { 12 }));
+        painter.rect_filled(
+            rect,
+            egui::CornerRadius::same(8),
+            tint(colors.text, if dark { 20 } else { 12 }),
+        );
     }
     let fg = if selected { accent } else { col(colors.text) };
-    paint_icon(&painter, NavIcon::Folder, egui::pos2(rect.left() + 19.0, rect.center().y), 13.0, if selected { accent } else { muted });
+    paint_icon(
+        &painter,
+        NavIcon::Folder,
+        egui::pos2(rect.left() + 19.0, rect.center().y),
+        13.0,
+        if selected { accent } else { muted },
+    );
 
     let count_right = del_rect.left() - 3.0;
     let count_color = if selected { accent } else { muted };
-    let count_galley = painter.layout_no_wrap(count.to_string(), egui::FontId::proportional(11.5), count_color);
+    let count_galley = painter.layout_no_wrap(
+        count.to_string(),
+        egui::FontId::proportional(11.5),
+        count_color,
+    );
     let count_w = count_galley.size().x;
-    painter.galley(egui::pos2(count_right - count_w, rect.center().y - count_galley.size().y * 0.5), count_galley, count_color);
+    painter.galley(
+        egui::pos2(
+            count_right - count_w,
+            rect.center().y - count_galley.size().y * 0.5,
+        ),
+        count_galley,
+        count_color,
+    );
 
     let label_x = rect.left() + 35.0;
     let max_w = (count_right - count_w - 8.0 - label_x).max(14.0);
     let font = egui::FontId::proportional(13.5);
     let text = ellipsize(&painter, name, font.clone(), max_w);
-    painter.text(egui::pos2(label_x, rect.center().y), egui::Align2::LEFT_CENTER, text, font, fg);
+    painter.text(
+        egui::pos2(label_x, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        text,
+        font,
+        fg,
+    );
 
     // Delete "×" affordance: subtle when idle, clearly red on hover.
     if del_hovered {
-        painter.rect_filled(del_rect, egui::CornerRadius::same(6), tint(colors.text, if dark { 28 } else { 16 }));
+        painter.rect_filled(
+            del_rect,
+            egui::CornerRadius::same(6),
+            tint(colors.text, if dark { 28 } else { 16 }),
+        );
     }
-    let x_color = if del_hovered { danger_text(colors) } else { tint(colors.muted, if selected { 200 } else { 120 }) };
+    let x_color = if del_hovered {
+        danger_text(colors)
+    } else {
+        tint(colors.muted, if selected { 200 } else { 120 })
+    };
     let xc = del_rect.center();
     let r = 3.5;
     let xs = egui::Stroke::new(1.5_f32, x_color);
-    painter.line_segment([egui::pos2(xc.x - r, xc.y - r), egui::pos2(xc.x + r, xc.y + r)], xs);
-    painter.line_segment([egui::pos2(xc.x + r, xc.y - r), egui::pos2(xc.x - r, xc.y + r)], xs);
+    painter.line_segment(
+        [
+            egui::pos2(xc.x - r, xc.y - r),
+            egui::pos2(xc.x + r, xc.y + r),
+        ],
+        xs,
+    );
+    painter.line_segment(
+        [
+            egui::pos2(xc.x + r, xc.y - r),
+            egui::pos2(xc.x - r, xc.y + r),
+        ],
+        xs,
+    );
 
     if del_hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1947,13 +2661,24 @@ fn category_row(ui: &mut egui::Ui, colors: &ThemeColors, name: &str, count: usiz
 // Empty states
 // ---------------------------------------------------------------------------
 
-fn draw_empty(ui: &mut egui::Ui, colors: &ThemeColors, icon: NavIcon, title: &str, body: &str, buttons: &[EmptyButton]) -> Option<EmptyAction> {
+fn draw_empty(
+    ui: &mut egui::Ui,
+    colors: &ThemeColors,
+    icon: NavIcon,
+    title: &str,
+    body: &str,
+    buttons: &[EmptyButton],
+) -> Option<EmptyAction> {
     let dark = colors.is_dark();
     let avail_h = ui.available_height().max(80.0);
     // On short windows (minimum height) the header can take most of the
     // column; shrink the illustration and spacing so prompts and buttons fit.
     let compact = avail_h < 300.0;
-    let top = if compact { 4.0 } else { (avail_h * 0.12).clamp(14.0, 78.0) };
+    let top = if compact {
+        4.0
+    } else {
+        (avail_h * 0.12).clamp(14.0, 78.0)
+    };
     let icon_box = if compact { 48.0 } else { 76.0 };
     let icon_radius = icon_box * 0.5 - 2.0;
     let icon_size = if compact { 19.0 } else { 27.0 };
@@ -1963,28 +2688,64 @@ fn draw_empty(ui: &mut egui::Ui, colors: &ThemeColors, icon: NavIcon, title: &st
     ui.add_space(top);
     let mut clicked: Option<EmptyAction> = None;
     ui.vertical_centered(|ui| {
-        ui.spacing_mut().item_spacing = if compact { egui::vec2(6.0, 4.0) } else { egui::vec2(8.0, 6.0) };
-        let (icon_rect, _) = ui.allocate_exact_size(egui::vec2(icon_box, icon_box), egui::Sense::hover());
+        ui.spacing_mut().item_spacing = if compact {
+            egui::vec2(6.0, 4.0)
+        } else {
+            egui::vec2(8.0, 6.0)
+        };
+        let (icon_rect, _) =
+            ui.allocate_exact_size(egui::vec2(icon_box, icon_box), egui::Sense::hover());
         let c = icon_rect.center();
         let p = ui.painter();
-        p.circle_filled(c, icon_radius, tint(colors.accent, if dark { 38 } else { 20 }));
-        p.circle_stroke(c, icon_radius, egui::Stroke::new(1.0_f32, tint(colors.accent, if dark { 74 } else { 46 })));
+        p.circle_filled(
+            c,
+            icon_radius,
+            tint(colors.accent, if dark { 38 } else { 20 }),
+        );
+        p.circle_stroke(
+            c,
+            icon_radius,
+            egui::Stroke::new(1.0_f32, tint(colors.accent, if dark { 74 } else { 46 })),
+        );
         paint_icon(p, icon, c, icon_size, col(colors.accent));
         ui.add_space(if compact { 4.0 } else { 9.0 });
-        ui.add(egui::Label::new(egui::RichText::new(title).size(title_size).color(col(colors.text))).wrap());
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(title)
+                    .size(title_size)
+                    .color(col(colors.text)),
+            )
+            .wrap(),
+        );
         ui.add_space(if compact { 0.0 } else { 1.0 });
-        ui.add(egui::Label::new(egui::RichText::new(body).size(body_size).color(col(colors.muted))).wrap());
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(body)
+                    .size(body_size)
+                    .color(col(colors.muted)),
+            )
+            .wrap(),
+        );
         if !buttons.is_empty() {
             ui.add_space(if compact { 6.0 } else { 11.0 });
         }
         for button in buttons {
             let resp = match button.style {
-                ButtonStyle::Primary => ui.add(primary_button(button.label, colors).min_size(egui::vec2(156.0, button_height))),
-                ButtonStyle::Secondary => ui.add(secondary_button(button.label, colors).min_size(egui::vec2(156.0, button_height))),
+                ButtonStyle::Primary => ui.add(
+                    primary_button(button.label, colors).min_size(egui::vec2(156.0, button_height)),
+                ),
+                ButtonStyle::Secondary => ui.add(
+                    secondary_button(button.label, colors)
+                        .min_size(egui::vec2(156.0, button_height)),
+                ),
                 ButtonStyle::Subtle => ui.add(
-                    egui::Button::new(egui::RichText::new(button.label).size(12.5).color(col(colors.accent)))
-                        .frame(false)
-                        .corner_radius(egui::CornerRadius::same(7)),
+                    egui::Button::new(
+                        egui::RichText::new(button.label)
+                            .size(12.5)
+                            .color(col(colors.accent)),
+                    )
+                    .frame(false)
+                    .corner_radius(egui::CornerRadius::same(7)),
                 ),
             };
             if resp.clicked() {
@@ -2015,8 +2776,14 @@ mod tests {
     impl TempDir {
         fn new(tag: &str) -> Self {
             let n = COUNTER.fetch_add(1, AtomicOrdering::SeqCst);
-            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-            let path = std::env::temp_dir().join(format!("ketab-library-ui-test-{tag}-{}-{n}-{nanos}", std::process::id()));
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0);
+            let path = std::env::temp_dir().join(format!(
+                "ketab-library-ui-test-{tag}-{}-{n}-{nanos}",
+                std::process::id()
+            ));
             std::fs::create_dir_all(&path).unwrap();
             Self { path }
         }
@@ -2030,14 +2797,25 @@ mod tests {
 
     fn raw_input(time: f64, w: f32, h: f32) -> egui::RawInput {
         egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(w, h),
+            )),
             time: Some(time),
             ..Default::default()
         }
     }
 
     /// Run one headless frame of the library UI inside a central panel.
-    fn frame(ctx: &egui::Context, state: &mut LibraryUi, library: &mut Library, colors: &ThemeColors, can_return: bool, time: f64, size: (f32, f32)) -> Vec<LibraryAction> {
+    fn frame(
+        ctx: &egui::Context,
+        state: &mut LibraryUi,
+        library: &mut Library,
+        colors: &ThemeColors,
+        can_return: bool,
+        time: f64,
+        size: (f32, f32),
+    ) -> Vec<LibraryAction> {
         let mut actions = Vec::new();
         let _ = ctx.run(raw_input(time, size.0, size.1), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
@@ -2062,7 +2840,10 @@ mod tests {
     ) -> (Vec<LibraryAction>, egui::FullOutput) {
         let mut actions = Vec::new();
         let raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.0, size.1))),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(size.0, size.1),
+            )),
             time: Some(time),
             events,
             ..Default::default()
@@ -2118,9 +2899,15 @@ mod tests {
             modifiers: egui::Modifiers::default(),
         };
         let mut actions = Vec::new();
-        for events in [vec![egui::Event::PointerMoved(pos)], vec![press(true)], vec![press(false)], vec![]] {
+        for events in [
+            vec![egui::Event::PointerMoved(pos)],
+            vec![press(true)],
+            vec![press(false)],
+            vec![],
+        ] {
             time += 0.05;
-            let (frame_actions, _) = frame_input(ctx, state, library, colors, can_return, time, size, events);
+            let (frame_actions, _) =
+                frame_input(ctx, state, library, colors, can_return, time, size, events);
             actions.extend(frame_actions);
         }
         (actions, time)
@@ -2151,9 +2938,25 @@ mod tests {
         let mut library = Library::load_from(&dir.path);
         for colors in &colors_list {
             let ctx = egui::Context::default();
-            let actions = frame(&ctx, &mut state, &mut library, colors, false, 0.0, (560.0, 420.0));
+            let actions = frame(
+                &ctx,
+                &mut state,
+                &mut library,
+                colors,
+                false,
+                0.0,
+                (560.0, 420.0),
+            );
             assert!(actions.is_empty());
-            let actions = frame(&ctx, &mut state, &mut library, colors, true, 0.033, (1150.0, 880.0));
+            let actions = frame(
+                &ctx,
+                &mut state,
+                &mut library,
+                colors,
+                true,
+                0.033,
+                (1150.0, 880.0),
+            );
             assert!(actions.is_empty());
         }
         // The constructor and empty screen do no filesystem work at all: no
@@ -2161,7 +2964,10 @@ mod tests {
         assert!(state.session_dir.as_ref() == Some(&library.data_dir));
         assert!(state.textures.is_empty());
         assert!(state.pending.is_empty());
-        assert!(state.job_tx.is_none(), "no cover worker is spawned for an empty library");
+        assert!(
+            state.job_tx.is_none(),
+            "no cover worker is spawned for an empty library"
+        );
         assert!(!dir.path.join("library.json").exists());
         assert!(!dir.path.join("covers").exists());
     }
@@ -2170,15 +2976,31 @@ mod tests {
     fn populated_library_renders_narrow_and_wide_in_all_themes() {
         let dir = TempDir::new("populated");
         let mut library = Library::load_from(&dir.path);
-        library.data.categories = vec!["Sci-Fi".into(), "A very long category name that must be ellipsized nicely".into()];
+        library.data.categories = vec![
+            "Sci-Fi".into(),
+            "A very long category name that must be ellipsized nicely".into(),
+        ];
         // Mix of existing (dummy, invalid for covers) files and missing files.
         for i in 0..23 {
             let id = format!("book{i:02}");
-            let path = if i % 4 == 3 { dir.path.join(format!("missing-{i}.epub")) } else { dir.path.join(format!("present-{i}.epub")) };
+            let path = if i % 4 == 3 {
+                dir.path.join(format!("missing-{i}.epub"))
+            } else {
+                dir.path.join(format!("present-{i}.epub"))
+            };
             if i % 4 != 3 {
-                std::fs::write(&path, b"not really an epub, so the cover worker reports an error").unwrap();
+                std::fs::write(
+                    &path,
+                    b"not really an epub, so the cover worker reports an error",
+                )
+                .unwrap();
             }
-            let mut b = book(&id, &format!("A Rather Long Book Title Number {i} That Wraps And Must Be Clamped"), if i % 3 == 0 { "" } else { "Some Author" }, path);
+            let mut b = book(
+                &id,
+                &format!("A Rather Long Book Title Number {i} That Wraps And Must Be Clamped"),
+                if i % 3 == 0 { "" } else { "Some Author" },
+                path,
+            );
             b.favorite = i % 5 == 0;
             b.read = i % 7 == 0;
             if i % 6 == 1 {
@@ -2212,7 +3034,10 @@ mod tests {
                 for _ in 0..4 {
                     time += 0.05;
                     let actions = frame(&ctx, &mut state, &mut library, &colors, true, time, size);
-                    assert!(actions.is_empty(), "rendering should not emit actions on its own");
+                    assert!(
+                        actions.is_empty(),
+                        "rendering should not emit actions on its own"
+                    );
                 }
             }
         }
@@ -2220,42 +3045,100 @@ mod tests {
         let mut loaded = false;
         for _ in 0..200 {
             time += 0.05;
-            let _ = frame(&ctx, &mut state, &mut library, &ThemeColors::preset(ThemePreset::Day), true, time, (1150.0, 880.0));
+            let _ = frame(
+                &ctx,
+                &mut state,
+                &mut library,
+                &ThemeColors::preset(ThemePreset::Day),
+                true,
+                time,
+                (1150.0, 880.0),
+            );
             if state.textures.contains_key("book00") && !state.pending.contains("book00") {
                 loaded = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(loaded, "cached cover for a visible book should arrive through the worker");
+        assert!(
+            loaded,
+            "cached cover for a visible book should arrive through the worker"
+        );
         // Dummy files fail to open: they become failed placeholders, not retry loops.
         for _ in 0..400 {
             if state.pending.is_empty() {
                 break;
             }
             time += 0.05;
-            let _ = frame(&ctx, &mut state, &mut library, &ThemeColors::preset(ThemePreset::Day), true, time, (1150.0, 880.0));
+            let _ = frame(
+                &ctx,
+                &mut state,
+                &mut library,
+                &ThemeColors::preset(ThemePreset::Day),
+                true,
+                time,
+                (1150.0, 880.0),
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(state.pending.is_empty(), "worker should settle all visible cover requests");
+        assert!(
+            state.pending.is_empty(),
+            "worker should settle all visible cover requests"
+        );
         // book02 is a present-but-invalid dummy file in the default view; it
         // must be remembered as failed so the worker is not asked again.
-        assert!(state.failed.contains("book02"), "invalid dummy book should be remembered as failed");
+        assert!(
+            state.failed.contains("book02"),
+            "invalid dummy book should be remembered as failed"
+        );
         assert!(!state.failed.contains("book00"));
         assert!(!state.textures.contains_key("book02"));
         // Filtering to Deleted and rendering should not panic either.
         state.filter = LibraryFilter::Deleted;
-        let _ = frame(&ctx, &mut state, &mut library, &ThemeColors::preset(ThemePreset::Night), false, time + 1.0, (560.0, 420.0));
+        let _ = frame(
+            &ctx,
+            &mut state,
+            &mut library,
+            &ThemeColors::preset(ThemePreset::Night),
+            false,
+            time + 1.0,
+            (560.0, 420.0),
+        );
         assert_eq!(state.filter, LibraryFilter::Deleted);
         // Search with no results renders the empty state.
         state.filter = LibraryFilter::All;
         state.search = "zzzz-no-such-title".into();
-        let _ = frame(&ctx, &mut state, &mut library, &ThemeColors::preset(ThemePreset::LightSepia), false, time + 2.0, (560.0, 420.0));
+        let _ = frame(
+            &ctx,
+            &mut state,
+            &mut library,
+            &ThemeColors::preset(ThemePreset::LightSepia),
+            false,
+            time + 2.0,
+            (560.0, 420.0),
+        );
         // All remaining views render with data or their empty state.
-        for filter in [LibraryFilter::RecentlyRead, LibraryFilter::Favorites, LibraryFilter::Read, LibraryFilter::Category("Sci-Fi".into()), LibraryFilter::Category("Nope".into()), LibraryFilter::Category("A very long category name that must be ellipsized nicely".into())] {
+        for filter in [
+            LibraryFilter::RecentlyRead,
+            LibraryFilter::Favorites,
+            LibraryFilter::Read,
+            LibraryFilter::Category("Sci-Fi".into()),
+            LibraryFilter::Category("Nope".into()),
+            LibraryFilter::Category(
+                "A very long category name that must be ellipsized nicely".into(),
+            ),
+        ] {
             state.filter = filter;
             state.search.clear();
-            let _ = frame(&ctx, &mut state, &mut library, &ThemeColors::preset(ThemePreset::Day), true, time + 3.0, (560.0, 420.0));
+            let _ = frame(
+                &ctx,
+                &mut state,
+                &mut library,
+                &ThemeColors::preset(ThemePreset::Day),
+                true,
+                time + 3.0,
+                (560.0, 420.0),
+            );
         }
         // No stray covers folder was created outside the library's data dir.
         assert!(dir.path.join("library.json").is_file());
@@ -2264,7 +3147,12 @@ mod tests {
     fn create_dummy_cover(library: &Library, id: &str) {
         let mut img = image::RgbaImage::new(COVER_W, COVER_H);
         for (x, y, px) in img.enumerate_pixels_mut() {
-            *px = image::Rgba([(x % 256) as u8, (y % 256) as u8, 180, if x < 6 { 0 } else { 255 }]);
+            *px = image::Rgba([
+                (x % 256) as u8,
+                (y % 256) as u8,
+                180,
+                if x < 6 { 0 } else { 255 },
+            ]);
         }
         library.save_cover_png(id, &img).unwrap();
     }
@@ -2275,13 +3163,21 @@ mod tests {
         // Cache hit wins even when the book file does not exist.
         let cached = image::RgbaImage::from_pixel(12, 18, image::Rgba([250, 120, 30, 255]));
         library::save_cover_png_to(&dir.path, "cached-id", &cached).unwrap();
-        let job = CoverJob { id: "cached-id".into(), path: dir.path.join("gone.epub"), data_dir: dir.path.clone() };
+        let job = CoverJob {
+            id: "cached-id".into(),
+            path: dir.path.join("gone.epub"),
+            data_dir: dir.path.clone(),
+        };
         let img = produce_cover(&job).expect("cache hit");
         assert_eq!(img.size, [12, 18]);
         assert_eq!(img.pixels[0], egui::Color32::from_rgb(250, 120, 30));
 
         // Missing file without a cache entry: clear error, no cache file.
-        let job = CoverJob { id: "missing-id".into(), path: dir.path.join("gone.epub"), data_dir: dir.path.clone() };
+        let job = CoverJob {
+            id: "missing-id".into(),
+            path: dir.path.join("gone.epub"),
+            data_dir: dir.path.clone(),
+        };
         let err = produce_cover(&job).unwrap_err();
         assert!(err.to_lowercase().contains("missing"), "{err}");
         assert!(!library::cover_cache_path_in(&dir.path, "missing-id").exists());
@@ -2289,7 +3185,11 @@ mod tests {
         // Invalid book file: error from Document::open, still no cache file.
         let bogus = dir.path.join("bogus.epub");
         std::fs::write(&bogus, b"this is not an epub").unwrap();
-        let job = CoverJob { id: "bogus-id".into(), path: bogus, data_dir: dir.path.clone() };
+        let job = CoverJob {
+            id: "bogus-id".into(),
+            path: bogus,
+            data_dir: dir.path.clone(),
+        };
         assert!(produce_cover(&job).is_err());
         assert!(!library::cover_cache_path_in(&dir.path, "bogus-id").exists());
     }
@@ -2298,7 +3198,11 @@ mod tests {
     fn worker_generates_and_caches_cover_from_real_epub() {
         let dir = TempDir::new("worker-epub");
         let epub = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample.epub");
-        let job = CoverJob { id: "dune-epub-id".into(), path: epub, data_dir: dir.path.clone() };
+        let job = CoverJob {
+            id: "dune-epub-id".into(),
+            path: epub,
+            data_dir: dir.path.clone(),
+        };
         let img = produce_cover(&job).expect("the fixture EPUB has a cover image");
         assert_eq!(img.size, [COVER_W as usize, COVER_H as usize]);
         // Cache file was written and can be read back as straight RGBA PNG.
@@ -2320,27 +3224,59 @@ mod tests {
         let mut state = LibraryUi::new();
         let tiny = egui::ColorImage::new([1, 1], egui::Color32::WHITE);
         for i in 0..(MAX_TEXTURES + 12) {
-            let handle = ctx.load_texture(format!("ketab-test-cover-{i}"), tiny.clone(), egui::TextureOptions::LINEAR);
-            state.textures.insert(format!("id-{i}"), CachedTexture { handle, last_used: i as u64 });
+            let handle = ctx.load_texture(
+                format!("ketab-test-cover-{i}"),
+                tiny.clone(),
+                egui::TextureOptions::LINEAR,
+            );
+            state.textures.insert(
+                format!("id-{i}"),
+                CachedTexture {
+                    handle,
+                    last_used: i as u64,
+                },
+            );
         }
         state.frame = 1000;
         // Newest visible texture is protected even though its tick is old.
         state.visible_ids.insert("id-0".to_string());
-        state.visible_ids.insert(format!("id-{}", MAX_TEXTURES + 11));
+        state
+            .visible_ids
+            .insert(format!("id-{}", MAX_TEXTURES + 11));
         state.evict_textures();
         assert_eq!(state.textures.len(), MAX_TEXTURES);
-        assert!(state.textures.contains_key("id-0"), "visible texture must never be evicted");
-        assert!(!state.textures.contains_key("id-1"), "least recently used non-visible texture goes first");
-        assert!(state.textures.contains_key(&format!("id-{}", MAX_TEXTURES + 11)));
-        assert!(state.textures.contains_key(&format!("id-{}", MAX_TEXTURES + 2)));
+        assert!(
+            state.textures.contains_key("id-0"),
+            "visible texture must never be evicted"
+        );
+        assert!(
+            !state.textures.contains_key("id-1"),
+            "least recently used non-visible texture goes first"
+        );
+        assert!(state
+            .textures
+            .contains_key(&format!("id-{}", MAX_TEXTURES + 11)));
+        assert!(state
+            .textures
+            .contains_key(&format!("id-{}", MAX_TEXTURES + 2)));
         // Simulating a frame where one of the old textures is visible protects it.
         state.visible_ids.clear();
-        state.visible_ids.insert(format!("id-{}", MAX_TEXTURES + 10));
-        state.textures.get_mut(&format!("id-{}", MAX_TEXTURES + 5)).unwrap().last_used = 2000;
+        state
+            .visible_ids
+            .insert(format!("id-{}", MAX_TEXTURES + 10));
+        state
+            .textures
+            .get_mut(&format!("id-{}", MAX_TEXTURES + 5))
+            .unwrap()
+            .last_used = 2000;
         state.visible_ids.insert(format!("id-{}", MAX_TEXTURES + 5));
         state.evict_textures();
-        assert!(state.textures.contains_key(&format!("id-{}", MAX_TEXTURES + 5)));
-        assert!(state.textures.contains_key(&format!("id-{}", MAX_TEXTURES + 10)));
+        assert!(state
+            .textures
+            .contains_key(&format!("id-{}", MAX_TEXTURES + 5)));
+        assert!(state
+            .textures
+            .contains_key(&format!("id-{}", MAX_TEXTURES + 10)));
         assert_eq!(state.textures.len(), MAX_TEXTURES);
     }
 
@@ -2353,22 +3289,62 @@ mod tests {
         let ctx = egui::Context::default();
 
         state.set_status("Added 2 books");
-        let _ = frame(&ctx, &mut state, &mut library, &colors, false, 10.0, (900.0, 650.0));
+        let _ = frame(
+            &ctx,
+            &mut state,
+            &mut library,
+            &colors,
+            false,
+            10.0,
+            (900.0, 650.0),
+        );
         let toast = state.toast.as_ref().expect("status toast visible");
         assert!(toast.kind == ToastKind::Info);
         assert_eq!(toast.shown_at, 10.0);
         assert_eq!(toast.text, "Added 2 books");
         // Still visible inside its lifetime.
-        let _ = frame(&ctx, &mut state, &mut library, &colors, false, 10.0 + TOAST_SECS * 0.5, (900.0, 650.0));
+        let _ = frame(
+            &ctx,
+            &mut state,
+            &mut library,
+            &colors,
+            false,
+            10.0 + TOAST_SECS * 0.5,
+            (900.0, 650.0),
+        );
         assert!(state.toast.is_some());
         // Cleared once expired.
-        let _ = frame(&ctx, &mut state, &mut library, &colors, false, 10.0 + TOAST_SECS + 0.2, (900.0, 650.0));
+        let _ = frame(
+            &ctx,
+            &mut state,
+            &mut library,
+            &colors,
+            false,
+            10.0 + TOAST_SECS + 0.2,
+            (900.0, 650.0),
+        );
         assert!(state.toast.is_none());
 
         state.set_error("Could not import that file");
-        let _ = frame(&ctx, &mut state, &mut library, &colors, false, 20.0, (900.0, 650.0));
+        let _ = frame(
+            &ctx,
+            &mut state,
+            &mut library,
+            &colors,
+            false,
+            20.0,
+            (900.0, 650.0),
+        );
         assert!(state.toast.as_ref().unwrap().kind == ToastKind::Error);
-        let _ = frame(&ctx, &mut state, &mut library, &colors, false, 20.0 + ERROR_TOAST_SECS + 0.2, (900.0, 650.0));
+        let _ = frame(
+            &ctx,
+            &mut state,
+            &mut library,
+            &colors,
+            false,
+            20.0 + ERROR_TOAST_SECS + 0.2,
+            (900.0, 650.0),
+        );
         assert!(state.toast.is_none());
 
         // Empty messages clear the toast instead of showing an empty pill.
@@ -2385,13 +3361,26 @@ mod tests {
         let library = Library::from_test_data(&dir.path);
         let counts = SidebarCounts::compute(&library);
         assert_eq!(counts.all, library.count_for(&LibraryFilter::All));
-        assert_eq!(counts.recent, library.count_for(&LibraryFilter::RecentlyRead));
-        assert_eq!(counts.favorites, library.count_for(&LibraryFilter::Favorites));
+        assert_eq!(
+            counts.recent,
+            library.count_for(&LibraryFilter::RecentlyRead)
+        );
+        assert_eq!(
+            counts.favorites,
+            library.count_for(&LibraryFilter::Favorites)
+        );
         assert_eq!(counts.read, library.count_for(&LibraryFilter::Read));
         assert_eq!(counts.deleted, library.count_for(&LibraryFilter::Deleted));
         for category in &library.data.categories {
-            assert_eq!(counts.category(category), library.count_for(&LibraryFilter::Category(category.clone())), "{category}");
-            assert_eq!(counts.category(&category.to_lowercase()), library.count_for(&LibraryFilter::Category(category.clone())));
+            assert_eq!(
+                counts.category(category),
+                library.count_for(&LibraryFilter::Category(category.clone())),
+                "{category}"
+            );
+            assert_eq!(
+                counts.category(&category.to_lowercase()),
+                library.count_for(&LibraryFilter::Category(category.clone()))
+            );
         }
         assert_eq!(counts.category("does not exist"), 0);
     }
@@ -2433,14 +3422,28 @@ mod tests {
         assert_eq!(read_toggle_label(true), "Remove from Read");
         // Confirmation toasts after the explicit choice changed the flag.
         assert_eq!(read_toggle_message("Dune", true), "Added “Dune” to Read.");
-        assert_eq!(read_toggle_message("Dune", false), "Removed “Dune” from Read.");
+        assert_eq!(
+            read_toggle_message("Dune", false),
+            "Removed “Dune” from Read."
+        );
         // The Read empty state teaches the right-click flow instead of
         // promising that finished books are collected automatically.
-        assert!(READ_EMPTY_BODY.contains("Right-click"), "{}", READ_EMPTY_BODY);
-        assert!(READ_EMPTY_BODY.contains("Add to Read"), "{}", READ_EMPTY_BODY);
+        assert!(
+            READ_EMPTY_BODY.contains("Right-click"),
+            "{}",
+            READ_EMPTY_BODY
+        );
+        assert!(
+            READ_EMPTY_BODY.contains("Add to Read"),
+            "{}",
+            READ_EMPTY_BODY
+        );
         let copy = format!("{READ_EMPTY_TITLE}\n{READ_EMPTY_BODY}").to_lowercase();
         for stale in ["finish", "mark as read", "mark as unread", "automatically"] {
-            assert!(!copy.contains(stale), "stale Read copy mentions “{stale}”: {copy}");
+            assert!(
+                !copy.contains(stale),
+                "stale Read copy mentions “{stale}”: {copy}"
+            );
         }
     }
 
@@ -2453,7 +3456,12 @@ mod tests {
         library.data.categories = vec!["Sci-Fi".into()];
         // A missing file keeps the cover worker idle; the card and menu still
         // exist for the record.
-        let mut b = book("a", "Dune", "Frank Herbert", dir.path.join("not-on-disk.epub"));
+        let mut b = book(
+            "a",
+            "Dune",
+            "Frank Herbert",
+            dir.path.join("not-on-disk.epub"),
+        );
         b.last_read_at = Some(500);
         b.progress_page = 3;
         b.progress_total = 10;
@@ -2464,16 +3472,39 @@ mod tests {
         // Reading to the very end through the backend records progress only.
         assert!(library.mark_opened("a", 99, 100));
         library.save().unwrap();
-        assert!(!library.find("a").unwrap().read, "reading to the end never adds a book to Read");
+        assert!(
+            !library.find("a").unwrap().read,
+            "reading to the end never adds a book to Read"
+        );
 
         // Rendering the grid in every relevant view never toggles read and
         // never opens a book by itself.
         let ctx = egui::Context::default();
-        for filter in [LibraryFilter::All, LibraryFilter::RecentlyRead, LibraryFilter::Read, LibraryFilter::Favorites, LibraryFilter::Deleted] {
+        for filter in [
+            LibraryFilter::All,
+            LibraryFilter::RecentlyRead,
+            LibraryFilter::Read,
+            LibraryFilter::Favorites,
+            LibraryFilter::Deleted,
+        ] {
             state.filter = filter;
-            let actions = frame(&ctx, &mut state, &mut library, &colors, true, 0.0, (900.0, 650.0));
-            assert!(actions.is_empty(), "rendering emits no open action on its own");
-            assert!(!library.find("a").unwrap().read, "rendering must not toggle read");
+            let actions = frame(
+                &ctx,
+                &mut state,
+                &mut library,
+                &colors,
+                true,
+                0.0,
+                (900.0, 650.0),
+            );
+            assert!(
+                actions.is_empty(),
+                "rendering emits no open action on its own"
+            );
+            assert!(
+                !library.find("a").unwrap().read,
+                "rendering must not toggle read"
+            );
         }
         // No single-click, double-click or keyboard shortcut toggles read:
         // turning to the final page (page index 99 of 100) through the reading
@@ -2487,56 +3518,128 @@ mod tests {
         state.apply_ops(
             &mut library,
             vec![
-                LibraryOp::ToggleFavorite { id: "a".into(), title: "Dune".into() },
-                LibraryOp::SetCategory { id: "a".into(), title: "Dune".into(), category: "Sci-Fi".into(), on: true },
-                LibraryOp::SoftDelete { id: "a".into(), title: "Dune".into() },
-                LibraryOp::Restore { id: "a".into(), title: "Dune".into() },
-                LibraryOp::RequestRemove { id: "a".into(), title: "Dune".into() },
+                LibraryOp::ToggleFavorite {
+                    id: "a".into(),
+                    title: "Dune".into(),
+                },
+                LibraryOp::SetCategory {
+                    id: "a".into(),
+                    title: "Dune".into(),
+                    category: "Sci-Fi".into(),
+                    on: true,
+                },
+                LibraryOp::SoftDelete {
+                    id: "a".into(),
+                    title: "Dune".into(),
+                },
+                LibraryOp::Restore {
+                    id: "a".into(),
+                    title: "Dune".into(),
+                },
+                LibraryOp::RequestRemove {
+                    id: "a".into(),
+                    title: "Dune".into(),
+                },
             ],
         );
-        assert!(!library.find("a").unwrap().read, "only the Add to Read action may set read");
+        assert!(
+            !library.find("a").unwrap().read,
+            "only the Add to Read action may set read"
+        );
         assert!(library.find("a").unwrap().favorite);
         assert!(!library.find("a").unwrap().deleted);
-        assert_eq!(library.find("a").unwrap().categories, vec!["Sci-Fi".to_string()]);
-        assert!(state.confirm_remove_book.is_some(), "remove still asks for confirmation");
+        assert_eq!(
+            library.find("a").unwrap().categories,
+            vec!["Sci-Fi".to_string()]
+        );
+        assert!(
+            state.confirm_remove_book.is_some(),
+            "remove still asks for confirmation"
+        );
         state.confirm_remove_book = None;
 
         // Right-click → "Add to Read": sets the flag, saves immediately, confirms.
-        state.apply_ops(&mut library, vec![LibraryOp::SetRead { id: "a".into(), title: "Dune".into(), read: true }]);
+        state.apply_ops(
+            &mut library,
+            vec![LibraryOp::SetRead {
+                id: "a".into(),
+                title: "Dune".into(),
+                read: true,
+            }],
+        );
         assert!(library.find("a").unwrap().read);
         assert!(!library.is_dirty(), "Add to Read saves the library");
-        assert_eq!(state.toast.as_ref().map(|t| t.text.as_str()), Some("Added “Dune” to Read."));
-        assert_eq!(Library::load_from(&dir.path).find("a").unwrap().read, true, "Add to Read is persisted");
+        assert_eq!(
+            state.toast.as_ref().map(|t| t.text.as_str()),
+            Some("Added “Dune” to Read.")
+        );
+        assert_eq!(
+            Library::load_from(&dir.path).find("a").unwrap().read,
+            true,
+            "Add to Read is persisted"
+        );
 
         // Reading on afterwards, including the last page, keeps it in Read.
         assert!(library.mark_opened("a", 99, 100));
         library.save().unwrap();
-        assert!(library.find("a").unwrap().read, "reading after Add to Read keeps the book in Read");
+        assert!(
+            library.find("a").unwrap().read,
+            "reading after Add to Read keeps the book in Read"
+        );
         assert_eq!(library.find("a").unwrap().progress_page, 99);
 
         // Right-click → "Remove from Read": clears the flag, keeps progress, saves.
-        state.apply_ops(&mut library, vec![LibraryOp::SetRead { id: "a".into(), title: "Dune".into(), read: false }]);
+        state.apply_ops(
+            &mut library,
+            vec![LibraryOp::SetRead {
+                id: "a".into(),
+                title: "Dune".into(),
+                read: false,
+            }],
+        );
         assert!(!library.find("a").unwrap().read);
         assert!(!library.is_dirty(), "Remove from Read saves the library");
-        assert_eq!(state.toast.as_ref().map(|t| t.text.as_str()), Some("Removed “Dune” from Read."));
+        assert_eq!(
+            state.toast.as_ref().map(|t| t.text.as_str()),
+            Some("Removed “Dune” from Read.")
+        );
         let reloaded = Library::load_from(&dir.path);
         let a = reloaded.find("a").unwrap();
         assert!(!a.read, "Remove from Read is persisted");
-        assert_eq!(a.progress_page, 99, "removing from Read keeps reading progress");
+        assert_eq!(
+            a.progress_page, 99,
+            "removing from Read keeps reading progress"
+        );
         assert_eq!(a.progress_total, 100);
-        assert!(a.last_read_at.is_some(), "removing from Read keeps the last-read time");
+        assert!(
+            a.last_read_at.is_some(),
+            "removing from Read keeps the last-read time"
+        );
 
         // Later reading at the end still never re-adds the book to Read.
         assert!(library.mark_opened("a", 99, 100));
         library.save().unwrap();
-        assert!(!Library::load_from(&dir.path).find("a").unwrap().read, "reading after Remove from Read never re-adds the book");
+        assert!(
+            !Library::load_from(&dir.path).find("a").unwrap().read,
+            "reading after Remove from Read never re-adds the book"
+        );
     }
 
     #[test]
     fn active_category_only_reports_custom_categories() {
         let mut state = LibraryUi::new();
-        assert_eq!(state.active_category(), None, "All is the default built-in view");
-        for filter in [LibraryFilter::All, LibraryFilter::RecentlyRead, LibraryFilter::Favorites, LibraryFilter::Read, LibraryFilter::Deleted] {
+        assert_eq!(
+            state.active_category(),
+            None,
+            "All is the default built-in view"
+        );
+        for filter in [
+            LibraryFilter::All,
+            LibraryFilter::RecentlyRead,
+            LibraryFilter::Favorites,
+            LibraryFilter::Read,
+            LibraryFilter::Deleted,
+        ] {
             state.filter = filter;
             assert_eq!(state.active_category(), None);
         }
@@ -2553,43 +3656,135 @@ mod tests {
         library.add_category("My Shelf").unwrap();
         // One existing uncategorised book keeps the library non-empty, so the
         // empty shelf (not the empty library) is what the category view shows.
-        library.data.books.push(book("existing", "Existing Book", "Someone", dir.path.join("missing.epub")));
+        library.data.books.push(book(
+            "existing",
+            "Existing Book",
+            "Someone",
+            dir.path.join("missing.epub"),
+        ));
         library.save().unwrap();
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(1.0);
         let size = (1100.0, 720.0);
         let mut time = 1.0;
-        let _ = frame_input(&ctx, &mut state, &mut library, &colors, false, time, size, vec![]);
+        let _ = frame_input(
+            &ctx,
+            &mut state,
+            &mut library,
+            &colors,
+            false,
+            time,
+            size,
+            vec![],
+        );
         time += 0.05;
 
         // Built-in All view: the real + Add books button emits the plain action.
-        let (_, output) = frame_input(&ctx, &mut state, &mut library, &colors, false, time, size, vec![]);
-        let add_pos = *text_centers(&output, "+ Add books").first().expect("the toolbar + Add books button must be painted");
+        let (_, output) = frame_input(
+            &ctx,
+            &mut state,
+            &mut library,
+            &colors,
+            false,
+            time,
+            size,
+            vec![],
+        );
+        let add_pos = *text_centers(&output, "+ Add books")
+            .first()
+            .expect("the toolbar + Add books button must be painted");
         assert_eq!(state.active_category(), None);
         time += 0.05;
-        let (actions, new_time) = click_at(&ctx, &mut state, &mut library, &colors, false, time, size, add_pos);
+        let (actions, new_time) = click_at(
+            &ctx,
+            &mut state,
+            &mut library,
+            &colors,
+            false,
+            time,
+            size,
+            add_pos,
+        );
         time = new_time;
-        assert_eq!(actions, vec![LibraryAction::AddBooks], "clicking + Add books in All must request the host picker");
+        assert_eq!(
+            actions,
+            vec![LibraryAction::AddBooks],
+            "clicking + Add books in All must request the host picker"
+        );
         assert_eq!(state.active_category(), None);
-        assert_eq!(library.data.books.len(), 1, "the UI only emits the action; the host adds books");
+        assert_eq!(
+            library.data.books.len(),
+            1,
+            "the UI only emits the action; the host adds books"
+        );
 
         // A real click on the custom category row selects it and emits nothing.
-        let (_, output) = frame_input(&ctx, &mut state, &mut library, &colors, false, time, size, vec![]);
-        let cat_pos = *text_centers(&output, "My Shelf").first().expect("the custom category row must be painted");
+        let (_, output) = frame_input(
+            &ctx,
+            &mut state,
+            &mut library,
+            &colors,
+            false,
+            time,
+            size,
+            vec![],
+        );
+        let cat_pos = *text_centers(&output, "My Shelf")
+            .first()
+            .expect("the custom category row must be painted");
         time += 0.05;
-        let (actions, new_time) = click_at(&ctx, &mut state, &mut library, &colors, false, time, size, cat_pos);
+        let (actions, new_time) = click_at(
+            &ctx,
+            &mut state,
+            &mut library,
+            &colors,
+            false,
+            time,
+            size,
+            cat_pos,
+        );
         time = new_time;
-        assert!(actions.is_empty(), "selecting a category alone emits no host action: {actions:?}");
+        assert!(
+            actions.is_empty(),
+            "selecting a category alone emits no host action: {actions:?}"
+        );
         assert_eq!(state.active_category(), Some("My Shelf"));
-        let (_, output) = frame_input(&ctx, &mut state, &mut library, &colors, false, time, size, vec![]);
-        assert!(!text_centers(&output, "“My Shelf” is empty").is_empty(), "the empty custom shelf is shown");
+        let (_, output) = frame_input(
+            &ctx,
+            &mut state,
+            &mut library,
+            &colors,
+            false,
+            time,
+            size,
+            vec![],
+        );
+        assert!(
+            !text_centers(&output, "“My Shelf” is empty").is_empty(),
+            "the empty custom shelf is shown"
+        );
         time += 0.05;
 
         // The toolbar button is still available inside the custom category and
         // emits the action while active_category() reports the shelf.
-        let add_pos = *text_centers(&output, "+ Add books").first().expect("+ Add books must stay available inside a custom category");
-        let (actions, _) = click_at(&ctx, &mut state, &mut library, &colors, false, time, size, add_pos);
-        assert_eq!(actions, vec![LibraryAction::AddBooks], "Add books must work from inside a custom category");
+        let add_pos = *text_centers(&output, "+ Add books")
+            .first()
+            .expect("+ Add books must stay available inside a custom category");
+        let (actions, _) = click_at(
+            &ctx,
+            &mut state,
+            &mut library,
+            &colors,
+            false,
+            time,
+            size,
+            add_pos,
+        );
+        assert_eq!(
+            actions,
+            vec![LibraryAction::AddBooks],
+            "Add books must work from inside a custom category"
+        );
         assert_eq!(state.active_category(), Some("My Shelf"));
     }
 }

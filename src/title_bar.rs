@@ -1048,8 +1048,15 @@ mod tests {
         for preset in crate::theme::ThemePreset::ALL {
             let colors = ThemeColors::preset(preset);
             let palette = Palette::new(&colors, true);
-            let bottom = [palette.bar_bottom.r(), palette.bar_bottom.g(), palette.bar_bottom.b()];
-            assert_eq!(bottom, colors.chrome, "{preset:?}: title bar must end on the toolbar colour");
+            let bottom = [
+                palette.bar_bottom.r(),
+                palette.bar_bottom.g(),
+                palette.bar_bottom.b(),
+            ];
+            assert_eq!(
+                bottom, colors.chrome,
+                "{preset:?}: title bar must end on the toolbar colour"
+            );
         }
 
         // Render the background alone: the only primitive is the soft gradient
@@ -1059,7 +1066,8 @@ mod tests {
         let palette = Palette::new(&colors, true);
         let output = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| {
-                let (bar, _) = ui.allocate_exact_size(Vec2::new(600.0, TITLE_BAR_HEIGHT), Sense::hover());
+                let (bar, _) =
+                    ui.allocate_exact_size(Vec2::new(600.0, TITLE_BAR_HEIGHT), Sense::hover());
                 paint_background(ui.painter(), bar, &palette);
             });
         });
@@ -1070,9 +1078,20 @@ mod tests {
                 _ => 0,
             }
         }
-        assert_eq!(output.shapes.iter().map(|s| count_lines(&s.shape)).sum::<usize>(), 0, "title bar must not paint a horizontal rule");
+        assert_eq!(
+            output
+                .shapes
+                .iter()
+                .map(|s| count_lines(&s.shape))
+                .sum::<usize>(),
+            0,
+            "title bar must not paint a horizontal rule"
+        );
         assert!(
-            output.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Mesh(mesh) if mesh.vertices.len() == 4)),
+            output
+                .shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Mesh(mesh) if mesh.vertices.len() == 4)),
             "title bar should keep only its soft gradient surface"
         );
     }
@@ -1081,8 +1100,26 @@ mod tests {
     fn full_titlebar_panel_paints_no_egui_separator_under_the_controls() {
         let ctx = egui::Context::default();
         let colors = ThemeColors::preset(crate::theme::ThemePreset::Night);
-        let _ = run_frame(&ctx, &colors, "Library - Ketab", vec![], 0.0, false, false, true);
-        let (_, output, _) = run_frame(&ctx, &colors, "Library - Ketab", vec![], 1.0 / 60.0, false, false, true);
+        let _ = run_frame(
+            &ctx,
+            &colors,
+            "Library - Ketab",
+            vec![],
+            0.0,
+            false,
+            false,
+            true,
+        );
+        let (_, output, _) = run_frame(
+            &ctx,
+            &colors,
+            "Library - Ketab",
+            vec![],
+            1.0 / 60.0,
+            false,
+            false,
+            true,
+        );
         fn wide_horizontal_rules(shape: &egui::Shape, out: &mut Vec<([Pos2; 2], Stroke)>) {
             match shape {
                 egui::Shape::LineSegment { points, stroke } => {

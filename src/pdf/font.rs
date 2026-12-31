@@ -60,19 +60,32 @@ impl FontData {
             let enc = doc.rget(dict, "Encoding");
             let enc_name = match &enc {
                 Some(Obj::Name(n)) => n.clone(),
-                Some(o) => o.as_dict().and_then(|d| d.name("CMapName")).unwrap_or("").to_string(),
+                Some(o) => o
+                    .as_dict()
+                    .and_then(|d| d.name("CMapName"))
+                    .unwrap_or("")
+                    .to_string(),
                 None => String::new(),
             };
             if enc_name.contains("UCS2") || enc_name.contains("UTF16") {
                 two_byte = true;
             }
-            ucs2 = enc_name.contains("UCS2") || enc_name.contains("UTF16") || enc_name.contains("UCS-2") || enc_name.contains("UTF-16");
-            if let Some(descs) = dict.dget("DescendantFonts").and_then(|o| doc.resolve(o).as_array().map(|a| a.to_vec())) {
+            ucs2 = enc_name.contains("UCS2")
+                || enc_name.contains("UTF16")
+                || enc_name.contains("UCS-2")
+                || enc_name.contains("UTF-16");
+            if let Some(descs) = dict
+                .dget("DescendantFonts")
+                .and_then(|o| doc.resolve(o).as_array().map(|a| a.to_vec()))
+            {
                 if let Some(first) = descs.first() {
                     let d = doc.resolve(first);
                     if let Some(dd) = d.as_dict() {
                         default_width = dd.num("DW").unwrap_or(1000.0);
-                        if let Some(w) = doc.rget(dd, "W").and_then(|o| o.as_array().map(|a| a.to_vec())) {
+                        if let Some(w) = doc
+                            .rget(dd, "W")
+                            .and_then(|o| o.as_array().map(|a| a.to_vec()))
+                        {
                             widths = parse_cid_widths(doc, &w);
                             first_code = 0;
                         }
@@ -83,7 +96,12 @@ impl FontData {
                         }
                         if let Some(Obj::Stream(s)) = doc.rget(dd, "CIDToGIDMap") {
                             if let Ok(data) = doc.decode_filters(&s.dict, &s.data) {
-                                let v: Vec<u16> = data.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                                let v: Vec<u16> = data
+                                    .as_chunks::<2>()
+                                    .0
+                                    .iter()
+                                    .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                                    .collect();
                                 cid_map = Some(v);
                             }
                         }
@@ -102,8 +120,14 @@ impl FontData {
                 }
             }
             first_code = dict.int("FirstChar").unwrap_or(0).max(0) as u32;
-            if let Some(w) = doc.rget(dict, "Widths").and_then(|o| o.as_array().map(|a| a.to_vec())) {
-                widths = w.iter().map(|o| doc.resolve(o).as_num().unwrap_or(0.0)).collect();
+            if let Some(w) = doc
+                .rget(dict, "Widths")
+                .and_then(|o| o.as_array().map(|a| a.to_vec()))
+            {
+                widths = w
+                    .iter()
+                    .map(|o| doc.resolve(o).as_num().unwrap_or(0.0))
+                    .collect();
             }
             if default_width <= 0.0 {
                 default_width = 500.0;
@@ -111,13 +135,20 @@ impl FontData {
         }
 
         let family = family_of(&clean);
-        let bold = clean.to_lowercase().contains("bold") || clean.to_lowercase().contains("black") || clean.to_lowercase().contains("heavy");
-        let italic = clean.to_lowercase().contains("italic") || clean.to_lowercase().contains("oblique");
+        let bold = clean.to_lowercase().contains("bold")
+            || clean.to_lowercase().contains("black")
+            || clean.to_lowercase().contains("heavy");
+        let italic =
+            clean.to_lowercase().contains("italic") || clean.to_lowercase().contains("oblique");
         let embedded = face.is_some();
         let face = face.unwrap_or_else(|| fallback(family, bold, italic));
         let upem = face.units_per_em().unwrap_or(1000.0).max(1.0);
 
-        let encoding = if two_byte { vec![None; 256] } else { build_encoding(doc, dict) };
+        let encoding = if two_byte {
+            vec![None; 256]
+        } else {
+            build_encoding(doc, dict)
+        };
         // `/ToUnicode` is the most reliable code -> character map a PDF carries:
         // subset CFF/Type1 fonts often use symbolic codes that glyph names
         // describe poorly or not at all, and a missing name used to drop the
@@ -133,7 +164,11 @@ impl FontData {
             cid_map,
             first_code,
             widths,
-            default_width: if default_width > 0.0 { default_width } else { 500.0 },
+            default_width: if default_width > 0.0 {
+                default_width
+            } else {
+                500.0
+            },
             encoding,
             embedded,
             unicode,
@@ -251,7 +286,10 @@ impl FontData {
             match *curve {
                 ab_glyph::OutlineCurve::Line(a, b) => {
                     let pa = tp(a);
-                    if cur.map(|c| (c.x - pa.x).abs() > 1e-4 || (c.y - pa.y).abs() > 1e-4).unwrap_or(true) {
+                    if cur
+                        .map(|c| (c.x - pa.x).abs() > 1e-4 || (c.y - pa.y).abs() > 1e-4)
+                        .unwrap_or(true)
+                    {
                         path.move_to(pa.x, pa.y);
                     }
                     let pb = tp(b);
@@ -260,7 +298,10 @@ impl FontData {
                 }
                 ab_glyph::OutlineCurve::Quad(a, c, b) => {
                     let pa = tp(a);
-                    if cur.map(|p| (p.x - pa.x).abs() > 1e-4 || (p.y - pa.y).abs() > 1e-4).unwrap_or(true) {
+                    if cur
+                        .map(|p| (p.x - pa.x).abs() > 1e-4 || (p.y - pa.y).abs() > 1e-4)
+                        .unwrap_or(true)
+                    {
                         path.move_to(pa.x, pa.y);
                     }
                     let pc = tp(c);
@@ -270,7 +311,10 @@ impl FontData {
                 }
                 ab_glyph::OutlineCurve::Cubic(a, c1, c2, b) => {
                     let pa = tp(a);
-                    if cur.map(|p| (p.x - pa.x).abs() > 1e-4 || (p.y - pa.y).abs() > 1e-4).unwrap_or(true) {
+                    if cur
+                        .map(|p| (p.x - pa.x).abs() > 1e-4 || (p.y - pa.y).abs() > 1e-4)
+                        .unwrap_or(true)
+                    {
                         path.move_to(pa.x, pa.y);
                     }
                     let p1 = tp(c1);
@@ -308,7 +352,10 @@ fn parse_cid_widths(doc: &Doc, arr: &[Obj]) -> Vec<f32> {
             other => {
                 let last = other.as_int().unwrap_or(first as i64).max(0) as usize;
                 i += 1;
-                let w = arr.get(i).map(|o| doc.resolve(o).as_num().unwrap_or(0.0)).unwrap_or(0.0);
+                let w = arr
+                    .get(i)
+                    .map(|o| doc.resolve(o).as_num().unwrap_or(0.0))
+                    .unwrap_or(0.0);
                 i += 1;
                 let end = last.min(65535);
                 if first <= end {
@@ -340,7 +387,9 @@ fn embedded_face(doc: &Doc, fd: &Dict) -> Option<FontArc> {
             // Type1C / CIDFontType0C are naked CFF programs: wrap them in an
             // OpenType container so the real outlines can be rendered.
             if key == "FontFile3" && (sf == "Type1C" || sf == "CIDFontType0C") {
-                if let Some(font) = super::cff::wrap(&data).and_then(|t| FontArc::try_from_vec(t).ok()) {
+                if let Some(font) =
+                    super::cff::wrap(&data).and_then(|t| FontArc::try_from_vec(t).ok())
+                {
                     return Some(font);
                 }
                 continue;
@@ -369,7 +418,12 @@ fn family_of(name: &str) -> Family {
     let n = name.to_lowercase();
     if n.contains("courier") || n.contains("mono") || n.contains("consol") {
         Family::Mono
-    } else if n.contains("times") || n.contains("serif") || n.contains("georgia") || n.contains("garamond") || n.contains("book") {
+    } else if n.contains("times")
+        || n.contains("serif")
+        || n.contains("georgia")
+        || n.contains("garamond")
+        || n.contains("book")
+    {
         Family::Serif
     } else {
         Family::Sans
@@ -377,13 +431,15 @@ fn family_of(name: &str) -> Family {
 }
 
 fn build_encoding(doc: &Doc, dict: &Dict) -> Vec<Option<char>> {
-    let mut table: Vec<Option<char>> = (0u8..=255u8).map(|c| {
-        if (32..127).contains(&c) {
-            Some(c as char)
-        } else {
-            None
-        }
-    }).collect();
+    let mut table: Vec<Option<char>> = (0u8..=255u8)
+        .map(|c| {
+            if (32..127).contains(&c) {
+                Some(c as char)
+            } else {
+                None
+            }
+        })
+        .collect();
     let mut base = String::from("StandardEncoding");
     let enc = doc.rget(dict, "Encoding");
     let mut diffs: Vec<Obj> = Vec::new();
@@ -477,7 +533,10 @@ impl UnicodeMaps {
 /// broken CMap degrades to the glyph-name encoding instead of failing.
 fn build_unicode_map(doc: &Doc, dict: &Dict) -> UnicodeMaps {
     let mut maps = UnicodeMaps::default();
-    let stm = match doc.rget(dict, "ToUnicode").and_then(|o| o.as_stream().cloned()) {
+    let stm = match doc
+        .rget(dict, "ToUnicode")
+        .and_then(|o| o.as_stream().cloned())
+    {
         Some(s) => s,
         None => return maps,
     };
@@ -627,14 +686,35 @@ fn bf_ranges(pending: &[Obj], maps: &mut UnicodeMaps) {
     }
 }
 
-fn win_ansi(c: u8) -> Option<char> {    let ch = match c {
-        0x80 => '\u{20AC}', 0x82 => '\u{201A}', 0x83 => '\u{0192}', 0x84 => '\u{201E}',
-        0x85 => '\u{2026}', 0x86 => '\u{2020}', 0x87 => '\u{2021}', 0x88 => '\u{02C6}',
-        0x89 => '\u{2030}', 0x8A => '\u{0160}', 0x8B => '\u{2039}', 0x8C => '\u{0152}',
-        0x8E => '\u{017D}', 0x91 => '\u{2018}', 0x92 => '\u{2019}', 0x93 => '\u{201C}',
-        0x94 => '\u{201D}', 0x95 => '\u{2022}', 0x96 => '\u{2013}', 0x97 => '\u{2014}',
-        0x98 => '\u{02DC}', 0x99 => '\u{2122}', 0x9A => '\u{0161}', 0x9B => '\u{203A}',
-        0x9C => '\u{0153}', 0x9E => '\u{017E}', 0x9F => '\u{0178}',
+fn win_ansi(c: u8) -> Option<char> {
+    let ch = match c {
+        0x80 => '\u{20AC}',
+        0x82 => '\u{201A}',
+        0x83 => '\u{0192}',
+        0x84 => '\u{201E}',
+        0x85 => '\u{2026}',
+        0x86 => '\u{2020}',
+        0x87 => '\u{2021}',
+        0x88 => '\u{02C6}',
+        0x89 => '\u{2030}',
+        0x8A => '\u{0160}',
+        0x8B => '\u{2039}',
+        0x8C => '\u{0152}',
+        0x8E => '\u{017D}',
+        0x91 => '\u{2018}',
+        0x92 => '\u{2019}',
+        0x93 => '\u{201C}',
+        0x94 => '\u{201D}',
+        0x95 => '\u{2022}',
+        0x96 => '\u{2013}',
+        0x97 => '\u{2014}',
+        0x98 => '\u{02DC}',
+        0x99 => '\u{2122}',
+        0x9A => '\u{0161}',
+        0x9B => '\u{203A}',
+        0x9C => '\u{0153}',
+        0x9E => '\u{017E}',
+        0x9F => '\u{0178}',
         0xA0..=0xFF => c as char,
         _ => return None,
     };
@@ -649,7 +729,9 @@ pub(crate) fn glyph_name_to_char(name: &str) -> Option<char> {
     }
     if let Some(rest) = n.strip_prefix("uni") {
         if rest.len() >= 4 {
-            return u32::from_str_radix(&rest[..4], 16).ok().and_then(char::from_u32);
+            return u32::from_str_radix(&rest[..4], 16)
+                .ok()
+                .and_then(char::from_u32);
         }
     }
     if let Some(rest) = n.strip_prefix('u') {
@@ -910,11 +992,15 @@ static CACHE: OnceLock<Mutex<HashMap<FallbackKey, FontArc>>> = OnceLock::new();
 /// standard PDF fonts; the built-in font guarantees the viewer always works.
 pub fn fallback(family: Family, bold: bool, italic: bool) -> FontArc {
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (match family {
-        Family::Sans => 0u8,
-        Family::Serif => 1,
-        Family::Mono => 2,
-    }, bold, italic);
+    let key = (
+        match family {
+            Family::Sans => 0u8,
+            Family::Serif => 1,
+            Family::Mono => 2,
+        },
+        bold,
+        italic,
+    );
     if let Ok(mut guard) = cache.lock() {
         if let Some(f) = guard.get(&key) {
             return f.clone();
@@ -923,7 +1009,8 @@ pub fn fallback(family: Family, bold: bool, italic: bool) -> FontArc {
             guard.insert(key, f.clone());
             return f;
         }
-        let ubuntu = FontArc::try_from_slice(epaint_default_fonts::UBUNTU_LIGHT).expect("built-in font");
+        let ubuntu =
+            FontArc::try_from_slice(epaint_default_fonts::UBUNTU_LIGHT).expect("built-in font");
         guard.insert(key, ubuntu.clone());
         return ubuntu;
     }
@@ -946,7 +1033,10 @@ pub fn system_font_source(family: Family, bold: bool, italic: bool) -> Option<Ve
     let candidates = [
         format!("C:/Windows/Fonts/{base}{suffix}.ttf"),
         format!("C:/Windows/Fonts/{base}.ttf"),
-        format!("C:/Windows/Fonts/segoeui{}.ttf", if bold { "b" } else { "" }),
+        format!(
+            "C:/Windows/Fonts/segoeui{}.ttf",
+            if bold { "b" } else { "" }
+        ),
     ];
     for path in candidates {
         if let Ok(bytes) = std::fs::read(&path) {
@@ -968,7 +1058,8 @@ pub fn system_font_source(_family: Family, _bold: bool, _italic: bool) -> Option
 /// The EPUB shaping engine uses these so `rustybuzz` shapes glyphs from the
 /// exact same program whose outlines are drawn.
 pub fn fallback_source(family: Family, bold: bool, italic: bool) -> Vec<u8> {
-    system_font_source(family, bold, italic).unwrap_or_else(|| epaint_default_fonts::UBUNTU_LIGHT.to_vec())
+    system_font_source(family, bold, italic)
+        .unwrap_or_else(|| epaint_default_fonts::UBUNTU_LIGHT.to_vec())
 }
 
 #[cfg(windows)]

@@ -21,7 +21,9 @@ pub enum ImageSource {
 impl ImageSource {
     pub fn read(&self) -> Result<Vec<u8>, String> {
         match self {
-            ImageSource::File(p) => std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display())),
+            ImageSource::File(p) => {
+                std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()))
+            }
             ImageSource::Zip { archive, index } => archive.read(*index),
         }
     }
@@ -31,7 +33,11 @@ impl ImageSource {
     /// an empty page.
     pub fn hint(&self) -> String {
         match self {
-            ImageSource::File(p) => p.extension().and_then(|e| e.to_str()).unwrap_or("").to_string(),
+            ImageSource::File(p) => p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_string(),
             ImageSource::Zip { archive, index } => archive
                 .entries
                 .get(*index)
@@ -76,7 +82,10 @@ static PYRAMID_LEVELS_LIMIT: AtomicUsize = AtomicUsize::new(MAX_PYRAMID_LEVELS);
 ///   (4096, 8)
 pub fn configure_limits(max_edge: u32, max_pyramid_levels: usize) {
     EDGE_LIMIT.store(max_edge.clamp(MIN_EDGE, MAX_EDGE), Ordering::Relaxed);
-    PYRAMID_LEVELS_LIMIT.store(max_pyramid_levels.clamp(MIN_PYRAMID_LEVELS, MAX_PYRAMID_LEVELS), Ordering::Relaxed);
+    PYRAMID_LEVELS_LIMIT.store(
+        max_pyramid_levels.clamp(MIN_PYRAMID_LEVELS, MAX_PYRAMID_LEVELS),
+        Ordering::Relaxed,
+    );
 }
 
 /// Active longest-side limit for decoded images (see `configure_limits`).
@@ -211,7 +220,11 @@ fn dib_to_pixmap(dib: &[u8]) -> Option<Pixmap> {
     let height = i32::from_le_bytes([dib[8], dib[9], dib[10], dib[11]]);
     let bit_count = u16::from_le_bytes([dib[14], dib[15]]);
     // Palette size for indexed bitmaps, so the pixel offset is right.
-    let palette = if bit_count <= 8 { (1u32 << bit_count) * 4 } else { 0 };
+    let palette = if bit_count <= 8 {
+        (1u32 << bit_count) * 4
+    } else {
+        0
+    };
     let mut buf = Vec::with_capacity(14 + dib.len());
     let offset = 14 + info_len as u32 + palette;
     buf.extend_from_slice(b"BM");
@@ -228,7 +241,11 @@ fn dib_to_pixmap(dib: &[u8]) -> Option<Pixmap> {
     if w == 0 || h == 0 {
         return None;
     }
-    Some(Pixmap::from_rgba_straight(w as usize, h as usize, rgba.as_raw()))
+    Some(Pixmap::from_rgba_straight(
+        w as usize,
+        h as usize,
+        rgba.as_raw(),
+    ))
 }
 
 /// Decode a DDS texture: uncompressed RGB or DXT1/DXT3/DXT5 blocks.
@@ -283,8 +300,18 @@ fn decode_dds(bytes: &[u8]) -> Option<Pixmap> {
         if bpp < 2 || data.len() < w * h * bpp {
             return None;
         }
-        let (rsh, gsh, bsh, ash) = (rm.trailing_zeros(), gm.trailing_zeros(), bm.trailing_zeros(), am.trailing_zeros());
-        let (rmax, gmax, bmax, amax) = ((rm >> rsh) as f32, (gm >> gsh) as f32, (bm >> bsh) as f32, if am == 0 { 255.0 } else { (am >> ash) as f32 });
+        let (rsh, gsh, bsh, ash) = (
+            rm.trailing_zeros(),
+            gm.trailing_zeros(),
+            bm.trailing_zeros(),
+            am.trailing_zeros(),
+        );
+        let (rmax, gmax, bmax, amax) = (
+            (rm >> rsh) as f32,
+            (gm >> gsh) as f32,
+            (bm >> bsh) as f32,
+            if am == 0 { 255.0 } else { (am >> ash) as f32 },
+        );
         for i in 0..w * h {
             let mut v = 0u32;
             for k in 0..bpp {
@@ -318,7 +345,11 @@ fn decode_dds(bytes: &[u8]) -> Option<Pixmap> {
                     for i in 0..16 {
                         rgba[i][3] = if block == 2 {
                             let b = src[i / 2];
-                            if i % 2 == 0 { (b & 0x0F) * 17 } else { (b >> 4) * 17 }
+                            if i % 2 == 0 {
+                                (b & 0x0F) * 17
+                            } else {
+                                (b >> 4) * 17
+                            }
                         } else {
                             0
                         };
@@ -361,7 +392,11 @@ fn decode_dds(bytes: &[u8]) -> Option<Pixmap> {
                     let r = ((v >> 11) & 0x1F) as u32;
                     let g = ((v >> 5) & 0x3F) as u32;
                     let b = (v & 0x1F) as u32;
-                    [((r * 255 + 15) / 31) as u8, ((g * 255 + 31) / 63) as u8, ((b * 255 + 15) / 31) as u8]
+                    [
+                        ((r * 255 + 15) / 31) as u8,
+                        ((g * 255 + 31) / 63) as u8,
+                        ((b * 255 + 15) / 31) as u8,
+                    ]
                 };
                 let (p0, p1) = (to_rgb(c0), to_rgb(c1));
                 let mut pal = [[0u8; 4]; 4];
@@ -444,7 +479,11 @@ fn decode_with_image_crate(bytes: &[u8]) -> Option<Pixmap> {
     if w == 0 || h == 0 {
         return None;
     }
-    Some(Pixmap::from_rgba_straight(w as usize, h as usize, rgba.as_raw()))
+    Some(Pixmap::from_rgba_straight(
+        w as usize,
+        h as usize,
+        rgba.as_raw(),
+    ))
 }
 
 fn limit_edge(pm: Pixmap, max_edge: u32) -> Pixmap {
@@ -479,7 +518,11 @@ pub fn resize(src: Pixmap, nw: u32, nh: u32) -> Pixmap {
     if sw == 0 || sh == 0 || src.px.len() < sw * sh {
         // Degenerate empty source: keep the requested shape, never read out of
         // bounds.
-        return Pixmap { w: nw, h: nh, px: vec![0u32; nw * nh] };
+        return Pixmap {
+            w: nw,
+            h: nh,
+            px: vec![0u32; nw * nh],
+        };
     }
     // Source span of destination index `i` along one axis.
     let span = |i: usize, dst: usize, src_n: usize| -> (usize, usize) {
@@ -527,9 +570,15 @@ pub fn resize(src: Pixmap, nw: u32, nh: u32) -> Pixmap {
             // several times faster than 64-bit division on old CPUs.
             dst_row[x] = if (sr | sg | sb | sa) <= u32::MAX as u64 {
                 let n = n as u32;
-                (sr as u32 / n) | ((sg as u32 / n) << 8) | ((sb as u32 / n) << 16) | ((sa as u32 / n) << 24)
+                (sr as u32 / n)
+                    | ((sg as u32 / n) << 8)
+                    | ((sb as u32 / n) << 16)
+                    | ((sa as u32 / n) << 24)
             } else {
-                ((sr / n) as u32) | (((sg / n) as u32) << 8) | (((sb / n) as u32) << 16) | (((sa / n) as u32) << 24)
+                ((sr / n) as u32)
+                    | (((sg / n) as u32) << 8)
+                    | (((sb / n) as u32) << 16)
+                    | (((sa / n) as u32) << 24)
             };
         }
     }
@@ -538,7 +587,10 @@ pub fn resize(src: Pixmap, nw: u32, nh: u32) -> Pixmap {
 
 fn halve(src: &Pixmap) -> Pixmap {
     let (sw, sh) = (src.w, src.h);
-    debug_assert!(sw >= 2 && sh >= 2 && src.px.len() >= sw * sh, "halve expects a 2D pyramid level");
+    debug_assert!(
+        sw >= 2 && sh >= 2 && src.px.len() >= sw * sh,
+        "halve expects a 2D pyramid level"
+    );
     let nw = (sw / 2).max(1);
     let nh = (sh / 2).max(1);
     let mut px = vec![0u32; nw * nh];
@@ -562,7 +614,12 @@ fn halve(src: &Pixmap) -> Pixmap {
             let x1 = (x0 + 1).min(sw - 1);
             let (p00, p10, p01, p11) = (row0[x0], row0[x1], row1[x0], row1[x1]);
             let even = ((p00 & EVEN) + (p10 & EVEN) + (p01 & EVEN) + (p11 & EVEN) + ROUND) >> 2;
-            let odd = (((p00 >> 8) & EVEN) + ((p10 >> 8) & EVEN) + ((p01 >> 8) & EVEN) + ((p11 >> 8) & EVEN) + ROUND) >> 2;
+            let odd = (((p00 >> 8) & EVEN)
+                + ((p10 >> 8) & EVEN)
+                + ((p01 >> 8) & EVEN)
+                + ((p11 >> 8) & EVEN)
+                + ROUND)
+                >> 2;
             // After the shift each result still sits in its original byte
             // position (R/G in bits 0..8, B/A in bits 16..24); the bits that
             // the shift pulled down into bits 8..16 are the division remainder
@@ -651,7 +708,11 @@ impl Pyramid {
         if cw == 0 || ch == 0 || self.w == 0 || self.h == 0 || !(scale > 0.0 && scale.is_finite()) {
             return;
         }
-        if !(rect.x0.is_finite() && rect.y0.is_finite() && rect.x1.is_finite() && rect.y1.is_finite()) {
+        if !(rect.x0.is_finite()
+            && rect.y0.is_finite()
+            && rect.x1.is_finite()
+            && rect.y1.is_finite())
+        {
             return;
         }
         let lvl = self.level_for(scale);
@@ -676,7 +737,11 @@ impl Pyramid {
         let rows: Vec<RowTap> = (0..ch)
             .map(|y| {
                 let (y0, y1, wy) = make_tap(rect.y0, y, scale, fy, lh);
-                RowTap { off0: y0 * lw, off1: y1 * lw, wy }
+                RowTap {
+                    off0: y0 * lw,
+                    off1: y1 * lw,
+                    wy,
+                }
             })
             .collect();
         let src = &level.px[..lw * lh];
@@ -892,7 +957,10 @@ pub fn probe_size(bytes: &[u8]) -> Option<(u32, u32)> {
         }
     }
     // TIFF
-    if bytes.len() > 8 && ((bytes[0] == 0x49 && bytes[1] == 0x49 && bytes[2] == 42 && bytes[3] == 0) || (bytes[0] == 0x4D && bytes[1] == 0x4D && bytes[2] == 0 && bytes[3] == 42)) {
+    if bytes.len() > 8
+        && ((bytes[0] == 0x49 && bytes[1] == 0x49 && bytes[2] == 42 && bytes[3] == 0)
+            || (bytes[0] == 0x4D && bytes[1] == 0x4D && bytes[2] == 0 && bytes[3] == 42))
+    {
         if let Some(size) = tiff_size(bytes) {
             return Some(size);
         }
@@ -901,8 +969,10 @@ pub fn probe_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() > 12 && (&bytes[4..8] == b"ftyp") {
         if let Some(i) = find_bytes(&bytes[..bytes.len().min(4096)], b"ispe") {
             if i + 12 <= bytes.len() {
-                let w = u32::from_be_bytes([bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7]]);
-                let h = u32::from_be_bytes([bytes[i + 8], bytes[i + 9], bytes[i + 10], bytes[i + 11]]);
+                let w =
+                    u32::from_be_bytes([bytes[i + 4], bytes[i + 5], bytes[i + 6], bytes[i + 7]]);
+                let h =
+                    u32::from_be_bytes([bytes[i + 8], bytes[i + 9], bytes[i + 10], bytes[i + 11]]);
                 if w > 0 && h > 0 {
                     return Some((w, h));
                 }
@@ -910,7 +980,12 @@ pub fn probe_size(bytes: &[u8]) -> Option<(u32, u32)> {
         }
     }
     // ICO / CUR: ICONDIR plus one entry per stored image; report the largest.
-    if bytes.len() >= 22 && bytes[0] == 0 && bytes[1] == 0 && (bytes[2] == 1 || bytes[2] == 2) && bytes[3] == 0 {
+    if bytes.len() >= 22
+        && bytes[0] == 0
+        && bytes[1] == 0
+        && (bytes[2] == 1 || bytes[2] == 2)
+        && bytes[3] == 0
+    {
         if let Some(size) = ico_size(bytes) {
             return Some(size);
         }
@@ -977,7 +1052,8 @@ fn ico_size(b: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// Header-only sanity check for uncompressed/RLE TGA (which has no magic).
-fn tga_like(b: &[u8]) -> bool {    let cmap_type = b[1];
+fn tga_like(b: &[u8]) -> bool {
+    let cmap_type = b[1];
     let image_type = b[2];
     let depth = b[16];
     matches!(cmap_type, 0 | 1)
@@ -1101,10 +1177,10 @@ fn tiff_size(bytes: &[u8]) -> Option<(u32, u32)> {
 mod wic {
     use crate::raster::Pixmap;
     use std::sync::Once;
+    use windows::core::Interface;
     use windows::Win32::Foundation::GENERIC_READ;
     use windows::Win32::Graphics::Imaging::*;
     use windows::Win32::System::Com::*;
-    use windows::core::Interface;
 
     static INIT: Once = Once::new();
 
@@ -1115,7 +1191,10 @@ mod wic {
     }
 
     fn factory() -> Result<IWICImagingFactory, String> {
-        unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string()) }
+        unsafe {
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| e.to_string())
+        }
     }
 
     /// Decode with the OS codec (covers WebP, GIF, HEIC, AVIF, ...).
@@ -1126,7 +1205,9 @@ mod wic {
         let f = factory()?;
         unsafe {
             let stream: IWICStream = f.CreateStream().map_err(|e| e.to_string())?;
-            stream.InitializeFromMemory(&bytes[..bytes.len().min(u32::MAX as usize)]).map_err(|e| e.to_string())?;
+            stream
+                .InitializeFromMemory(&bytes[..bytes.len().min(u32::MAX as usize)])
+                .map_err(|e| e.to_string())?;
             let decoder = f
                 .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
                 .map_err(|e| e.to_string())?;
@@ -1141,19 +1222,35 @@ mod wic {
         unsafe {
             let wide = windows::core::HSTRING::from(path.as_os_str());
             let decoder = f
-                .CreateDecoderFromFilename(&wide, None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
+                .CreateDecoderFromFilename(
+                    &wide,
+                    None,
+                    GENERIC_READ,
+                    WICDecodeMetadataCacheOnDemand,
+                )
                 .map_err(|e| e.to_string())?;
             decode_frame(f, decoder, super::max_edge_limit())
         }
     }
 
-    unsafe fn decode_frame(f: IWICImagingFactory, decoder: IWICBitmapDecoder, max_edge: u32) -> Result<Pixmap, String> {
-    unsafe {
+    unsafe fn decode_frame(
+        f: IWICImagingFactory,
+        decoder: IWICBitmapDecoder,
+        max_edge: u32,
+    ) -> Result<Pixmap, String> {
+        unsafe {
             let frame = decoder.GetFrame(0).map_err(|e| e.to_string())?;
             let conv: IWICFormatConverter = f.CreateFormatConverter().map_err(|e| e.to_string())?;
             // 32bppPBGRA is exactly our premultiplied layout (BGRA byte order).
-            conv.Initialize(&frame, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)
-                .map_err(|e| e.to_string())?;
+            conv.Initialize(
+                &frame,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+            .map_err(|e| e.to_string())?;
             let (mut w, mut h) = (0u32, 0u32);
             conv.GetSize(&mut w, &mut h).map_err(|e| e.to_string())?;
             if w == 0 || h == 0 {
@@ -1169,19 +1266,26 @@ mod wic {
                 let tw = (((w as f32) * sc) as u32).max(1);
                 let th = (((h as f32) * sc) as u32).max(1);
                 let scaler: IWICBitmapScaler = f.CreateBitmapScaler().map_err(|e| e.to_string())?;
-                scaler.Initialize(&conv, tw, th, WICBitmapInterpolationModeHighQualityCubic).map_err(|e| e.to_string())?;
+                scaler
+                    .Initialize(&conv, tw, th, WICBitmapInterpolationModeHighQualityCubic)
+                    .map_err(|e| e.to_string())?;
                 let mut sw = 0u32;
                 let mut sh = 0u32;
-                scaler.GetSize(&mut sw, &mut sh).map_err(|e| e.to_string())?;
+                scaler
+                    .GetSize(&mut sw, &mut sh)
+                    .map_err(|e| e.to_string())?;
                 let mut buf = vec![0u8; (sw as usize) * (sh as usize) * 4];
-                scaler.CopyPixels(std::ptr::null(), sw * 4, &mut buf).map_err(|e| e.to_string())?;
+                scaler
+                    .CopyPixels(std::ptr::null(), sw * 4, &mut buf)
+                    .map_err(|e| e.to_string())?;
                 return Ok(Pixmap::from_bgra_premul(sw as usize, sh as usize, &buf));
             }
             let mut buf = vec![0u8; (w as usize) * (h as usize) * 4];
-            conv.CopyPixels(std::ptr::null(), w * 4, &mut buf).map_err(|e| e.to_string())?;
+            conv.CopyPixels(std::ptr::null(), w * 4, &mut buf)
+                .map_err(|e| e.to_string())?;
             let _ = conv.clone().cast::<windows::core::IUnknown>();
             Ok(Pixmap::from_bgra_premul(w as usize, h as usize, &buf))
-    }
+        }
     }
 }
 
@@ -1203,7 +1307,9 @@ mod tests {
     }
 
     fn fresh_limits() -> (MutexGuard<'static, ()>, DefaultLimits) {
-        let guard = LIMITS.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = LIMITS
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         configure_limits(MAX_EDGE, MAX_PYRAMID_LEVELS);
         (guard, DefaultLimits)
     }
@@ -1212,7 +1318,9 @@ mod tests {
 
     /// Small deterministic pseudo-random generator for test data.
     fn lcg(state: &mut u64) -> u32 {
-        *state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         (*state >> 32) as u32
     }
 
@@ -1267,7 +1375,8 @@ mod tests {
             for x in 0..cw {
                 let px = rect.x0 + (x as f32 + 0.5) / scale;
                 let su = px * fx - 0.5;
-                let (r, g, b, a) = crate::raster::sample_bilinear(&level.px, level.w, level.h, su, sv);
+                let (r, g, b, a) =
+                    crate::raster::sample_bilinear(&level.px, level.w, level.h, su, sv);
                 let k = 1.0 - (a / 255.0);
                 let rr = (r + 255.0 * k).clamp(0.0, 255.0) as u32;
                 let gg = (g + 255.0 * k).clamp(0.0, 255.0) as u32;
@@ -1285,7 +1394,8 @@ mod tests {
         let mut sum = 0u64;
         for (&x, &y) in a.iter().zip(b) {
             for ch in 0..4 {
-                let d = (((x >> (ch * 8)) & 0xFF) as i32 - ((y >> (ch * 8)) & 0xFF) as i32).unsigned_abs();
+                let d = (((x >> (ch * 8)) & 0xFF) as i32 - ((y >> (ch * 8)) & 0xFF) as i32)
+                    .unsigned_abs();
                 max = max.max(d);
                 sum += d as u64;
             }
@@ -1304,7 +1414,12 @@ mod tests {
             for x in 0..nw {
                 let x0 = x * 2;
                 let x1 = (x0 + 1).min(src.w - 1);
-                let p = [src.px[y0 * src.w + x0], src.px[y0 * src.w + x1], src.px[y1 * src.w + x0], src.px[y1 * src.w + x1]];
+                let p = [
+                    src.px[y0 * src.w + x0],
+                    src.px[y0 * src.w + x1],
+                    src.px[y1 * src.w + x0],
+                    src.px[y1 * src.w + x1],
+                ];
                 let mut out = 0u32;
                 for ch in 0..4 {
                     let sh = ch * 8;
@@ -1325,10 +1440,14 @@ mod tests {
         let sy = src.h as f32 / nh as f32;
         for y in 0..nh {
             let y0 = (y as f32 * sy) as usize;
-            let y1 = (((y + 1) as f32 * sy).ceil() as usize).min(src.h).max(y0 + 1);
+            let y1 = (((y + 1) as f32 * sy).ceil() as usize)
+                .min(src.h)
+                .max(y0 + 1);
             for x in 0..nw {
                 let x0 = (x as f32 * sx) as usize;
-                let x1 = (((x + 1) as f32 * sx).ceil() as usize).min(src.w).max(x0 + 1);
+                let x1 = (((x + 1) as f32 * sx).ceil() as usize)
+                    .min(src.w)
+                    .max(x0 + 1);
                 let mut acc = [0u64; 4];
                 let mut n = 0u64;
                 for yy in y0..y1 {
@@ -1342,7 +1461,10 @@ mod tests {
                     }
                 }
                 let n = n.max(1);
-                px[y * nw + x] = ((acc[0] / n) as u32) | (((acc[1] / n) as u32) << 8) | (((acc[2] / n) as u32) << 16) | (((acc[3] / n) as u32) << 24);
+                px[y * nw + x] = ((acc[0] / n) as u32)
+                    | (((acc[1] / n) as u32) << 8)
+                    | (((acc[2] / n) as u32) << 16)
+                    | (((acc[3] / n) as u32) << 24);
             }
         }
         Pixmap { w: nw, h: nh, px }
@@ -1369,7 +1491,10 @@ mod tests {
                         n += 1;
                     }
                 }
-                px[y * nw + x] = ((acc[0] / n) as u32) | (((acc[1] / n) as u32) << 8) | (((acc[2] / n) as u32) << 16) | (((acc[3] / n) as u32) << 24);
+                px[y * nw + x] = ((acc[0] / n) as u32)
+                    | (((acc[1] / n) as u32) << 8)
+                    | (((acc[2] / n) as u32) << 16)
+                    | (((acc[3] / n) as u32) << 24);
             }
         }
         Pixmap { w: nw, h: nh, px }
@@ -1380,19 +1505,31 @@ mod tests {
     #[test]
     fn limits_are_clamped_to_supported_ranges() {
         let (_guard, _restore) = fresh_limits();
-        assert_eq!((max_edge_limit(), pyramid_level_limit()), (MAX_EDGE, MAX_PYRAMID_LEVELS));
+        assert_eq!(
+            (max_edge_limit(), pyramid_level_limit()),
+            (MAX_EDGE, MAX_PYRAMID_LEVELS)
+        );
         assert!(!is_low_memory());
         assert_eq!((cache_page_limit(false), cache_page_limit(true)), (4, 6));
 
         // Zero / tiny values fall back to the smallest supported limits.
         configure_limits(0, 0);
-        assert_eq!((max_edge_limit(), pyramid_level_limit()), (MIN_EDGE, MIN_PYRAMID_LEVELS));
+        assert_eq!(
+            (max_edge_limit(), pyramid_level_limit()),
+            (MIN_EDGE, MIN_PYRAMID_LEVELS)
+        );
         configure_limits(1, 1);
-        assert_eq!((max_edge_limit(), pyramid_level_limit()), (MIN_EDGE, MIN_PYRAMID_LEVELS));
+        assert_eq!(
+            (max_edge_limit(), pyramid_level_limit()),
+            (MIN_EDGE, MIN_PYRAMID_LEVELS)
+        );
 
         // Huge values cannot exceed the defaults.
         configure_limits(u32::MAX, usize::MAX);
-        assert_eq!((max_edge_limit(), pyramid_level_limit()), (MAX_EDGE, MAX_PYRAMID_LEVELS));
+        assert_eq!(
+            (max_edge_limit(), pyramid_level_limit()),
+            (MAX_EDGE, MAX_PYRAMID_LEVELS)
+        );
 
         // Low-memory profile.
         configure_limits(LOW_MEMORY_MAX_EDGE, LOW_MEMORY_PYRAMID_LEVELS);
@@ -1411,25 +1548,48 @@ mod tests {
 
     #[test]
     fn limit_edge_caps_the_longer_side_and_keeps_aspect() {
-        let big = Pixmap { w: 2000, h: 1000, px: vec![0xFFFF_FFFF; 2000 * 1000] };
+        let big = Pixmap {
+            w: 2000,
+            h: 1000,
+            px: vec![0xFFFF_FFFF; 2000 * 1000],
+        };
         let small = limit_edge(big, 512);
         assert_eq!((small.w, small.h), (512, 256));
         assert!(small.px.iter().all(|&p| p == 0xFFFF_FFFF));
 
-        let tall = Pixmap { w: 1000, h: 2000, px: vec![0; 1000 * 2000] };
+        let tall = Pixmap {
+            w: 1000,
+            h: 2000,
+            px: vec![0; 1000 * 2000],
+        };
         let small = limit_edge(tall, 512);
         assert_eq!((small.w, small.h), (256, 512));
 
         // A very thin strip keeps at least one pixel on the short side.
-        let strip = Pixmap { w: 5000, h: 3, px: vec![0; 5000 * 3] };
+        let strip = Pixmap {
+            w: 5000,
+            h: 3,
+            px: vec![0; 5000 * 3],
+        };
         let small = limit_edge(strip, 512);
         assert_eq!((small.w, small.h), (512, 1));
 
         // Images within the limit are returned untouched.
-        let ok = Pixmap { w: 4096, h: 10, px: vec![0; 4096 * 10] };
+        let ok = Pixmap {
+            w: 4096,
+            h: 10,
+            px: vec![0; 4096 * 10],
+        };
         let same = limit_edge(ok, 4096);
         assert_eq!((same.w, same.h), (4096, 10));
-        let over = limit_edge(Pixmap { w: 4097, h: 10, px: vec![0; 4097 * 10] }, 4096);
+        let over = limit_edge(
+            Pixmap {
+                w: 4097,
+                h: 10,
+                px: vec![0; 4097 * 10],
+            },
+            4096,
+        );
         assert_eq!((over.w, over.h), (4096, 10));
     }
 
@@ -1450,7 +1610,10 @@ mod tests {
         // Default profile keeps full resolution below 8192.
         let full = decode_bytes(&png).unwrap();
         assert_eq!((full.w, full.h), (5000, 64));
-        assert!(full.px.iter().all(|&p| p == 0xFFFF_FFFF), "opaque white stays white");
+        assert!(
+            full.px.iter().all(|&p| p == 0xFFFF_FFFF),
+            "opaque white stays white"
+        );
 
         // Low-memory profile: decoded pixels are capped at 4096 on the long side.
         configure_limits(LOW_MEMORY_MAX_EDGE, LOW_MEMORY_PYRAMID_LEVELS);
@@ -1472,21 +1635,50 @@ mod tests {
     #[test]
     fn pyramid_covers_panorama_and_tall_strips() {
         let _lim = fresh_limits();
-        let dims = |p: &Pyramid| -> Vec<(u32, u32)> { p.levels.iter().map(|l| (l.w as u32, l.h as u32)).collect() };
-        let filled = |w: usize, h: usize| Pixmap { w, h, px: vec![0; w * h] };
+        let dims = |p: &Pyramid| -> Vec<(u32, u32)> {
+            p.levels.iter().map(|l| (l.w as u32, l.h as u32)).collect()
+        };
+        let filled = |w: usize, h: usize| Pixmap {
+            w,
+            h,
+            px: vec![0; w * h],
+        };
 
         // 4000 x 120 banner: the old "either side <= 160" rule stopped at level 0.
         let pano = Pyramid::new(filled(4000, 120));
-        assert_eq!(dims(&pano), vec![(4000, 120), (2000, 60), (1000, 30), (500, 15), (250, 7), (125, 3)]);
+        assert_eq!(
+            dims(&pano),
+            vec![
+                (4000, 120),
+                (2000, 60),
+                (1000, 30),
+                (500, 15),
+                (250, 7),
+                (125, 3)
+            ]
+        );
         assert_eq!((pano.w, pano.h), (4000, 120));
 
         // Tall strip: the 160 px rule must look at the longer side, not either side.
         let tall = Pyramid::new(filled(120, 4000));
-        assert_eq!(dims(&tall), vec![(120, 4000), (60, 2000), (30, 1000), (15, 500), (7, 250), (3, 125)]);
+        assert_eq!(
+            dims(&tall),
+            vec![
+                (120, 4000),
+                (60, 2000),
+                (30, 1000),
+                (15, 500),
+                (7, 250),
+                (3, 125)
+            ]
+        );
 
         // Ordinary portrait page: unchanged from the old behaviour.
         let page = Pyramid::new(filled(1000, 800));
-        assert_eq!(dims(&page), vec![(1000, 800), (500, 400), (250, 200), (125, 100)]);
+        assert_eq!(
+            dims(&page),
+            vec![(1000, 800), (500, 400), (250, 200), (125, 100)]
+        );
 
         // A one-pixel side cannot halve: stop instead of repeating dimensions.
         let strip = Pyramid::new(filled(4000, 3));
@@ -1515,7 +1707,11 @@ mod tests {
     #[test]
     fn pyramid_respects_configured_level_cap() {
         let _lim = fresh_limits();
-        let pm = || Pixmap { w: 1024, h: 512, px: vec![0; 1024 * 512] };
+        let pm = || Pixmap {
+            w: 1024,
+            h: 512,
+            px: vec![0; 1024 * 512],
+        };
         // Uncapped: 1024x512, 512x256, 256x128, 128x64 (longer side <= 160 stops).
         assert_eq!(Pyramid::new(pm()).levels.len(), 4);
         for cap in [MIN_PYRAMID_LEVELS, 3, 4, 5, 8, MAX_PYRAMID_LEVELS] {
@@ -1533,14 +1729,25 @@ mod tests {
 
         // A panorama chain is truncated cleanly at the configured depth.
         configure_limits(MAX_EDGE, 3);
-        let pano = Pyramid::new(Pixmap { w: 4000, h: 120, px: vec![0; 4000 * 120] });
-        assert_eq!(pano.levels.iter().map(|l| (l.w, l.h)).collect::<Vec<_>>(), vec![(4000, 120), (2000, 60), (1000, 30)]);
+        let pano = Pyramid::new(Pixmap {
+            w: 4000,
+            h: 120,
+            px: vec![0; 4000 * 120],
+        });
+        assert_eq!(
+            pano.levels.iter().map(|l| (l.w, l.h)).collect::<Vec<_>>(),
+            vec![(4000, 120), (2000, 60), (1000, 30)]
+        );
     }
 
     #[test]
     fn level_for_picks_the_finest_sufficient_mip() {
         let _lim = fresh_limits();
-        let p = Pyramid::new(Pixmap { w: 1000, h: 800, px: vec![0; 1000 * 800] });
+        let p = Pyramid::new(Pixmap {
+            w: 1000,
+            h: 800,
+            px: vec![0; 1000 * 800],
+        });
         assert_eq!(p.levels.len(), 4);
         let cases: &[(f32, usize)] = &[
             (2.0, 0),
@@ -1585,12 +1792,20 @@ mod tests {
         p.sample_into(&mut canvas, Rect::new(10.0, 7.0, 40.0, 27.0), 1.0);
         for y in 0..20 {
             for x in 0..30 {
-                assert_eq!(canvas.px[y * 30 + x], src.px[(y + 7) * w + x + 10], "at {x},{y}");
+                assert_eq!(
+                    canvas.px[y * 30 + x],
+                    src.px[(y + 7) * w + x + 10],
+                    "at {x},{y}"
+                );
             }
         }
 
         // Transparent source pixels are flattened over white, opaque pass through.
-        let mut small = Pixmap { w: 4, h: 1, px: vec![0; 4] };
+        let mut small = Pixmap {
+            w: 4,
+            h: 1,
+            px: vec![0; 4],
+        };
         small.px[0] = 51 | (0 << 8) | (0 << 16) | (102 << 24); // premultiplied 40% red
         small.px[1] = 0; // fully transparent
         small.px[2] = 0xFFFF_FFFF; // opaque white
@@ -1598,7 +1813,11 @@ mod tests {
         let p = Pyramid::new(small);
         let mut canvas = Canvas::new(4, 1, [0, 0, 0, 0]);
         p.sample_into(&mut canvas, Rect::new(0.0, 0.0, 4.0, 1.0), 1.0);
-        assert_eq!(canvas.px[0], 204 | (153 << 8) | (153 << 16) | (255 << 24), "40% red over white");
+        assert_eq!(
+            canvas.px[0],
+            204 | (153 << 8) | (153 << 16) | (255 << 24),
+            "40% red over white"
+        );
         assert_eq!(canvas.px[1], 0xFFFF_FFFF, "transparent -> white paper");
         assert_eq!(canvas.px[2], 0xFFFF_FFFF);
         assert_eq!(canvas.px[3], 10 | (20 << 8) | (30 << 16) | (255 << 24));
@@ -1656,7 +1875,10 @@ mod tests {
                 worst = worst.max(max);
                 worst_mean = worst_mean.max(mean);
                 pixels += cw * ch;
-                assert!(canvas.px.iter().all(|&v| v >> 24 == 255), "{label} scale {scale}: output must be opaque");
+                assert!(
+                    canvas.px.iter().all(|&v| v >> 24 == 255),
+                    "{label} scale {scale}: output must be opaque"
+                );
                 // Transparent pixels composited over white cannot be pure black
                 // unless the source was dark there; opaque output alpha is
                 // cheap to verify and done above.
@@ -1667,8 +1889,14 @@ mod tests {
                 // by up to ~3/255 (about 1%), far below what is visible.
                 // Opaque pixels never exceed 2/255 (checked below).
                 let limit = if label.starts_with("opaque") { 2 } else { 3 };
-                assert!(max <= limit, "{label} scale {scale}: max channel error {max} exceeds {limit} LSB");
-                assert!(mean < 1.0, "{label} scale {scale}: mean channel error {mean:.3} too high");
+                assert!(
+                    max <= limit,
+                    "{label} scale {scale}: max channel error {max} exceeds {limit} LSB"
+                );
+                assert!(
+                    mean < 1.0,
+                    "{label} scale {scale}: mean channel error {mean:.3} too high"
+                );
             }
             println!("sample_into vs original float filter [{label}]: {pixels} px, worst channel diff {worst} LSB, worst mean {worst_mean:.3} LSB");
         }
@@ -1682,7 +1910,8 @@ mod tests {
         let mut px = vec![0u32; w * h];
         for y in 0..h {
             for x in 0..w {
-                px[y * w + x] = (10 + x as u32 * 20) | ((20 + y as u32 * 30) << 8) | (200 << 16) | 0xFF00_0000;
+                px[y * w + x] =
+                    (10 + x as u32 * 20) | ((20 + y as u32 * 30) << 8) | (200 << 16) | 0xFF00_0000;
             }
         }
         let p = Pyramid::new(Pixmap { w, h, px });
@@ -1693,7 +1922,11 @@ mod tests {
             for x in 0..10 {
                 let sx = (x as i32 - 2).clamp(0, w as i32 - 1) as usize;
                 let sy = (y as i32 - 2).clamp(0, h as i32 - 1) as usize;
-                assert_eq!(canvas.px[y * 10 + x], p.levels[0].px[sy * w + sx], "out-of-page sample at {x},{y}");
+                assert_eq!(
+                    canvas.px[y * 10 + x],
+                    p.levels[0].px[sy * w + sx],
+                    "out-of-page sample at {x},{y}"
+                );
             }
         }
         // Invalid inputs leave the canvas untouched instead of panicking or
@@ -1708,7 +1941,10 @@ mod tests {
             (Rect::new(0.0, 0.0, f32::INFINITY, 4.0), 1.0f32),
         ] {
             p.sample_into(&mut canvas, rect, scale);
-            assert_eq!(canvas.px, before, "invalid sample request must be ignored (scale {scale})");
+            assert_eq!(
+                canvas.px, before,
+                "invalid sample request must be ignored (scale {scale})"
+            );
         }
     }
 
@@ -1723,7 +1959,11 @@ mod tests {
         let mut px = vec![0u32; w * h];
         for y in 0..h {
             for x in 0..w {
-                px[y * w + x] = if (x + y) % 2 == 0 { 0xFF00_0000 } else { 0xFFFF_FFFF };
+                px[y * w + x] = if (x + y) % 2 == 0 {
+                    0xFF00_0000
+                } else {
+                    0xFFFF_FFFF
+                };
             }
         }
         let p = Pyramid::new(Pixmap { w, h, px });
@@ -1734,7 +1974,10 @@ mod tests {
             assert_eq!(v >> 24, 255);
             for ch in 0..3 {
                 let c = ((v >> (ch * 8)) & 0xFF) as i32;
-                assert!((124..=131).contains(&c), "pixel {i} channel {ch} = {c}, expected averaged grey ~128");
+                assert!(
+                    (124..=131).contains(&c),
+                    "pixel {i} channel {ch} = {c}, expected averaged grey ~128"
+                );
             }
         }
     }
@@ -1750,18 +1993,34 @@ mod tests {
         let a = 102u32;
         let red = (51u32) | (0 << 8) | (0 << 16) | (a << 24);
         let white = 0xFFFF_FFFFu32;
-        let p = Pyramid::new(Pixmap { w: 2, h: 2, px: vec![red, white, red, white] });
+        let p = Pyramid::new(Pixmap {
+            w: 2,
+            h: 2,
+            px: vec![red, white, red, white],
+        });
         // At scale 0.5 with rect 0..2 the destination is 1 px wide, its centre
         // maps to page x = 1.0 -> texel 0.5: halfway between texel 0 and 1.
         let mut canvas = Canvas::new(1, 1, [0, 0, 0, 0]);
         p.sample_into(&mut canvas, Rect::new(0.0, 0.0, 2.0, 2.0), 0.5);
         let want = reference_sample(&p, Rect::new(0.0, 0.0, 2.0, 2.0), 0.5, 1, 1)[0];
         let (max, _) = channel_diff(&canvas.px, &[want]);
-        assert!(max <= 2, "transparent blend differs from reference by {max}");
+        assert!(
+            max <= 2,
+            "transparent blend differs from reference by {max}"
+        );
         // Explicit expectation: premultiplied average = (25.5+127.5, 127.5, 127.5, 178.5)
         // -> over white: (25.5+127.5+76.5, 127.5+76.5, ...) = (229.5, 204, 204).
-        let (r, g, b) = (canvas.px[0] & 0xFF, (canvas.px[0] >> 8) & 0xFF, (canvas.px[0] >> 16) & 0xFF);
-        assert!((r as i32 - 230).abs() <= 2 && (g as i32 - 204).abs() <= 2 && (b as i32 - 204).abs() <= 2, "got rgb {r},{g},{b}");
+        let (r, g, b) = (
+            canvas.px[0] & 0xFF,
+            (canvas.px[0] >> 8) & 0xFF,
+            (canvas.px[0] >> 16) & 0xFF,
+        );
+        assert!(
+            (r as i32 - 230).abs() <= 2
+                && (g as i32 - 204).abs() <= 2
+                && (b as i32 - 204).abs() <= 2,
+            "got rgb {r},{g},{b}"
+        );
         assert_eq!(canvas.px[0] >> 24, 255);
     }
 
@@ -1769,12 +2028,26 @@ mod tests {
 
     #[test]
     fn halve_matches_the_scalar_box_filter_exactly() {
-        for &(w, h) in &[(2usize, 2usize), (3, 2), (2, 3), (5, 3), (3, 5), (17, 16), (64, 33), (31, 64), (128, 96)] {
+        for &(w, h) in &[
+            (2usize, 2usize),
+            (3, 2),
+            (2, 3),
+            (5, 3),
+            (3, 5),
+            (17, 16),
+            (64, 33),
+            (31, 64),
+            (128, 96),
+        ] {
             for seed in [1u64, 2, 3] {
                 // Arbitrary bytes (not necessarily valid premultiplied pixels):
                 // the averaging must still be a pure per-channel operation.
                 let mut s = seed;
-                let src = Pixmap { w, h, px: (0..w * h).map(|_| lcg(&mut s)).collect() };
+                let src = Pixmap {
+                    w,
+                    h,
+                    px: (0..w * h).map(|_| lcg(&mut s)).collect(),
+                };
                 let got = halve(&src);
                 let want = scalar_halve(&src);
                 assert_eq!((got.w, got.h), (want.w, want.h), "{w}x{h}");
@@ -1799,7 +2072,11 @@ mod tests {
             (10, 10, 10, 10),
         ] {
             let mut s = 0xC0FF_EE00 + sw as u64 * 3 + sh as u64;
-            let src = Pixmap { w: sw, h: sh, px: (0..sw * sh).map(|_| lcg(&mut s)).collect() };
+            let src = Pixmap {
+                w: sw,
+                h: sh,
+                px: (0..sw * sh).map(|_| lcg(&mut s)).collect(),
+            };
             let got = resize(src.clone(), nw as u32, nh as u32);
             let want = baseline_resize(&src, nw, nh);
             assert_eq!((got.w, got.h), (nw, nh));
@@ -1819,7 +2096,11 @@ mod tests {
             (50, 50, 25, 50),
         ] {
             let mut s = 0xDEAD_BEEF + sw as u64;
-            let src = Pixmap { w: sw, h: sh, px: (0..sw * sh).map(|_| lcg(&mut s)).collect() };
+            let src = Pixmap {
+                w: sw,
+                h: sh,
+                px: (0..sw * sh).map(|_| lcg(&mut s)).collect(),
+            };
             let got = resize(src.clone(), nw as u32, nh as u32);
             let want = span_reference_resize(&src, nw, nh);
             assert_eq!((got.w, got.h), (nw, nh));
@@ -1831,20 +2112,35 @@ mod tests {
     fn resize_handles_constant_images_empty_sources_and_large_averages() {
         // Constant colours survive any box average exactly.
         for &c in &[0u32, 0xFFFF_FFFF, 0xFF12_3456, 0x80FF_8040] {
-            let src = Pixmap { w: 23, h: 19, px: vec![c; 23 * 19] };
+            let src = Pixmap {
+                w: 23,
+                h: 19,
+                px: vec![c; 23 * 19],
+            };
             for &(nw, nh) in &[(1u32, 1u32), (7, 5), (46, 38), (23, 19), (100, 3)] {
                 let got = resize(src.clone(), nw, nh);
                 assert_eq!((got.w, got.h), (nw as usize, nh as usize));
-                assert!(got.px.iter().all(|&p| p == c), "constant {c:#x} -> {nw}x{nh}");
+                assert!(
+                    got.px.iter().all(|&p| p == c),
+                    "constant {c:#x} -> {nw}x{nh}"
+                );
             }
         }
         // Degenerate empty source: no panic, requested shape, zeroed pixels.
-        let empty = Pixmap { w: 0, h: 0, px: Vec::new() };
+        let empty = Pixmap {
+            w: 0,
+            h: 0,
+            px: Vec::new(),
+        };
         let got = resize(empty, 4, 3);
         assert_eq!((got.w, got.h, got.px.len()), (4, 3, 12));
         assert!(got.px.iter().all(|&p| p == 0));
         // A short pixel buffer is treated as empty rather than read out of bounds.
-        let short = Pixmap { w: 8, h: 8, px: vec![0xFFFF_FFFF; 3] };
+        let short = Pixmap {
+            w: 8,
+            h: 8,
+            px: vec![0xFFFF_FFFF; 3],
+        };
         let got = resize(short, 2, 2);
         assert_eq!(got.px.len(), 4);
 
@@ -1852,7 +2148,11 @@ mod tests {
         // source pixels overflowed the old u32 accumulators and wrapped white
         // to a dark colour. 4105 x 4105 = 16,851,025 pixels into 1 x 1.
         let (w, h) = (4105usize, 4105usize);
-        let src = Pixmap { w, h, px: vec![0xFFFF_FFFF; w * h] };
+        let src = Pixmap {
+            w,
+            h,
+            px: vec![0xFFFF_FFFF; w * h],
+        };
         let got = resize(src, 1, 1);
         assert_eq!(got.px, vec![0xFFFF_FFFF]);
     }
@@ -1876,24 +2176,43 @@ mod tests {
                 let x = i % w;
                 let y = i / w;
                 let base = ((x * 3 + y * 5) & 0xFF) as u32;
-                ((v & 0xFF) ^ base) | (((v >> 8) & 0xFF) << 8) | (((v >> 16) & 0xFF) << 16) | 0xFF00_0000
+                ((v & 0xFF) ^ base)
+                    | (((v >> 8) & 0xFF) << 8)
+                    | (((v >> 16) & 0xFF) << 16)
+                    | 0xFF00_0000
             })
             .collect();
         let build = std::time::Instant::now();
         let pyramid = Pyramid::new(Pixmap { w, h, px });
-        println!("perf Pyramid::new 2048x2048: {:.2} ms ({} levels)", build.elapsed().as_secs_f64() * 1e3, pyramid.levels.len());
+        println!(
+            "perf Pyramid::new 2048x2048: {:.2} ms ({} levels)",
+            build.elapsed().as_secs_f64() * 1e3,
+            pyramid.levels.len()
+        );
         let tiles = 16usize;
-        for &(scale, label) in &[(0.31f32, "31% (mip 1)"), (0.5, "50% (mip 1)"), (1.0, "100% (copy path)"), (1.5, "150% (bilinear)"), (3.0, "300% (bilinear)")] {
+        for &(scale, label) in &[
+            (0.31f32, "31% (mip 1)"),
+            (0.5, "50% (mip 1)"),
+            (1.0, "100% (copy path)"),
+            (1.5, "150% (bilinear)"),
+            (3.0, "300% (bilinear)"),
+        ] {
             // A visible tile in the middle of a 2048 px page.
             let dev0 = 300.0f32; // top-left of the tile in device pixels
-            let rect = Rect::new(dev0 / scale, dev0 / scale, (dev0 + 256.0) / scale, (dev0 + 256.0) / scale);
+            let rect = Rect::new(
+                dev0 / scale,
+                dev0 / scale,
+                (dev0 + 256.0) / scale,
+                (dev0 + 256.0) / scale,
+            );
             let mut canvas = Canvas::new(256, 256, [255, 255, 255, 255]);
             pyramid.sample_into(&mut canvas, rect, scale); // warm-up
             let t0 = std::time::Instant::now();
             let mut sink = 0u64;
             for _ in 0..tiles {
                 pyramid.sample_into(&mut canvas, rect, scale);
-                sink = sink.wrapping_add(canvas.px[0] as u64) ^ canvas.px[canvas.px.len() - 1] as u64;
+                sink =
+                    sink.wrapping_add(canvas.px[0] as u64) ^ canvas.px[canvas.px.len() - 1] as u64;
             }
             let dt = t0.elapsed();
             let ns = dt.as_secs_f64() * 1e9 / (tiles * 256 * 256) as f64;
@@ -1917,7 +2236,11 @@ mod tests {
         let _lim = fresh_limits();
         let (w, h) = (2048usize, 2048usize);
         let mut s = 7u64;
-        let src = Pixmap { w, h, px: (0..w * h).map(|_| lcg(&mut s)).collect() };
+        let src = Pixmap {
+            w,
+            h,
+            px: (0..w * h).map(|_| lcg(&mut s)).collect(),
+        };
         let iters = 4usize;
 
         let t0 = std::time::Instant::now();

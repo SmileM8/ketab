@@ -71,7 +71,13 @@ impl SecurityHandler {
         } else {
             recover_key_v4(&params)?
         };
-        Ok(SecurityHandler { key, v: params.v, stream, string, encrypt_metadata: params.encrypt_metadata })
+        Ok(SecurityHandler {
+            key,
+            v: params.v,
+            stream,
+            string,
+            encrypt_metadata: params.encrypt_metadata,
+        })
     }
 
     pub fn encrypt_metadata(&self) -> bool {
@@ -80,11 +86,19 @@ impl SecurityHandler {
 
     /// Decrypt one string or stream belonging to object `num`/`gen`.
     pub fn decrypt(&self, num: u32, gen: u16, kind: Kind, data: &[u8]) -> Result<Vec<u8>, String> {
-        let method = if kind == Kind::Stream { self.stream } else { self.string };
+        let method = if kind == Kind::Stream {
+            self.stream
+        } else {
+            self.string
+        };
         if method == Method::Identity {
             return Ok(data.to_vec());
         }
-        let key = if self.v >= 5 { self.key.clone() } else { object_key(&self.key, num, gen, method == Method::Aes128) };
+        let key = if self.v >= 5 {
+            self.key.clone()
+        } else {
+            object_key(&self.key, num, gen, method == Method::Aes128)
+        };
         match method {
             Method::Rc4 => Ok(rc4(&key, data)),
             Method::Aes128 | Method::Aes256 => aes_decrypt(&key, data),
@@ -155,7 +169,11 @@ fn rc4(key: &[u8], data: &[u8]) -> Vec<u8> {
 
 fn iterate_rc4(data: &mut [u8], key: &[u8], iterations: usize, reverse: bool) {
     for i in 0..iterations {
-        let x = if reverse { (iterations - 1 - i) as u8 } else { i as u8 };
+        let x = if reverse {
+            (iterations - 1 - i) as u8
+        } else {
+            i as u8
+        };
         let round: Vec<u8> = key.iter().map(|&b| b ^ x).collect();
         let out = rc4(&round, data);
         data.copy_from_slice(&out);
@@ -189,8 +207,20 @@ fn aes_cbc(data: &[u8], key: &[u8], encrypt: bool, iv: &[u8]) -> Option<Vec<u8>>
     chain.copy_from_slice(&iv[..16]);
     let mut out = Vec::with_capacity(data.len());
     match key.len() {
-        16 => cbc_blocks(&Aes128::new_from_slice(key).ok()?, data, encrypt, &mut chain, &mut out),
-        32 => cbc_blocks(&Aes256::new_from_slice(key).ok()?, data, encrypt, &mut chain, &mut out),
+        16 => cbc_blocks(
+            &Aes128::new_from_slice(key).ok()?,
+            data,
+            encrypt,
+            &mut chain,
+            &mut out,
+        ),
+        32 => cbc_blocks(
+            &Aes256::new_from_slice(key).ok()?,
+            data,
+            encrypt,
+            &mut chain,
+            &mut out,
+        ),
         _ => return None,
     }
     Some(out)
@@ -286,12 +316,14 @@ fn recover_key_v5(p: &Params) -> Result<Vec<u8>, String> {
     // Empty user password?
     if hash_v5(empty, &p.u[32..40], empty, p.r) == p.u[..32] {
         let intermediate = hash_v5(empty, &p.u[40..48], empty, p.r);
-        return aes_cbc(&p.ue[..32], &intermediate, false, &[0u8; 16]).ok_or_else(|| "cannot recover the PDF key".into());
+        return aes_cbc(&p.ue[..32], &intermediate, false, &[0u8; 16])
+            .ok_or_else(|| "cannot recover the PDF key".into());
     }
     // Empty owner password?
     if hash_v5(empty, &p.o[32..40], &p.u[..48], p.r) == p.o[..32] {
         let intermediate = hash_v5(empty, &p.o[40..48], &p.u[..48], p.r);
-        return aes_cbc(&p.oe[..32], &intermediate, false, &[0u8; 16]).ok_or_else(|| "cannot recover the PDF key".into());
+        return aes_cbc(&p.oe[..32], &intermediate, false, &[0u8; 16])
+            .ok_or_else(|| "cannot recover the PDF key".into());
     }
     Err("this PDF needs a password".into())
 }
@@ -302,7 +334,11 @@ fn recover_key_v4(p: &Params) -> Result<Vec<u8>, String> {
     if p.o.len() < 32 || p.u.len() < 16 {
         return Err("PDF encryption dictionary is incomplete".into());
     }
-    let n = if p.r == 2 { 5 } else { (p.length_bits / 8).clamp(5, 16) as usize };
+    let n = if p.r == 2 {
+        5
+    } else {
+        (p.length_bits / 8).clamp(5, 16) as usize
+    };
     let key = derive_key_v4(b"", p, n);
     if check_user_v4(&key, p) {
         return Ok(key);
@@ -341,7 +377,11 @@ fn check_user_v4(key: &[u8], p: &Params) -> bool {
         iterate_rc4(&mut d, key, 20, false);
         d
     };
-    let n = if p.r == 2 { key.len().min(p.u.len()) } else { 16 };
+    let n = if p.r == 2 {
+        key.len().min(p.u.len())
+    } else {
+        16
+    };
     p.u.len() >= n && calc.len() >= n && p.u[..n] == calc[..n]
 }
 
@@ -370,7 +410,10 @@ mod tests {
     fn rc4_matches_known_vector() {
         // RC4 key "Key", plaintext "Plaintext" -> BBF316E8D940AF0AD3
         let out = rc4(b"Key", b"Plaintext");
-        assert_eq!(out, vec![0xBB, 0xF3, 0x16, 0xE8, 0xD9, 0x40, 0xAF, 0x0A, 0xD3]);
+        assert_eq!(
+            out,
+            vec![0xBB, 0xF3, 0x16, 0xE8, 0xD9, 0x40, 0xAF, 0x0A, 0xD3]
+        );
     }
 
     #[test]

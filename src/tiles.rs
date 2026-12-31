@@ -95,7 +95,14 @@ struct Job {
 
 impl Job {
     fn render(&self, page: u32) -> Canvas {
-        self.doc.render_tile_styled(page as usize, self.rect, self.scale, self.dw, self.dh, self.style)
+        self.doc.render_tile_styled(
+            page as usize,
+            self.rect,
+            self.scale,
+            self.dw,
+            self.dh,
+            self.style,
+        )
     }
 }
 
@@ -154,7 +161,12 @@ impl<J> Sched<J> {
         if self.queue.len() >= self.max_queue {
             // Serials increase monotonically, so the smallest serial is the
             // oldest queued request, wherever it sits in the deque.
-            let oldest = self.queue.iter().enumerate().min_by_key(|(_, entry)| entry.0).map(|(i, _)| i);
+            let oldest = self
+                .queue
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, entry)| entry.0)
+                .map(|(i, _)| i);
             if let Some(idx) = oldest {
                 if let Some((dserial, dkey, djob)) = self.queue.remove(idx) {
                     if self.keys.get(&dkey) == Some(&dserial) {
@@ -205,7 +217,11 @@ impl<J> Sched<J> {
     /// and deliver their tiles, but they no longer own a key: a newer job for
     /// the same key keeps its marker when the old worker finishes.
     fn clear(&mut self) -> Vec<(TileKey, J)> {
-        let dropped: Vec<(TileKey, J)> = self.queue.drain(..).map(|(_, key, job)| (key, job)).collect();
+        let dropped: Vec<(TileKey, J)> = self
+            .queue
+            .drain(..)
+            .map(|(_, key, job)| (key, job))
+            .collect();
         self.keys.clear();
         dropped
     }
@@ -240,7 +256,9 @@ pub struct Pool {
 /// disable the pool, and the critical sections here cannot leave `Sched`
 /// inconsistent (they only move values around).
 fn lock_state<'a>(mutex: &'a Mutex<Sched<Job>>) -> MutexGuard<'a, Sched<Job>> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// Worker main loop: wait for a job, render it without holding the lock, then
@@ -315,7 +333,14 @@ impl Pool {
     /// Requests for a key that is already queued or rendering are ignored: the
     /// job that owns it produces (or is about to produce) exactly that tile.
     /// Call `clear_pending` first to replace stale queued work immediately.
-    pub fn request(&self, doc: &Arc<Document>, key: TileKey, rect: Rect, front: bool, style: RenderStyle) {
+    pub fn request(
+        &self,
+        doc: &Arc<Document>,
+        key: TileKey,
+        rect: Rect,
+        front: bool,
+        style: RenderStyle,
+    ) {
         // Reject empty and NaN rectangles before reserving a key, so a bad
         // request can never leave an orphaned marker behind.
         if !(rect.width() > 0.0 && rect.height() > 0.0) {
@@ -324,7 +349,14 @@ impl Pool {
         let scale = scale_of(key.scale_q);
         let dw = (((rect.x1 - rect.x0) * scale).round() as usize).clamp(1, TILE_PX as usize);
         let dh = (((rect.y1 - rect.y0) * scale).round() as usize).clamp(1, TILE_PX as usize);
-        let job = Job { doc: doc.clone(), rect, scale, dw, dh, style };
+        let job = Job {
+            doc: doc.clone(),
+            rect,
+            scale,
+            dw,
+            dh,
+            style,
+        };
         let (lock, cv) = &*self.shared;
         let dropped = {
             let mut state = lock_state(lock);
@@ -396,11 +428,22 @@ mod tests {
     use super::*;
 
     fn key(page: u32, tx: u16) -> TileKey {
-        TileKey { epoch: 1, page, scale_q: quantize(1.0), tx, ty: 0 }
+        TileKey {
+            epoch: 1,
+            page,
+            scale_q: quantize(1.0),
+            tx,
+            ty: 0,
+        }
     }
 
     /// Reserve and queue in one step, mirroring `Pool::request`.
-    fn enqueue(s: &mut Sched<u32>, k: TileKey, payload: u32, front: bool) -> Option<(TileKey, u32)> {
+    fn enqueue(
+        s: &mut Sched<u32>,
+        k: TileKey,
+        payload: u32,
+        front: bool,
+    ) -> Option<(TileKey, u32)> {
         let serial = s.reserve(k)?;
         s.push(serial, k, payload, front)
     }
@@ -450,7 +493,10 @@ mod tests {
         assert_eq!(s.active(), 1);
         assert!(s.queued_keys().is_empty());
         assert!(s.owns(&a), "active job keeps its key");
-        assert!(!s.owns(&b) && !s.owns(&c), "queued keys are released immediately");
+        assert!(
+            !s.owns(&b) && !s.owns(&c),
+            "queued keys are released immediately"
+        );
         // A repeated clear_pending is a no-op that leaves the active job alone.
         assert!(s.clear_pending().is_empty());
         assert_eq!(s.pending(), 1);

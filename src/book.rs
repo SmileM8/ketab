@@ -2,8 +2,8 @@
 //! images, a PDF or an EPUB all become a list of pages that can be rendered
 //! lazily as tiles.
 
-use crate::decode::{self, ImageSource, Pyramid};
 use crate::annotations::EpubHighlightRange;
+use crate::decode::{self, ImageSource, Pyramid};
 use crate::epub::{AnchorLocation, Epub, EpubStyle, EpubTextBox, FlowLayout, FLOW_PAGE_BIT};
 use crate::pdf::Pdf;
 use crate::raster::{Affine, Canvas, Pixmap, Rect};
@@ -37,7 +37,29 @@ impl Kind {
 pub fn is_image_ext(ext: &str) -> bool {
     matches!(
         ext,
-        "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "apng" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "tga" | "dds" | "hdr" | "ico" | "pnm" | "ppm" | "pgm" | "pbm" | "avif" | "heic" | "heif" | "jxl"
+        "jpg"
+            | "jpeg"
+            | "jpe"
+            | "jfif"
+            | "png"
+            | "apng"
+            | "webp"
+            | "gif"
+            | "bmp"
+            | "tif"
+            | "tiff"
+            | "tga"
+            | "dds"
+            | "hdr"
+            | "ico"
+            | "pnm"
+            | "ppm"
+            | "pgm"
+            | "pbm"
+            | "avif"
+            | "heic"
+            | "heif"
+            | "jxl"
     )
 }
 
@@ -80,7 +102,10 @@ impl Document {
 
     /// Open a document. Reflowable EPUB books use `epub_style` (fonts, size
     /// and spacing); other formats ignore it.
-    pub fn open_with_style(path: &Path, epub_style: Option<&EpubStyle>) -> Result<Document, String> {
+    pub fn open_with_style(
+        path: &Path,
+        epub_style: Option<&EpubStyle>,
+    ) -> Result<Document, String> {
         let ext = ext_of(path);
         if path.is_dir() {
             return Self::open_folder(path);
@@ -155,7 +180,11 @@ impl Document {
     fn open_image(path: &Path) -> Result<Document, String> {
         // Probe the size from the header so opening never waits for a decode.
         let size = probe_file(path)
-            .or_else(|| std::fs::read(path).ok().and_then(|b| decode::probe_size(&b)))
+            .or_else(|| {
+                std::fs::read(path)
+                    .ok()
+                    .and_then(|b| decode::probe_size(&b))
+            })
             .unwrap_or((1000, 1400));
         let (w, h) = (size.0 as f32, size.1 as f32);
         Ok(Document {
@@ -184,7 +213,8 @@ impl Document {
         if files.is_empty() {
             return Err("folder contains no images".into());
         }
-        let sources: Vec<ImageSource> = files.iter().map(|p| ImageSource::File(p.clone())).collect();
+        let sources: Vec<ImageSource> =
+            files.iter().map(|p| ImageSource::File(p.clone())).collect();
         let fallback = probe_file(&files[0]).unwrap_or((1000, 1400));
         let count = sources.len();
         // Folders frequently mix portrait scans, covers and double spreads, so
@@ -197,7 +227,10 @@ impl Document {
             })
             .collect();
         Ok(Document {
-            title: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| stem(path)),
+            title: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| stem(path)),
             author: None,
             kind: Kind::Comic,
             pages,
@@ -247,7 +280,13 @@ impl Document {
                 (w as f32, h as f32)
             })
             .collect();
-        let sources: Vec<ImageSource> = entries.iter().map(|&i| ImageSource::Zip { archive: zip_keep.clone(), index: i }).collect();
+        let sources: Vec<ImageSource> = entries
+            .iter()
+            .map(|&i| ImageSource::Zip {
+                archive: zip_keep.clone(),
+                index: i,
+            })
+            .collect();
         Ok(Document {
             title: stem(path),
             author: None,
@@ -281,7 +320,12 @@ impl Document {
     }
 
     /// Build a whole-book Flow layout using the document's current typography.
-    pub fn make_flow_layout(&self, col_w: f32, col_h: f32, columns_per_row: usize) -> Option<FlowLayout> {
+    pub fn make_flow_layout(
+        &self,
+        col_w: f32,
+        col_h: f32,
+        columns_per_row: usize,
+    ) -> Option<FlowLayout> {
         match &self.source {
             Source::Epub(epub) => Some(epub.flow_layout(col_w, col_h, columns_per_row)),
             _ => None,
@@ -348,7 +392,9 @@ impl Document {
         match &self.source {
             Source::Pdf(pdf) => match pdf.scene(page) {
                 Ok(scene) => scene.render_with_style(
-                    &pdf.geometry(page).map(|(_, m)| m).unwrap_or(Affine::IDENTITY),
+                    &pdf.geometry(page)
+                        .map(|(_, m)| m)
+                        .unwrap_or(Affine::IDENTITY),
                     rect,
                     scale,
                     dw,
@@ -369,7 +415,15 @@ impl Document {
         }
     }
 
-    fn render_raster(&self, page: usize, source: &ImageSource, rect: Rect, scale: f32, dw: usize, dh: usize) -> Canvas {
+    fn render_raster(
+        &self,
+        page: usize,
+        source: &ImageSource,
+        rect: Rect,
+        scale: f32,
+        dw: usize,
+        dh: usize,
+    ) -> Canvas {
         let pyramid = self.pyramid(page, source);
         let mut canvas = Canvas::new(dw, dh, [255, 255, 255, 255]);
         if let Some(p) = pyramid {
@@ -399,7 +453,8 @@ impl Document {
                 }
             }
         };
-        cell.get_or_init(|| decode::open_pyramid(source).ok()).clone()
+        cell.get_or_init(|| decode::open_pyramid(source).ok())
+            .clone()
     }
 
     /// Real pixel size of a raster page once it has been decoded.
@@ -459,7 +514,10 @@ impl Document {
     pub fn epub_text_boxes(&self, page: usize) -> Vec<EpubTextBox> {
         if page & FLOW_PAGE_BIT as usize != 0 {
             let column = page & !(FLOW_PAGE_BIT as usize);
-            return self.current_flow_layout().map(|layout| layout.text_boxes(column)).unwrap_or_default();
+            return self
+                .current_flow_layout()
+                .map(|layout| layout.text_boxes(column))
+                .unwrap_or_default();
         }
         match &self.source {
             Source::Epub(epub) => epub.text_boxes_on_page(page),
@@ -472,7 +530,10 @@ impl Document {
     pub fn epub_range_rects(&self, page: usize, range: &EpubHighlightRange) -> Vec<[f32; 4]> {
         if page & FLOW_PAGE_BIT as usize != 0 {
             let column = page & !(FLOW_PAGE_BIT as usize);
-            return self.current_flow_layout().map(|layout| layout.range_rects(column, range)).unwrap_or_default();
+            return self
+                .current_flow_layout()
+                .map(|layout| layout.range_rects(column, range))
+                .unwrap_or_default();
         }
         match &self.source {
             Source::Epub(epub) => epub.range_rects_on_page(page, range),
@@ -507,10 +568,16 @@ impl Document {
             if let Some(pm) = epub.cover_pixmap() {
                 let (w, h) = (pm.w as u32, pm.h as u32);
                 if w > 0 && h > 0 {
-                    let scale = (max_w as f32 / w as f32).min(max_h as f32 / h as f32).min(1.0);
+                    let scale = (max_w as f32 / w as f32)
+                        .min(max_h as f32 / h as f32)
+                        .min(1.0);
                     let nw = ((w as f32 * scale).round() as u32).max(1);
                     let nh = ((h as f32 * scale).round() as u32).max(1);
-                    return Some(if nw == w && nh == h { (*pm).clone() } else { decode::resize((*pm).clone(), nw, nh) });
+                    return Some(if nw == w && nh == h {
+                        (*pm).clone()
+                    } else {
+                        decode::resize((*pm).clone(), nw, nh)
+                    });
                 }
             }
         }
@@ -524,8 +591,19 @@ impl Document {
         let scale = (max_w as f32 / pw).min(max_h as f32 / ph);
         let dw = ((pw * scale).round() as usize).clamp(1, max_w as usize);
         let dh = ((ph * scale).round() as usize).clamp(1, max_h as usize);
-        let canvas = self.render_tile_styled(0, Rect::new(0.0, 0.0, pw, ph), scale, dw, dh, RenderStyle::default());
-        Some(Pixmap { w: canvas.w, h: canvas.h, px: canvas.px })
+        let canvas = self.render_tile_styled(
+            0,
+            Rect::new(0.0, 0.0, pw, ph),
+            scale,
+            dw,
+            dh,
+            RenderStyle::default(),
+        );
+        Some(Pixmap {
+            w: canvas.w,
+            h: canvas.h,
+            px: canvas.px,
+        })
     }
 }
 
@@ -560,7 +638,8 @@ fn probe_entry(zip: &Archive, index: usize) -> Option<(u32, u32)> {
 
 fn read_head(path: &Path, n: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut f =
+        std::fs::File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let mut buf = vec![0u8; n];
     let read = f.read(&mut buf).map_err(|e| e.to_string())?;
     buf.truncate(read);

@@ -83,7 +83,14 @@ impl Scene {
         dw: usize,
         dh: usize,
     ) -> Canvas {
-        self.render_with_style(scene_from_display, display_rect, scale, dw, dh, RenderStyle::default())
+        self.render_with_style(
+            scene_from_display,
+            display_rect,
+            scale,
+            dw,
+            dh,
+            RenderStyle::default(),
+        )
     }
 
     /// Rasterize a part of the scene in the given palette.
@@ -107,7 +114,14 @@ impl Scene {
         if dw == 0 || dh == 0 || !(scale.is_finite()) || scale <= 0.0 {
             return canvas;
         }
-        let d_from_disp = Affine::new(scale, 0.0, 0.0, scale, -display_rect.x0 * scale, -display_rect.y0 * scale);
+        let d_from_disp = Affine::new(
+            scale,
+            0.0,
+            0.0,
+            scale,
+            -display_rect.x0 * scale,
+            -display_rect.y0 * scale,
+        );
         // `scene_from_display` maps display space into scene space; invert it so
         // we can go scene -> device.
         let disp_from_scene = match scene_from_display.invert() {
@@ -118,7 +132,13 @@ impl Scene {
         let full = Rect::from_xywh(0.0, 0.0, dw as f32, dh as f32);
         for draw in &self.draws {
             match draw {
-                Draw::Fill { path, color, alpha, clip, bounds } => {
+                Draw::Fill {
+                    path,
+                    color,
+                    alpha,
+                    clip,
+                    bounds,
+                } => {
                     let b = map_rect(bounds, &d_from_scene);
                     if b.intersect(&full).is_empty() {
                         continue;
@@ -142,7 +162,13 @@ impl Scene {
                     // Cheap cull: very thin lines still paint, so expand a touch.
                     canvas.fill(path, &d_from_scene, fill, *alpha, cl.expand(1.0));
                 }
-                Draw::Image { index, unit, alpha, clip, bounds } => {
+                Draw::Image {
+                    index,
+                    unit,
+                    alpha,
+                    clip,
+                    bounds,
+                } => {
                     let b = map_rect(bounds, &d_from_scene);
                     if b.intersect(&full).is_empty() {
                         continue;
@@ -241,7 +267,12 @@ impl Pdf {
     #[allow(dead_code)]
     pub fn page_text(&self, index: usize) -> String {
         match self.page_search_text(index) {
-            Some(t) => t.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n"),
+            Some(t) => t
+                .lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
             None => String::new(),
         }
     }
@@ -276,7 +307,9 @@ impl Pdf {
     /// uses the same reading-order line assembly and character boxes as text
     /// search, so selecting highlighted words always yields the searched text.
     pub fn words(&self, index: usize) -> Vec<PdfWord> {
-        let Some(page) = self.page_search_text(index) else { return Vec::new() };
+        let Some(page) = self.page_search_text(index) else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         for (line_no, line) in page.lines.iter().enumerate() {
             let chars: Vec<char> = line.text.chars().collect();
@@ -298,9 +331,18 @@ impl Pdf {
                     if owner == u32::MAX {
                         return;
                     }
-                    let r = acc.take().or_else(|| page.span_rects.get(owner as usize).map(|b| Rect::new(b[0], b[1], b[2], b[3])));
+                    let r = acc.take().or_else(|| {
+                        page.span_rects
+                            .get(owner as usize)
+                            .map(|b| Rect::new(b[0], b[1], b[2], b[3]))
+                    });
                     if let Some(r) = r {
-                        if !r.is_empty() && r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite() {
+                        if !r.is_empty()
+                            && r.x0.is_finite()
+                            && r.y0.is_finite()
+                            && r.x1.is_finite()
+                            && r.y1.is_finite()
+                        {
                             rects.push([r.x0, r.y0, r.x1, r.y1]);
                         }
                     }
@@ -314,14 +356,23 @@ impl Pdf {
                     if let Some(b) = line.rects.get(k).copied().flatten() {
                         let r = Rect::new(b[0], b[1], b[2], b[3]);
                         acc = Some(match acc {
-                            Some(a) => Rect::new(a.x0.min(r.x0), a.y0.min(r.y0), a.x1.max(r.x1), a.y1.max(r.y1)),
+                            Some(a) => Rect::new(
+                                a.x0.min(r.x0),
+                                a.y0.min(r.y0),
+                                a.x1.max(r.x1),
+                                a.y1.max(r.y1),
+                            ),
                             None => r,
                         });
                     }
                 }
                 flush(owner, &mut acc, &mut rects);
                 if !rects.is_empty() {
-                    out.push(PdfWord { line: line_no, text: chars[start..end].iter().collect(), rects });
+                    out.push(PdfWord {
+                        line: line_no,
+                        text: chars[start..end].iter().collect(),
+                        rects,
+                    });
                 }
             }
         }
@@ -362,7 +413,10 @@ impl Pdf {
             Some(c) => c,
             None => return Vec::new(),
         };
-        let outlines = match doc.rget(&catalog, "Outlines").and_then(|o| o.as_dict().cloned()) {
+        let outlines = match doc
+            .rget(&catalog, "Outlines")
+            .and_then(|o| o.as_dict().cloned())
+        {
             Some(o) => o,
             None => return Vec::new(),
         };
@@ -371,7 +425,17 @@ impl Pdf {
         let mut visited = HashSet::new();
         let mut budget = MAX_TOC_ITEMS;
         let first = outlines.get("First").cloned();
-        walk_outline_items(doc, first, 0, page_count, &catalog, &pages, &mut visited, &mut out, &mut budget);
+        walk_outline_items(
+            doc,
+            first,
+            0,
+            page_count,
+            &catalog,
+            &pages,
+            &mut visited,
+            &mut out,
+            &mut budget,
+        );
         out
     }
 }
@@ -412,7 +476,17 @@ const DIRECTION_SAME: f32 = 0.995;
 const BASELINE_TOLERANCE: f32 = 0.35;
 /// Characters that carry no visible text and should not interrupt a word.
 fn is_ignorable(c: char) -> bool {
-    matches!(c, '\u{00AD}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{200E}' | '\u{200F}' | '\u{2060}' | '\u{FEFF}')
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{200B}'
+            | '\u{200C}'
+            | '\u{200D}'
+            | '\u{200E}'
+            | '\u{200F}'
+            | '\u{2060}'
+            | '\u{FEFF}'
+    )
 }
 
 fn fold_push(c: char, out: &mut Vec<char>) {
@@ -470,7 +544,10 @@ fn root_to_catalog(doc: &Doc, root: &Obj) -> Option<Dict> {
         other => other.clone(),
     };
     let d = obj.as_dict()?;
-    if d.name("Type") == Some("Catalog") || d.dget("Outlines").is_some() || d.dget("Pages").is_some() {
+    if d.name("Type") == Some("Catalog")
+        || d.dget("Outlines").is_some()
+        || d.dget("Pages").is_some()
+    {
         Some(d.clone())
     } else {
         None
@@ -586,7 +663,9 @@ fn catalog_from_raw_type(doc: &Doc) -> Option<Dict> {
 /// The document catalog dictionary, found through the trailer `/Root` using
 /// only the public `Doc` API (raw bytes plus `get_obj`).
 fn catalog_dict(doc: &Doc) -> Option<Dict> {
-    catalog_from_trailers(doc).or_else(|| catalog_from_root_refs(doc)).or_else(|| catalog_from_raw_type(doc))
+    catalog_from_trailers(doc)
+        .or_else(|| catalog_from_root_refs(doc))
+        .or_else(|| catalog_from_raw_type(doc))
 }
 
 /// Map page object numbers to zero-based page indices by walking the catalog
@@ -628,7 +707,10 @@ fn walk_page_refs(
         Some(d) => d,
         None => return,
     };
-    if let Some(kids) = doc.rget(dict, "Kids").and_then(|o| o.as_array().map(|a| a.to_vec())) {
+    if let Some(kids) = doc
+        .rget(dict, "Kids")
+        .and_then(|o| o.as_array().map(|a| a.to_vec()))
+    {
         for kid in &kids {
             walk_page_refs(doc, kid, map, visited, next, guard, depth + 1);
         }
@@ -691,7 +773,17 @@ fn walk_outline_items(
             break;
         }
         if let Some(child) = dict.get("First").cloned() {
-            walk_outline_items(doc, Some(child), depth + 1, page_count, catalog, pages, visited, out, budget);
+            walk_outline_items(
+                doc,
+                Some(child),
+                depth + 1,
+                page_count,
+                catalog,
+                pages,
+                visited,
+                out,
+                budget,
+            );
         }
         next = dict.get("Next").cloned();
     }
@@ -723,8 +815,12 @@ fn sanitize_title(raw: &str) -> String {
 /// range, which is close enough to WinAnsi for real-world titles).
 fn decode_pdf_text(bytes: &[u8]) -> String {
     if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
-        let units = bytes[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]]));
-        return char::decode_utf16(units).map(|r| r.unwrap_or('\u{FFFD}')).collect();
+        let units = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]));
+        return char::decode_utf16(units)
+            .map(|r| r.unwrap_or('\u{FFFD}'))
+            .collect();
     }
     if bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF {
         return String::from_utf8_lossy(&bytes[3..]).into_owned();
@@ -781,7 +877,12 @@ fn pdf_doc_encoding(b: u8) -> Option<char> {
     })
 }
 
-fn outline_target_page(doc: &Doc, item: &Dict, catalog: &Dict, pages: &HashMap<u32, usize>) -> Option<usize> {
+fn outline_target_page(
+    doc: &Doc,
+    item: &Dict,
+    catalog: &Dict,
+    pages: &HashMap<u32, usize>,
+) -> Option<usize> {
     if let Some(dest) = item.get("Dest") {
         let mut seen = HashSet::new();
         if let Some(p) = dest_page(doc, dest, catalog, pages, &mut seen, 0) {
@@ -868,7 +969,10 @@ fn dest_page(
 
 fn lookup_named_destination(doc: &Doc, key: &[u8], catalog: &Dict) -> Option<Obj> {
     // 1) Catalog /Dests dictionary: keys are PDF names.
-    if let Some(dests) = doc.rget(catalog, "Dests").and_then(|o| o.as_dict().cloned()) {
+    if let Some(dests) = doc
+        .rget(catalog, "Dests")
+        .and_then(|o| o.as_dict().cloned())
+    {
         let key_str = String::from_utf8_lossy(key);
         if let Some(v) = dests.get(key_str.as_ref()) {
             return Some(v.clone());
@@ -878,13 +982,21 @@ fn lookup_named_destination(doc: &Doc, key: &[u8], catalog: &Dict) -> Option<Obj
         }
     }
     // 2) Catalog /Names /Dests name tree: keys are PDF strings.
-    let names = doc.rget(catalog, "Names").and_then(|o| o.as_dict().cloned())?;
+    let names = doc
+        .rget(catalog, "Names")
+        .and_then(|o| o.as_dict().cloned())?;
     let tree = names.get("Dests")?.clone();
     let mut visited = HashSet::new();
     find_in_name_tree(doc, &tree, key, 0, &mut visited)
 }
 
-fn find_in_name_tree(doc: &Doc, raw: &Obj, needle: &[u8], depth: usize, visited: &mut HashSet<u32>) -> Option<Obj> {
+fn find_in_name_tree(
+    doc: &Doc,
+    raw: &Obj,
+    needle: &[u8],
+    depth: usize,
+    visited: &mut HashSet<u32>,
+) -> Option<Obj> {
     if depth > 32 {
         return None;
     }
@@ -898,7 +1010,10 @@ fn find_in_name_tree(doc: &Doc, raw: &Obj, needle: &[u8], depth: usize, visited:
         other => other.clone(),
     };
     let dict = resolved.as_dict()?;
-    if let Some(pairs) = doc.rget(dict, "Names").and_then(|o| o.as_array().map(|a| a.to_vec())) {
+    if let Some(pairs) = doc
+        .rget(dict, "Names")
+        .and_then(|o| o.as_array().map(|a| a.to_vec()))
+    {
         for pair in pairs.as_chunks::<2>().0 {
             let hit = match &pair[0] {
                 Obj::Str(s) => s.as_slice() == needle,
@@ -910,7 +1025,10 @@ fn find_in_name_tree(doc: &Doc, raw: &Obj, needle: &[u8], depth: usize, visited:
             }
         }
     }
-    if let Some(kids) = doc.rget(dict, "Kids").and_then(|o| o.as_array().map(|a| a.to_vec())) {
+    if let Some(kids) = doc
+        .rget(dict, "Kids")
+        .and_then(|o| o.as_array().map(|a| a.to_vec()))
+    {
         for kid in &kids {
             if let Some(v) = find_in_name_tree(doc, kid, needle, depth + 1, visited) {
                 return Some(v);
@@ -955,7 +1073,10 @@ struct PageText {
 impl PageText {
     fn build(spans: &[content::TextSpan]) -> PageText {
         let span_rects = spans.iter().map(|s| s.rect).collect();
-        PageText { lines: assemble_lines(spans), span_rects }
+        PageText {
+            lines: assemble_lines(spans),
+            span_rects,
+        }
     }
 
     /// Find all non-overlapping occurrences of the folded needle.
@@ -983,7 +1104,13 @@ impl PageText {
         }
     }
 
-    fn make_hit(&self, line: &TextLine, folded_start: usize, folded_len: usize, page: usize) -> Option<SearchHit> {
+    fn make_hit(
+        &self,
+        line: &TextLine,
+        folded_start: usize,
+        folded_len: usize,
+        page: usize,
+    ) -> Option<SearchHit> {
         // Map the match back from folded characters to characters of `text`.
         let orig_start = *line.fold_map.get(folded_start)? as usize;
         let orig_last = *line.fold_map.get(folded_start + folded_len - 1)? as usize;
@@ -999,9 +1126,17 @@ impl PageText {
         let mut acc: Option<Rect> = None;
         let flush = |owner: u32, acc: &mut Option<Rect>, rects: &mut Vec<[f32; 4]>| {
             if owner != u32::MAX {
-                let fallback = self.span_rects.get(owner as usize).map(|r| Rect::new(r[0], r[1], r[2], r[3]));
+                let fallback = self
+                    .span_rects
+                    .get(owner as usize)
+                    .map(|r| Rect::new(r[0], r[1], r[2], r[3]));
                 if let Some(r) = acc.take().or(fallback) {
-                    if !r.is_empty() && r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite() {
+                    if !r.is_empty()
+                        && r.x0.is_finite()
+                        && r.y0.is_finite()
+                        && r.x1.is_finite()
+                        && r.y1.is_finite()
+                    {
                         rects.push([r.x0, r.y0, r.x1, r.y1]);
                     }
                 }
@@ -1020,7 +1155,12 @@ impl PageText {
             if let Some(b) = line.rects[k] {
                 let r = Rect::new(b[0], b[1], b[2], b[3]);
                 acc = Some(match acc {
-                    Some(a) => Rect::new(a.x0.min(r.x0), a.y0.min(r.y0), a.x1.max(r.x1), a.y1.max(r.y1)),
+                    Some(a) => Rect::new(
+                        a.x0.min(r.x0),
+                        a.y0.min(r.y0),
+                        a.x1.max(r.x1),
+                        a.y1.max(r.y1),
+                    ),
                     None => r,
                 });
             }
@@ -1031,11 +1171,20 @@ impl PageText {
         }
         let byte_start = *line.bytes.get(orig_start)?;
         let byte_end = *line.bytes.get(orig_end)?;
-        let preview = crate::search::preview_around(&line.text, byte_start, byte_end.saturating_sub(byte_start), 90);
+        let preview = crate::search::preview_around(
+            &line.text,
+            byte_start,
+            byte_end.saturating_sub(byte_start),
+            90,
+        );
         if preview.is_empty() {
             return None;
         }
-        Some(SearchHit { page, rects, preview })
+        Some(SearchHit {
+            page,
+            rects,
+            preview,
+        })
     }
 }
 
@@ -1078,9 +1227,21 @@ fn assemble_lines(spans: &[content::TextSpan]) -> Vec<TextLine> {
         let n = [-d[1], d[0]];
         let across = |p: [f32; 2]| -> f32 { n[0] * p[0] + n[1] * p[1] };
         let along = |p: [f32; 2]| -> f32 { d[0] * p[0] + d[1] * p[1] };
-        let mut items: Vec<(usize, f32, f32)> =
-            members.iter().map(|&i| (i, across(spans[i].baseline_start), along(spans[i].baseline_start))).collect();
-        items.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(Ordering::Equal).then(a.2.partial_cmp(&b.2).unwrap_or(Ordering::Equal)));
+        let mut items: Vec<(usize, f32, f32)> = members
+            .iter()
+            .map(|&i| {
+                (
+                    i,
+                    across(spans[i].baseline_start),
+                    along(spans[i].baseline_start),
+                )
+            })
+            .collect();
+        items.sort_by(|a, b| {
+            a.1.partial_cmp(&b.1)
+                .unwrap_or(Ordering::Equal)
+                .then(a.2.partial_cmp(&b.2).unwrap_or(Ordering::Equal))
+        });
         // Sorted by baseline offset, runs of one line are contiguous. For a
         // horizontal line (direction (1,0)) the offset is the display y, so
         // ascending offset is top-to-bottom reading order; for a page rotated
@@ -1089,7 +1250,11 @@ fn assemble_lines(spans: &[content::TextSpan]) -> Vec<TextLine> {
         let mut groups: Vec<(f32, f32, Vec<usize>)> = Vec::new();
         for (i, off, _along) in items {
             let size = spans[i].size;
-            let size = if size.is_finite() && size > 0.01 { size } else { 10.0 };
+            let size = if size.is_finite() && size > 0.01 {
+                size
+            } else {
+                10.0
+            };
             let mut joined = false;
             if let Some(last) = groups.last_mut() {
                 let tol = (BASELINE_TOLERANCE * last.1.max(size)).max(0.35);
@@ -1128,7 +1293,11 @@ fn build_line(spans: &[content::TextSpan], idx: &[usize], d: [f32; 2]) -> Option
         let start_along = along(s.baseline_start);
         let end_along = along(s.baseline_end);
         if let Some((p, p_end)) = prev {
-            let em = if p.size.is_finite() && s.size.is_finite() { p.size.max(s.size).max(1.0) } else { 10.0 };
+            let em = if p.size.is_finite() && s.size.is_finite() {
+                p.size.max(s.size).max(1.0)
+            } else {
+                10.0
+            };
             let gap = start_along - p_end;
             let p_ws = p.text.chars().last().map_or(false, |c| c.is_whitespace());
             let n_ws = s.text.chars().next().map_or(false, |c| c.is_whitespace());
@@ -1137,16 +1306,28 @@ fn build_line(spans: &[content::TextSpan], idx: &[usize], d: [f32; 2]) -> Option
                 // far smaller. Separately positioned runs are split a little
                 // more eagerly than chunks of one TJ array, where small TJ
                 // adjustments are ordinary kerning.
-                let visible = if s.op != p.op { gap > 0.06 * em } else { gap > 0.20 * em };
+                let visible = if s.op != p.op {
+                    gap > 0.06 * em
+                } else {
+                    gap > 0.20 * em
+                };
                 if visible && chars.last().map_or(false, |c| c.ch != ' ') {
-                    chars.push(LineChar { ch: ' ', rect: None, owner: u32::MAX });
+                    chars.push(LineChar {
+                        ch: ' ',
+                        rect: None,
+                        owner: u32::MAX,
+                    });
                 }
             }
         }
         for (ch, tc) in s.text.chars().zip(s.chars.iter()) {
             if ch.is_whitespace() {
                 if !chars.is_empty() && chars.last().map_or(true, |c| c.ch != ' ') {
-                    chars.push(LineChar { ch: ' ', rect: None, owner: si as u32 });
+                    chars.push(LineChar {
+                        ch: ' ',
+                        rect: None,
+                        owner: si as u32,
+                    });
                 }
                 continue;
             }
@@ -1154,8 +1335,13 @@ fn build_line(spans: &[content::TextSpan], idx: &[usize], d: [f32; 2]) -> Option
                 continue;
             }
             let r = Rect::new(tc.rect[0], tc.rect[1], tc.rect[2], tc.rect[3]);
-            let degenerate = r.is_empty() || !(r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite());
-            chars.push(LineChar { ch, rect: if degenerate { None } else { Some(tc.rect) }, owner: si as u32 });
+            let degenerate = r.is_empty()
+                || !(r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite());
+            chars.push(LineChar {
+                ch,
+                rect: if degenerate { None } else { Some(tc.rect) },
+                owner: si as u32,
+            });
         }
         prev = Some((s, end_along));
     }
@@ -1189,7 +1375,14 @@ fn build_line(spans: &[content::TextSpan], idx: &[usize], d: [f32; 2]) -> Option
         }
     }
     bytes.push(byte);
-    Some(TextLine { text, rects, owners, folded, fold_map, bytes })
+    Some(TextLine {
+        text,
+        rects,
+        owners,
+        folded,
+        fold_map,
+        bytes,
+    })
 }
 
 #[cfg(test)]
@@ -1246,7 +1439,11 @@ mod tests {
             out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
         }
         out.extend_from_slice(
-            format!("trailer\n<< /Size {} /Root {root} 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes(),
+            format!(
+                "trailer\n<< /Size {} /Root {root} 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                objects.len() + 1
+            )
+            .as_bytes(),
         );
         out
     }
@@ -1276,8 +1473,15 @@ mod tests {
         }
         let mut pairs: Vec<(u32, Vec<u8>)> = Vec::new();
         pairs.push((1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()));
-        pairs.push((2, format!("<< /Type /Pages /Kids [ {kids}] /Count {n} >>").into_bytes()));
-        pairs.push((3, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec()));
+        pairs.push((
+            2,
+            format!("<< /Type /Pages /Kids [ {kids}] /Count {n} >>").into_bytes(),
+        ));
+        pairs.push((
+            3,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+                .to_vec(),
+        ));
         for (i, (content, rotate)) in pages.iter().enumerate() {
             let page = first_page + 2 * i as u32;
             pairs.push((
@@ -1296,7 +1500,12 @@ mod tests {
 
     fn pix(canvas: &Canvas, x: usize, y: usize) -> [u8; 4] {
         let p = canvas.px[y * canvas.w + x];
-        [(p & 0xFF) as u8, ((p >> 8) & 0xFF) as u8, ((p >> 16) & 0xFF) as u8, ((p >> 24) & 0xFF) as u8]
+        [
+            (p & 0xFF) as u8,
+            ((p >> 8) & 0xFF) as u8,
+            ((p >> 16) & 0xFF) as u8,
+            ((p >> 24) & 0xFF) as u8,
+        ]
     }
 
     fn fill_region(scene: &mut Scene, x0: f32, y0: f32, x1: f32, y1: f32, color: Rgba, alpha: f32) {
@@ -1307,20 +1516,43 @@ mod tests {
         path.line_to(x0, y1);
         path.close();
         let bounds = path.bounds();
-        scene.draws.push(Draw::Fill { path: Arc::new(path), color, alpha, clip: Rect::from_xywh(0.0, 0.0, CW as f32, CH as f32), bounds });
+        scene.draws.push(Draw::Fill {
+            path: Arc::new(path),
+            color,
+            alpha,
+            clip: Rect::from_xywh(0.0, 0.0, CW as f32, CH as f32),
+            bounds,
+        });
     }
 
     fn image_region(scene: &mut Scene, x: f32, y: f32, size: f32, rgb: [u8; 3]) {
-        let pixmap = Pixmap { w: 2, h: 2, px: vec![crate::raster::pack_premul(rgb[0], rgb[1], rgb[2], 255); 4] };
+        let pixmap = Pixmap {
+            w: 2,
+            h: 2,
+            px: vec![crate::raster::pack_premul(rgb[0], rgb[1], rgb[2], 255); 4],
+        };
         let index = scene.images.len() as u32;
-        scene.images.push(Arc::new(SceneImage { pix: Arc::new(pixmap), alpha: 1.0, mask: None }));
+        scene.images.push(Arc::new(SceneImage {
+            pix: Arc::new(pixmap),
+            alpha: 1.0,
+            mask: None,
+        }));
         let unit = Affine::translate(x, y).mul(Affine::scale(size, size));
         let bounds = map_rect(&Rect::new(0.0, 0.0, 1.0, 1.0), &unit);
-        scene.draws.push(Draw::Image { index, unit, alpha: 1.0, clip: Rect::from_xywh(0.0, 0.0, CW as f32, CH as f32), bounds });
+        scene.draws.push(Draw::Image {
+            index,
+            unit,
+            alpha: 1.0,
+            clip: Rect::from_xywh(0.0, 0.0, CW as f32, CH as f32),
+            bounds,
+        });
     }
 
     fn sample_scene() -> Scene {
-        let mut scene = Scene { draws: Vec::new(), images: Vec::new() };
+        let mut scene = Scene {
+            draws: Vec::new(),
+            images: Vec::new(),
+        };
         // Pure black ink, mid grey (antialias/vector shade), white paper fill,
         // genuinely chromatic red and a near-neutral but chromatic warm tint.
         fill_region(&mut scene, 2.0, 2.0, 10.0, 10.0, [0, 0, 0, 255], 1.0);
@@ -1343,8 +1575,12 @@ mod tests {
         let scene = sample_scene();
         let full = Rect::from_xywh(0.0, 0.0, CW as f32, CH as f32);
         let plain = scene.render(&Affine::IDENTITY, full, 1.0, CW, CH);
-        let default_styled = scene.render_with_style(&Affine::IDENTITY, full, 1.0, CW, CH, RenderStyle::default());
-        assert_eq!(plain.px, default_styled.px, "render() must be render_with_style(RenderStyle::default())");
+        let default_styled =
+            scene.render_with_style(&Affine::IDENTITY, full, 1.0, CW, CH, RenderStyle::default());
+        assert_eq!(
+            plain.px, default_styled.px,
+            "render() must be render_with_style(RenderStyle::default())"
+        );
 
         let sepia = RenderStyle::new([246, 235, 211], [66, 47, 28]);
         let themed = scene.render_with_style(&Affine::IDENTITY, full, 1.0, CW, CH, sepia);
@@ -1356,7 +1592,10 @@ mod tests {
         assert_eq!(pix(&plain, 5, 5), [24, 22, 20, 255]);
         assert_eq!(pix(&plain, 25, 5), [255, 255, 255, 255]);
         let grey_default = pix(&plain, 15, 5);
-        assert_eq!([grey_default[0], grey_default[1], grey_default[2]], RenderStyle::default().map_ink([128, 128, 128]));
+        assert_eq!(
+            [grey_default[0], grey_default[1], grey_default[2]],
+            RenderStyle::default().map_ink([128, 128, 128])
+        );
 
         // Themed: canvas starts as style.paper; black ink -> style.ink; white
         // fills -> style.paper; greys blend between ink and paper.
@@ -1376,7 +1615,11 @@ mod tests {
         // Images are untouched, coloured or grey, in both modes.
         for (x, expect) in [(6usize, [20u8, 180, 220, 255]), (18, [128, 128, 128, 255])] {
             assert_eq!(pix(&plain, x, 16), expect);
-            assert_eq!(pix(&themed, x, 16), expect, "image pixels must not be tinted by the theme");
+            assert_eq!(
+                pix(&themed, x, 16),
+                expect,
+                "image pixels must not be tinted by the theme"
+            );
         }
 
         // Alpha handling is identical: a half-transparent fill composites the
@@ -1403,12 +1646,28 @@ mod tests {
         assert_eq!(pix(&strong, 5, 5), [0, 0, 0, 255]);
         let grey_base = pix(&base, 15, 5);
         let grey_strong = pix(&strong, 15, 5);
-        assert!(grey_strong[0] < grey_base[0] && grey_strong[1] < grey_base[1] && grey_strong[2] < grey_base[2], "neutral grey should move strongly toward dark ink: {grey_base:?} -> {grey_strong:?}");
-        assert_eq!(pix(&strong, 1, 1), [246, 235, 211, 255], "paper colour is preserved");
-        assert_eq!(pix(&strong, 25, 5), [246, 235, 211, 255], "white fills remain paper");
+        assert!(
+            grey_strong[0] < grey_base[0]
+                && grey_strong[1] < grey_base[1]
+                && grey_strong[2] < grey_base[2],
+            "neutral grey should move strongly toward dark ink: {grey_base:?} -> {grey_strong:?}"
+        );
+        assert_eq!(
+            pix(&strong, 1, 1),
+            [246, 235, 211, 255],
+            "paper colour is preserved"
+        );
+        assert_eq!(
+            pix(&strong, 25, 5),
+            [246, 235, 211, 255],
+            "white fills remain paper"
+        );
         let half_base = pix(&base, 30, 16);
         let half_strong = pix(&strong, 30, 16);
-        assert!(half_strong[0] < half_base[0], "half-transparent ink should be stronger too: {half_base:?} -> {half_strong:?}");
+        assert!(
+            half_strong[0] < half_base[0],
+            "half-transparent ink should be stronger too: {half_base:?} -> {half_strong:?}"
+        );
         assert_eq!(half_strong[3], 255);
         // Genuinely coloured fills, warm chromatic tints and both coloured and
         // neutral photographs are byte-for-byte identical at every strength.
@@ -1422,30 +1681,71 @@ mod tests {
                 (18, 16, "neutral grey photo"),
                 (42, 16, "transparent fill"),
             ] {
-                assert_eq!(pix(&styled, x, y), pix(&base, x, y), "{what} changed at {strength}% contrast");
+                assert_eq!(
+                    pix(&styled, x, y),
+                    pix(&base, x, y),
+                    "{what} changed at {strength}% contrast"
+                );
             }
         }
         // Dark themes brighten white ink instead of darkening it.
         let night = ThemeColors::preset(ThemePreset::Night);
-        let dark_base = scene.render_with_style(&Affine::IDENTITY, full, 1.0, CW, CH, night.render_style());
-        let dark_strong = scene.render_with_style(&Affine::IDENTITY, full, 1.0, CW, CH, night.render_style_with_contrast(100));
+        let dark_base =
+            scene.render_with_style(&Affine::IDENTITY, full, 1.0, CW, CH, night.render_style());
+        let dark_strong = scene.render_with_style(
+            &Affine::IDENTITY,
+            full,
+            1.0,
+            CW,
+            CH,
+            night.render_style_with_contrast(100),
+        );
         assert_eq!(pix(&dark_base, 5, 5), [221, 214, 200, 255]);
         assert_eq!(pix(&dark_strong, 5, 5), [255, 255, 255, 255]);
         let dark_grey_base = pix(&dark_base, 15, 5);
         let dark_grey_strong = pix(&dark_strong, 15, 5);
         assert!(dark_grey_strong[0] > dark_grey_base[0], "night grey should move toward brighter ink: {dark_grey_base:?} -> {dark_grey_strong:?}");
-        assert_eq!(pix(&dark_strong, 6, 16), [20, 180, 220, 255], "coloured photo on dark theme is untouched");
-        assert_eq!(pix(&dark_strong, 18, 16), [128, 128, 128, 255], "grey photo on dark theme is untouched");
-        assert_eq!(pix(&dark_strong, 35, 5), [220, 30, 40, 255], "red fill on dark theme is untouched");
+        assert_eq!(
+            pix(&dark_strong, 6, 16),
+            [20, 180, 220, 255],
+            "coloured photo on dark theme is untouched"
+        );
+        assert_eq!(
+            pix(&dark_strong, 18, 16),
+            [128, 128, 128, 255],
+            "grey photo on dark theme is untouched"
+        );
+        assert_eq!(
+            pix(&dark_strong, 35, 5),
+            [220, 30, 40, 255],
+            "red fill on dark theme is untouched"
+        );
     }
 
     #[test]
     fn render_with_style_zero_sized_canvas_uses_paper() {
-        let scene = Scene { draws: Vec::new(), images: Vec::new() };
+        let scene = Scene {
+            draws: Vec::new(),
+            images: Vec::new(),
+        };
         let style = RenderStyle::new([24, 25, 29], [221, 214, 200]);
-        let empty = scene.render_with_style(&Affine::IDENTITY, Rect::from_xywh(0.0, 0.0, 10.0, 10.0), 1.0, 0, 0, style);
+        let empty = scene.render_with_style(
+            &Affine::IDENTITY,
+            Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+            1.0,
+            0,
+            0,
+            style,
+        );
         assert_eq!(empty.px.len(), 0);
-        let one = scene.render_with_style(&Affine::IDENTITY, Rect::from_xywh(0.0, 0.0, 10.0, 10.0), 1.0, 2, 2, style);
+        let one = scene.render_with_style(
+            &Affine::IDENTITY,
+            Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+            1.0,
+            2,
+            2,
+            style,
+        );
         assert_eq!(pix(&one, 0, 0), [24, 25, 29, 255]);
     }
 
@@ -1464,7 +1764,12 @@ mod tests {
         let page = Rect::from_xywh(0.0, 0.0, w, h);
         let plain = scene.render(&m, page, 1.0, dw, dh);
         let themed = scene.render_with_style(&m, page, 1.0, dw, dh, sepia);
-        assert_eq!(plain.px, scene.render_with_style(&m, page, 1.0, dw, dh, RenderStyle::default()).px);
+        assert_eq!(
+            plain.px,
+            scene
+                .render_with_style(&m, page, 1.0, dw, dh, RenderStyle::default())
+                .px
+        );
         assert_eq!(pix(&plain, 1, 1), [255, 255, 255, 255]);
         assert_eq!(pix(&themed, 1, 1), [246, 235, 211, 255]);
         // Solid ink pixels exist and take each palette (nothing of the page
@@ -1472,7 +1777,10 @@ mod tests {
         let count = |c: &Canvas, want: u32| c.px.iter().filter(|&&p| p == want).count();
         assert!(count(&plain, crate::raster::pack_premul(24, 22, 20, 255)) > 100);
         assert!(count(&themed, crate::raster::pack_premul(66, 47, 28, 255)) > 100);
-        assert_eq!(count(&themed, crate::raster::pack_premul(24, 22, 20, 255)), 0);
+        assert_eq!(
+            count(&themed, crate::raster::pack_premul(24, 22, 20, 255)),
+            0
+        );
         // The JPEG is drawn at PDF x 320..540, y 140.125..263.87, i.e. display
         // rows 590..690 here; every pixel of that region must match exactly.
         let mut different = 0usize;
@@ -1486,7 +1794,10 @@ mod tests {
             }
         }
         assert!(total > 0);
-        assert_eq!(different, 0, "embedded photos must render identically in every theme");
+        assert_eq!(
+            different, 0,
+            "embedded photos must render identically in every theme"
+        );
 
         // Page 1 is `/Rotate 90`: 595x842 becomes 842x595 and the text runs
         // vertically in display space. The palette still applies to ink and
@@ -1507,21 +1818,37 @@ mod tests {
         let count = |c: &Canvas, want: u32| c.px.iter().filter(|&&p| p == want).count();
         assert!(count(&plain1, crate::raster::pack_premul(24, 22, 20, 255)) > 20);
         assert!(count(&themed1, crate::raster::pack_premul(66, 47, 28, 255)) > 20);
-        assert_eq!(count(&themed1, crate::raster::pack_premul(24, 22, 20, 255)), 0);
+        assert_eq!(
+            count(&themed1, crate::raster::pack_premul(24, 22, 20, 255)),
+            0
+        );
     }
 
     // -- text search --------------------------------------------------------
 
     fn check_hit_geometry(pdf: &Pdf, hit: &SearchHit) {
-        assert!(hit.page < pdf.page_count(), "hit page {} out of range", hit.page);
+        assert!(
+            hit.page < pdf.page_count(),
+            "hit page {} out of range",
+            hit.page
+        );
         let (w, h) = pdf.page_size(hit.page).unwrap();
-        assert!(!hit.rects.is_empty(), "hit without highlight rects: {hit:?}");
+        assert!(
+            !hit.rects.is_empty(),
+            "hit without highlight rects: {hit:?}"
+        );
         for r in &hit.rects {
             assert!(r.iter().all(|v| v.is_finite()), "non-finite rect {r:?}");
             assert!(r[2] > r[0] && r[3] > r[1], "empty rect {r:?}");
-            assert!(r[0] >= -2.0 && r[1] >= -2.0 && r[2] <= w + 2.0 && r[3] <= h + 2.0, "rect {r:?} outside page {w}x{h}");
+            assert!(
+                r[0] >= -2.0 && r[1] >= -2.0 && r[2] <= w + 2.0 && r[3] <= h + 2.0,
+                "rect {r:?} outside page {w}x{h}"
+            );
         }
-        assert!(!hit.preview.trim().is_empty(), "hit without preview: {hit:?}");
+        assert!(
+            !hit.preview.trim().is_empty(),
+            "hit without preview: {hit:?}"
+        );
     }
 
     #[test]
@@ -1533,20 +1860,48 @@ mod tests {
         assert_eq!(pdf.page_count(), 2);
         let page0 = pdf.doc.page(0).unwrap();
         let spans = content::extract_text(&pdf.doc, &page0).expect("text extraction");
-        let joined: String = spans.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" ");
+        let joined: String = spans
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
         // `/ToUnicode` uses NBSP (U+00A0) for word gaps in the embedded font;
         // like any whitespace it normalizes to a plain space.
         let joined_flat: String = joined.split_whitespace().collect::<Vec<_>>().join(" ");
         // Simple fonts (WinAnsi encoding, no ToUnicode) and the embedded
         // two-byte Type0 font (ToUnicode) all decode.
-        for needle in ["Ketab PDF test", "Helvetica base 14", "The quick brown fox jumps over the lazy dog", "Times Roman", "Courier", "Georgia embedded TrueType"] {
-            assert!(joined_flat.to_lowercase().contains(&needle.to_lowercase()), "extracted text lacks {needle:?}: {joined_flat}");
+        for needle in [
+            "Ketab PDF test",
+            "Helvetica base 14",
+            "The quick brown fox jumps over the lazy dog",
+            "Times Roman",
+            "Courier",
+            "Georgia embedded TrueType",
+        ] {
+            assert!(
+                joined_flat.to_lowercase().contains(&needle.to_lowercase()),
+                "extracted text lacks {needle:?}: {joined_flat}"
+            );
         }
-        let cid_span = spans.iter().find(|s| s.text.contains("Georgia")).expect("Georgia CID run");
-        let cid_flat: String = cid_span.text.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert_eq!(cid_flat, "Georgia embedded TrueType 0123456789", "ToUnicode CID decoding failed: {joined}");
-        assert!(spans.iter().all(|s| s.chars.len() == s.text.chars().count()));
-        assert!(spans.iter().all(|s| s.rect[2] > s.rect[0] && s.rect[3] > s.rect[1]));
+        let cid_span = spans
+            .iter()
+            .find(|s| s.text.contains("Georgia"))
+            .expect("Georgia CID run");
+        let cid_flat: String = cid_span
+            .text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            cid_flat, "Georgia embedded TrueType 0123456789",
+            "ToUnicode CID decoding failed: {joined}"
+        );
+        assert!(spans
+            .iter()
+            .all(|s| s.chars.len() == s.text.chars().count()));
+        assert!(spans
+            .iter()
+            .all(|s| s.rect[2] > s.rect[0] && s.rect[3] > s.rect[1]));
 
         // (a) Discover a real word dynamically from the extracted spans.
         let word = spans
@@ -1556,13 +1911,26 @@ mod tests {
             .expect("sample.pdf contains a real word")
             .to_string();
         let hits = pdf.search(&word.to_lowercase());
-        assert!(!hits.is_empty(), "dynamic word {word:?} should be found case-insensitively");
+        assert!(
+            !hits.is_empty(),
+            "dynamic word {word:?} should be found case-insensitively"
+        );
         for h in &hits {
             let expect = word.to_lowercase();
             check_hit_geometry(&pdf, h);
-            assert!(h.preview.to_lowercase().contains(&expect), "preview {:?} should contain {expect:?}", h.preview);
+            assert!(
+                h.preview.to_lowercase().contains(&expect),
+                "preview {:?} should contain {expect:?}",
+                h.preview
+            );
         }
-        eprintln!("dynamic sample.pdf word: {word:?} -> {} hit(s): {:?}", hits.len(), hits.iter().map(|h| (&h.preview, h.rects.len())).collect::<Vec<_>>());
+        eprintln!(
+            "dynamic sample.pdf word: {word:?} -> {} hit(s): {:?}",
+            hits.len(),
+            hits.iter()
+                .map(|h| (&h.preview, h.rects.len()))
+                .collect::<Vec<_>>()
+        );
 
         // Known words: the quick brown fox is set three times (Helvetica,
         // Times, Courier) and the digits line twice (Helvetica + CID font).
@@ -1572,11 +1940,18 @@ mod tests {
             assert_eq!(h.page, 0);
             assert_eq!(h.rects.len(), 1, "one contiguous run per word: {h:?}");
             check_hit_geometry(&pdf, h);
-            assert!(h.preview.to_lowercase().contains("quick"), "{:?}", h.preview);
+            assert!(
+                h.preview.to_lowercase().contains("quick"),
+                "{:?}",
+                h.preview
+            );
         }
         // Same word on three lines -> highlight boxes must differ in y.
         let ys: Vec<f32> = quick.iter().map(|h| h.rects[0][1]).collect();
-        assert!(ys[0] < ys[1] && ys[1] < ys[2], "reading order top-to-bottom: {ys:?}");
+        assert!(
+            ys[0] < ys[1] && ys[1] < ys[2],
+            "reading order top-to-bottom: {ys:?}"
+        );
         assert_eq!(pdf.search("QUICK BROWN FOX").len(), 3);
         assert_eq!(pdf.search("jumps over the lazy dog").len(), 3);
         let digits = pdf.search("0123456789");
@@ -1591,9 +1966,17 @@ mod tests {
 
         // Rotated page: the same phrase is vertical in display space.
         let rotated_page = pdf.doc.page(1).unwrap();
-        let spans1 = content::extract_text(&pdf.doc, &rotated_page).expect("rotated text extraction");
-        let line = spans1.iter().find(|s| s.text.contains("Rotated")).expect("rotated heading span");
-        assert!(line.dir[0].abs() < 0.01 && line.dir[1] > 0.99, "display direction should be downwards: {:?}", line.dir);
+        let spans1 =
+            content::extract_text(&pdf.doc, &rotated_page).expect("rotated text extraction");
+        let line = spans1
+            .iter()
+            .find(|s| s.text.contains("Rotated"))
+            .expect("rotated heading span");
+        assert!(
+            line.dir[0].abs() < 0.01 && line.dir[1] > 0.99,
+            "display direction should be downwards: {:?}",
+            line.dir
+        );
         let rot = pdf.search("rotated page");
         // The phrase occurs in page 0's caption and as the vertical heading
         // of the rotated page; hits arrive in page order.
@@ -1604,25 +1987,48 @@ mod tests {
         assert_eq!(h.page, 1);
         check_hit_geometry(&pdf, h);
         let r = h.rects[0];
-        assert!(r[3] - r[1] > 2.0 * (r[2] - r[0]), "rotated text box should be tall and narrow, got {r:?}");
-        assert!(r[1] > 60.0 && r[1] < 90.0, "text starts at display y=72 (PDF x=72), got {r:?}");
-        assert!(r[0] > 700.0 && r[2] < 780.0, "text column sits near display x=742, got {r:?}");
-        assert!(h.preview.contains("Rotated page (/Rotate 90)"), "{:?}", h.preview);
+        assert!(
+            r[3] - r[1] > 2.0 * (r[2] - r[0]),
+            "rotated text box should be tall and narrow, got {r:?}"
+        );
+        assert!(
+            r[1] > 60.0 && r[1] < 90.0,
+            "text starts at display y=72 (PDF x=72), got {r:?}"
+        );
+        assert!(
+            r[0] > 700.0 && r[2] < 780.0,
+            "text column sits near display x=742, got {r:?}"
+        );
+        assert!(
+            h.preview.contains("Rotated page (/Rotate 90)"),
+            "{:?}",
+            h.preview
+        );
         let paren = pdf.search("(/rotate 90)");
-        assert_eq!(paren.len(), 1, "parentheses and digits on the rotated page: {paren:#?}");
+        assert_eq!(
+            paren.len(),
+            1,
+            "parentheses and digits on the rotated page: {paren:#?}"
+        );
         check_hit_geometry(&pdf, &paren[0]);
 
         // Hits come back in page order.
         let page_hits = pdf.search("page");
         let pages: Vec<usize> = page_hits.iter().map(|h| h.page).collect();
-        assert!(pages.windows(2).all(|w| w[0] <= w[1]), "page order violated: {pages:?}");
+        assert!(
+            pages.windows(2).all(|w| w[0] <= w[1]),
+            "page order violated: {pages:?}"
+        );
         assert!(pages.contains(&0) && pages.contains(&1), "{pages:?}");
         for h in &page_hits {
             check_hit_geometry(&pdf, h);
         }
         // page_text is the plain-text view of the same extraction.
         let text0 = pdf.page_text(0);
-        assert!(text0.contains("The quick brown fox jumps over the lazy dog 0123456789"), "{text0}");
+        assert!(
+            text0.contains("The quick brown fox jumps over the lazy dog 0123456789"),
+            "{text0}"
+        );
         assert!(pdf.page_text(1).contains("Rotated page (/Rotate 90)"));
         assert!(pdf.page_text(9).is_empty());
     }
@@ -1644,7 +2050,9 @@ mod tests {
         // (c) Empty / whitespace-only queries never match anything.
         assert!(pdf.search("").is_empty());
         assert!(pdf.search("   \t\r\n  ").is_empty());
-        assert!(pdf.search("this string is not in the sample document").is_empty());
+        assert!(pdf
+            .search("this string is not in the sample document")
+            .is_empty());
         // A single character finds every occurrence.
         let z = pdf.search("z");
         assert!(!z.is_empty());
@@ -1670,10 +2078,22 @@ BT /F1 12 Tf 72 580 Td (caf\xE9) Tj ET\n";
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 8, "{text}");
         assert_eq!(lines[0], "The Quick");
-        assert_eq!(lines[1], "BROWN FoX", "a large TJ adjustment separates words");
-        assert_eq!(lines[2], "multi word", "a run continuing at the pen position joins without a gap");
-        assert_eq!(lines[3], "HelloWorld", "a small kerning adjustment does not split a word");
-        assert_eq!(lines[4], "Alpha Beta", "separately positioned runs with a visible gap get a space");
+        assert_eq!(
+            lines[1], "BROWN FoX",
+            "a large TJ adjustment separates words"
+        );
+        assert_eq!(
+            lines[2], "multi word",
+            "a run continuing at the pen position joins without a gap"
+        );
+        assert_eq!(
+            lines[3], "HelloWorld",
+            "a small kerning adjustment does not split a word"
+        );
+        assert_eq!(
+            lines[4], "Alpha Beta",
+            "separately positioned runs with a visible gap get a space"
+        );
         assert_eq!(lines[5], "Chunk Link");
         assert_eq!(lines[6], "aaaa ababab");
         assert_eq!(lines[7], "café");
@@ -1683,10 +2103,18 @@ BT /F1 12 Tf 72 580 Td (caf\xE9) Tj ET\n";
         let fox = pdf.search("brown fox");
         assert_eq!(fox.len(), 1, "{fox:#?}");
         assert_eq!(fox[0].page, 0);
-        assert_eq!(fox[0].rects.len(), 2, "each chunk contributes its own box: {fox:#?}");
+        assert_eq!(
+            fox[0].rects.len(),
+            2,
+            "each chunk contributes its own box: {fox:#?}"
+        );
         check_hit_geometry(&pdf, &fox[0]);
         assert!(fox[0].preview.contains("BROWN FoX"), "{:?}", fox[0].preview);
-        assert!(fox[0].rects[0][2] <= fox[0].rects[1][0] + 1.0, "boxes are ordered left to right: {:?}", fox[0].rects);
+        assert!(
+            fox[0].rects[0][2] <= fox[0].rects[1][0] + 1.0,
+            "boxes are ordered left to right: {:?}",
+            fox[0].rects
+        );
         assert_eq!(pdf.search("THE QUICK"), pdf.search("the quick"));
         assert_eq!(pdf.search("the quick").len(), 1);
 
@@ -1720,15 +2148,24 @@ BT /F1 12 Tf 72 580 Td (caf\xE9) Tj ET\n";
         // All non-overlapping occurrences: "ab" appears three times in
         // "ababab"; "aba" only once because overlapping starts are skipped.
         let ab = pdf.search("ab");
-        let ab_in_last: Vec<&SearchHit> = ab.iter().filter(|h| h.preview.contains("ababab")).collect();
+        let ab_in_last: Vec<&SearchHit> =
+            ab.iter().filter(|h| h.preview.contains("ababab")).collect();
         assert_eq!(ab_in_last.len(), 3, "{ab:#?}");
         let xs: Vec<f32> = ab_in_last.iter().map(|h| h.rects[0][0]).collect();
-        assert!(xs[0] < xs[1] && xs[1] < xs[2], "left-to-right hit order: {xs:?}");
+        assert!(
+            xs[0] < xs[1] && xs[1] < xs[2],
+            "left-to-right hit order: {xs:?}"
+        );
         let aba_hits = pdf.search("aba");
         assert_eq!(aba_hits.len(), 1, "non-overlapping: {aba_hits:#?}");
         let aaaa = pdf.search("aa");
-        let aaaa_hits: Vec<&SearchHit> = aaaa.iter().filter(|h| h.preview.contains("aaaa")).collect();
-        assert_eq!(aaaa_hits.len(), 2, "aa in aaaa -> two non-overlapping hits: {aaaa_hits:#?}");
+        let aaaa_hits: Vec<&SearchHit> =
+            aaaa.iter().filter(|h| h.preview.contains("aaaa")).collect();
+        assert_eq!(
+            aaaa_hits.len(),
+            2,
+            "aa in aaaa -> two non-overlapping hits: {aaaa_hits:#?}"
+        );
         assert!(pdf.search("xyzzy").is_empty());
         assert!(pdf.search("").is_empty());
     }
@@ -1742,7 +2179,11 @@ BT /F1 12 Tf 72 580 Td (caf\xE9) Tj ET\n";
         let line = pdf.search("line");
         assert_eq!(line.len(), 2, "{line:#?}");
         assert!(line.iter().all(|h| h.page == 0));
-        assert!(line[0].rects[0][1] < line[1].rects[0][1], "top line comes first: {:?}", line);
+        assert!(
+            line[0].rects[0][1] < line[1].rects[0][1],
+            "top line comes first: {:?}",
+            line
+        );
         assert!(line[0].preview.contains("First line heading"));
         assert!(line[1].preview.contains("Second line on page"));
         let page = pdf.search("page");
@@ -1751,10 +2192,17 @@ BT /F1 12 Tf 72 580 Td (caf\xE9) Tj ET\n";
         assert_eq!(page[1].page, 1);
         check_hit_geometry(&pdf, &page[0]);
         check_hit_geometry(&pdf, &page[1]);
-        assert!(page[0].rects[0][0] > 100.0, "page on page 0 is in the second column: {:?}", page[0]);
+        assert!(
+            page[0].rects[0][0] > 100.0,
+            "page on page 0 is in the second column: {:?}",
+            page[0]
+        );
         assert!(pdf.search("").is_empty());
         assert!(pdf.search("   ").is_empty());
-        assert!(pdf.search("heading another").is_empty(), "phrases do not span lines");
+        assert!(
+            pdf.search("heading another").is_empty(),
+            "phrases do not span lines"
+        );
         assert!(pdf.search("heading").len() == 1 && pdf.search("another").len() == 1);
         // Two words divided only by a line break are not joined into a phrase.
         assert!(pdf.search("heading second").is_empty());
@@ -1765,7 +2213,12 @@ BT /F1 12 Tf 72 580 Td (caf\xE9) Tj ET\n";
         // Two lines, drawn horizontally in unrotated PDF user space. The same
         // content appears on pages with /Rotate 0, 90, 180 and 270.
         let content: &[u8] = b"BT /F1 12 Tf 72 720 Td (First line) Tj ET\nBT /F1 12 Tf 72 700 Td (Second line) Tj ET";
-        let pdf = pdf_from_bytes(build_pdf_rotated(&[(content, 0), (content, 90), (content, 180), (content, 270)]));
+        let pdf = pdf_from_bytes(build_pdf_rotated(&[
+            (content, 0),
+            (content, 90),
+            (content, 180),
+            (content, 270),
+        ]));
         assert_eq!(pdf.page_size(0), Some((612.0, 792.0)));
         assert_eq!(pdf.page_size(1), Some((792.0, 612.0)));
         assert_eq!(pdf.page_size(2), Some((612.0, 792.0)));
@@ -1782,24 +2235,62 @@ BT /F1 12 Tf 72 580 Td (caf\xE9) Tj ET\n";
             let width = 42.0; // "First line" at 12 pt is ~45.3 pt wide
             match page {
                 0 => {
-                    assert!((r[0] - 72.0).abs() < 0.6 && r[1] > 58.0 && r[1] < 64.0 && r[2] > 72.0 + width && r[3] > 72.0 && r[3] < 78.0, "{r:?}");
+                    assert!(
+                        (r[0] - 72.0).abs() < 0.6
+                            && r[1] > 58.0
+                            && r[1] < 64.0
+                            && r[2] > 72.0 + width
+                            && r[3] > 72.0
+                            && r[3] < 78.0,
+                        "{r:?}"
+                    );
                 }
                 1 => {
                     // Rotated clockwise: reads top-to-bottom at display x ~720..731.
-                    assert!(r[0] > 715.0 && r[0] < 720.0 && r[2] > 728.0 && r[2] < 733.0, "{r:?}");
-                    assert!((r[1] - 72.0).abs() < 0.6 && r[3] > 72.0 + width && r[3] < 72.0 + width + 4.0, "{r:?}");
-                    assert!(r[3] - r[1] > (r[2] - r[0]) * 3.0, "vertical run expected: {r:?}");
+                    assert!(
+                        r[0] > 715.0 && r[0] < 720.0 && r[2] > 728.0 && r[2] < 733.0,
+                        "{r:?}"
+                    );
+                    assert!(
+                        (r[1] - 72.0).abs() < 0.6
+                            && r[3] > 72.0 + width
+                            && r[3] < 72.0 + width + 4.0,
+                        "{r:?}"
+                    );
+                    assert!(
+                        r[3] - r[1] > (r[2] - r[0]) * 3.0,
+                        "vertical run expected: {r:?}"
+                    );
                 }
                 2 => {
-                    assert!(r[0] < 540.0 - width && r[0] > 540.0 - width - 4.0 && (r[2] - 540.0).abs() < 0.6, "{r:?}");
-                    assert!(r[1] > 715.0 && r[1] < 720.0 && r[3] > 728.0 && r[3] < 733.0, "{r:?}");
+                    assert!(
+                        r[0] < 540.0 - width
+                            && r[0] > 540.0 - width - 4.0
+                            && (r[2] - 540.0).abs() < 0.6,
+                        "{r:?}"
+                    );
+                    assert!(
+                        r[1] > 715.0 && r[1] < 720.0 && r[3] > 728.0 && r[3] < 733.0,
+                        "{r:?}"
+                    );
                 }
                 _ => {
                     // /Rotate 270: reads bottom-to-top; the top of the glyphs
                     // faces display left, so the column sits at x ~61..75.
-                    assert!(r[0] > 58.0 && r[0] < 64.0 && r[2] > 72.0 && r[2] < 78.0, "{r:?}");
-                    assert!((r[3] - 540.0).abs() < 0.6 && r[1] < 540.0 - width && r[1] > 540.0 - width - 4.0, "{r:?}");
-                    assert!(r[3] - r[1] > (r[2] - r[0]) * 3.0, "vertical run expected: {r:?}");
+                    assert!(
+                        r[0] > 58.0 && r[0] < 64.0 && r[2] > 72.0 && r[2] < 78.0,
+                        "{r:?}"
+                    );
+                    assert!(
+                        (r[3] - 540.0).abs() < 0.6
+                            && r[1] < 540.0 - width
+                            && r[1] > 540.0 - width - 4.0,
+                        "{r:?}"
+                    );
+                    assert!(
+                        r[3] - r[1] > (r[2] - r[0]) * 3.0,
+                        "vertical run expected: {r:?}"
+                    );
                 }
             }
         }
@@ -1812,15 +2303,21 @@ BT /F1 12 Tf 72 580 Td (caf\xE9) Tj ET\n";
             let a = &lines[page * 2];
             let b = &lines[page * 2 + 1];
             assert_eq!((a.page, b.page), (page, page));
-            assert!(a.preview.contains("First line") && b.preview.contains("Second line"), "{a:?} {b:?}");
+            assert!(
+                a.preview.contains("First line") && b.preview.contains("Second line"),
+                "{a:?} {b:?}"
+            );
             let (ra, rb) = (a.rects[0], b.rects[0]);
             let ok = match page {
-                0 => ra[1] < rb[1],  // unrotated: top-to-bottom
-                1 => ra[0] > rb[0],  // /Rotate 90: columns read right-to-left
-                2 => ra[1] > rb[1],  // /Rotate 180: lines read bottom-to-top
-                _ => ra[0] < rb[0],  // /Rotate 270: columns read left-to-right
+                0 => ra[1] < rb[1], // unrotated: top-to-bottom
+                1 => ra[0] > rb[0], // /Rotate 90: columns read right-to-left
+                2 => ra[1] > rb[1], // /Rotate 180: lines read bottom-to-top
+                _ => ra[0] < rb[0], // /Rotate 270: columns read left-to-right
             };
-            assert!(ok, "reading order on /Rotate page {page}: first={ra:?} second={rb:?}");
+            assert!(
+                ok,
+                "reading order on /Rotate page {page}: first={ra:?} second={rb:?}"
+            );
         }
     }
 
@@ -1834,15 +2331,25 @@ BT /T3 12 Tf 72 660 Td (Hidden) Tj ET\n";
         let mut pairs: Vec<(u32, Vec<u8>)> = Vec::new();
         pairs.push((1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()));
         pairs.push((2, b"<< /Type /Pages /Kids [ 4 0 R ] /Count 1 >>".to_vec()));
-        pairs.push((3, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec()));
+        pairs.push((
+            3,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+                .to_vec(),
+        ));
         pairs.push((4, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F2 6 0 R /F3 8 0 R /F4 10 0 R /T3 13 0 R >> >> /Contents 5 0 R >>".to_vec()));
         pairs.push((5, stream_obj(content)));
         pairs.push((6, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding /Differences [ 65 /Aacute /eacute ] >> >>".to_vec()));
         pairs.push((8, b"<< /Type /Font /Subtype /Type0 /BaseFont /UCS2Test /Encoding /UniGB-UCS2-H /DescendantFonts [ 9 0 R ] >>".to_vec()));
-        pairs.push((9, b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /UCS2Test /DW 500 >>".to_vec()));
+        pairs.push((
+            9,
+            b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /UCS2Test /DW 500 >>".to_vec(),
+        ));
         pairs.push((10, b"<< /Type /Font /Subtype /Type0 /BaseFont /LigatureTest /Encoding /Identity-H /ToUnicode 11 0 R /DescendantFonts [ 12 0 R ] >>".to_vec()));
         pairs.push((11, stream_obj(cmap)));
-        pairs.push((12, b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /LigatureTest /DW 500 >>".to_vec()));
+        pairs.push((
+            12,
+            b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /LigatureTest /DW 500 >>".to_vec(),
+        ));
         pairs.push((13, b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 0 0] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << >> /Encoding << >> /FirstChar 0 /LastChar 0 /Widths [0] >>".to_vec()));
         let pdf = pdf_from_bytes(assemble_pdf(objects_from(pairs), 1));
         let text = pdf.page_text(0);
@@ -1863,7 +2370,10 @@ BT /T3 12 Tf 72 660 Td (Hidden) Tj ET\n";
         check_hit_geometry(&pdf, &office[0]);
         assert_eq!(office[0].rects.len(), 1);
         assert_eq!(pdf.search("fice").len(), 1);
-        assert!(pdf.search("hidden").is_empty(), "Type3 glyphs are not extracted");
+        assert!(
+            pdf.search("hidden").is_empty(),
+            "Type3 glyphs are not extracted"
+        );
     }
 
     #[test]
@@ -1875,26 +2385,43 @@ BT /T3 12 Tf 72 660 Td (Hidden) Tj ET\n";
         // 10: page with a Type0 Identity-H font that has no /ToUnicode.
         let mut pairs: Vec<(u32, Vec<u8>)> = Vec::new();
         pairs.push((1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()));
-        pairs.push((2, b"<< /Type /Pages /Kids [ 4 0 R 6 0 R 8 0 R ] /Count 3 >>".to_vec()));
-        pairs.push((3, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec()));
+        pairs.push((
+            2,
+            b"<< /Type /Pages /Kids [ 4 0 R 6 0 R 8 0 R ] /Count 3 >>".to_vec(),
+        ));
+        pairs.push((
+            3,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+                .to_vec(),
+        ));
         pairs.push((4, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> >>".to_vec()));
         pairs.push((6, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>".to_vec()));
         pairs.push((7, {
             let mut s = b"<< /Length 16 /Filter /FlateDecode >>\nstream\n".to_vec();
-            s.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0xFF, 0x13, 0x37, 0x80, 0x91, 0xAB, 0xCD, 0xEE, 0xEE, 0x11, 0x22]);
+            s.extend_from_slice(&[
+                0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0xFF, 0x13, 0x37, 0x80, 0x91, 0xAB, 0xCD, 0xEE, 0xEE,
+                0x11, 0x22,
+            ]);
             s.extend_from_slice(b"\nendstream");
             s
         }));
         pairs.push((8, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 5 0 R >> >> /Contents 9 0 R >>".to_vec()));
-        let mut hostile: Vec<u8> = b"]]] ) () > /Bad 1 Tj TJ ' \" ET Q Q Q Q Q T* f S B n re W h\r\n".to_vec();
+        let mut hostile: Vec<u8> =
+            b"]]] ) () > /Bad 1 Tj TJ ' \" ET Q Q Q Q Q T* f S B n re W h\r\n".to_vec();
         hostile.extend_from_slice(b"BT /F1 12 Tf 72 700 Td [(Survivor) -333 (Text)] TJ ET\r\n");
         hostile.extend_from_slice(b"BT /F2 12 Tf 72 680 Td <00480065006C006C006F> Tj ET\r\n");
         hostile.extend_from_slice(b"BT /Missing 12 Tf (Invisible) Tj ET\r\n");
         hostile.extend_from_slice(b"q q q 0 0 0 0 0 cm BT /F1 0 Tf (Zero) Tj ET Q Q Q\r\n");
-        hostile.extend_from_slice(&[0xFF, 0xFE, 0x00, 0x01, b'(', b'u', b'n', b't', b'e', b'r', b'm', b'i', b'n', b'a', b't', b'e', b'd']);
+        hostile.extend_from_slice(&[
+            0xFF, 0xFE, 0x00, 0x01, b'(', b'u', b'n', b't', b'e', b'r', b'm', b'i', b'n', b'a',
+            b't', b'e', b'd',
+        ]);
         pairs.push((9, stream_obj(&hostile)));
         pairs.push((5, b"<< /Type /Font /Subtype /Type0 /BaseFont /MysteryCID /Encoding /Identity-H /DescendantFonts [ 11 0 R ] >>".to_vec()));
-        pairs.push((11, b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /MysteryCID /DW 500 >>".to_vec()));
+        pairs.push((
+            11,
+            b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /MysteryCID /DW 500 >>".to_vec(),
+        ));
         let pdf = pdf_from_bytes(assemble_pdf(objects_from(pairs), 1));
         assert_eq!(pdf.page_count(), 3);
 
@@ -1905,9 +2432,15 @@ BT /T3 12 Tf 72 660 Td (Hidden) Tj ET\n";
         let text2 = pdf.page_text(2);
         assert!(text2.contains("Survivor Text"), "{text2}");
         // The Type0 font has no Unicode mapping: its codes are skipped, not guessed.
-        assert!(!text2.contains("Hello"), "unmapped CID codes must not be guessed: {text2}");
+        assert!(
+            !text2.contains("Hello"),
+            "unmapped CID codes must not be guessed: {text2}"
+        );
         // A missing font resource and zero font size drop their runs.
-        assert!(!text2.contains("Invisible") && !text2.contains("Zero"), "{text2}");
+        assert!(
+            !text2.contains("Invisible") && !text2.contains("Zero"),
+            "{text2}"
+        );
         let hits = pdf.search("survivor text");
         assert_eq!(hits.len(), 1, "{hits:#?}");
         assert_eq!(hits[0].page, 2);
@@ -1931,14 +2464,35 @@ BT /T3 12 Tf 72 660 Td (Hidden) Tj ET\n";
         ]));
         let first = pdf.words(0);
         let texts: Vec<&str> = first.iter().map(|w| w.text.as_str()).collect();
-        assert_eq!(texts, vec!["Hello,", "bright", "world!", "Second", "line."], "{first:#?}");
+        assert_eq!(
+            texts,
+            vec!["Hello,", "bright", "world!", "Second", "line."],
+            "{first:#?}"
+        );
         assert_eq!(first[0].line, first[1].line);
-        assert_eq!(first[4].line, first[3].line, "both words of the second visual line share its line id");
-        assert!(first[3].line > first[0].line, "second baseline is a new visual line");
+        assert_eq!(
+            first[4].line, first[3].line,
+            "both words of the second visual line share its line id"
+        );
+        assert!(
+            first[3].line > first[0].line,
+            "second baseline is a new visual line"
+        );
         for word in &first {
-            assert!(!word.rects.is_empty(), "each selectable word has geometry: {word:?}");
+            assert!(
+                !word.rects.is_empty(),
+                "each selectable word has geometry: {word:?}"
+            );
             for r in &word.rects {
-                assert!(r[0] >= 0.0 && r[1] >= 0.0 && r[2] <= 612.0 && r[3] <= 792.0 && r[2] > r[0] && r[3] > r[1], "{word:?}");
+                assert!(
+                    r[0] >= 0.0
+                        && r[1] >= 0.0
+                        && r[2] <= 612.0
+                        && r[3] <= 792.0
+                        && r[2] > r[0]
+                        && r[3] > r[1],
+                    "{word:?}"
+                );
             }
         }
         // Words advance left-to-right on a line and never swap logical order.
@@ -1948,10 +2502,19 @@ BT /T3 12 Tf 72 660 Td (Hidden) Tj ET\n";
         }
         // Vertically the next line is below the first in top-left display space.
         assert!(first[3].rects[0][1] > first[0].rects[0][1]);
-        assert_eq!(pdf.words(1).iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), vec!["Page", "two", "words"]);
+        assert_eq!(
+            pdf.words(1)
+                .iter()
+                .map(|w| w.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["Page", "two", "words"]
+        );
         // The drawing location of "Hello," maps inside its returned box.
         let r = first[0].rects[0];
-        assert!(r[0] <= 72.5 && r[2] >= 80.0, "word starts near the text origin: {r:?}");
+        assert!(
+            r[0] <= 72.5 && r[2] >= 80.0,
+            "word starts near the text origin: {r:?}"
+        );
         assert!(pdf.words(99).is_empty());
         // Image-only/empty content has no selectable words.
         let blank = pdf_from_bytes(build_pdf(&[b"q Q"]));
@@ -1962,16 +2525,27 @@ BT /T3 12 Tf 72 660 Td (Hidden) Tj ET\n";
 
     #[test]
     fn toc_reads_nested_outlines_explicit_and_named_destinations() {
-        let content = |label: &str| stream_obj(format!("BT /F1 12 Tf 72 720 Td ({label}) Tj ET").as_bytes());
+        let content =
+            |label: &str| stream_obj(format!("BT /F1 12 Tf 72 720 Td ({label}) Tj ET").as_bytes());
         let mut pairs: Vec<(u32, Vec<u8>)> = Vec::new();
         pairs.push((1, b"<< /Type /Catalog /Pages 2 0 R /Outlines 20 0 R /Dests 30 0 R /Names << /Dests 40 0 R >> >>".to_vec()));
-        pairs.push((2, b"<< /Type /Pages /Kids [ 4 0 R 6 0 R 8 0 R ] /Count 3 >>".to_vec()));
-        pairs.push((3, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec()));
+        pairs.push((
+            2,
+            b"<< /Type /Pages /Kids [ 4 0 R 6 0 R 8 0 R ] /Count 3 >>".to_vec(),
+        ));
+        pairs.push((
+            3,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+                .to_vec(),
+        ));
         for (i, page) in [4u32, 6, 8].iter().enumerate() {
             pairs.push((*page, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>", page + 1).into_bytes()));
             pairs.push((page + 1, content(&format!("Page number {}", i + 1))));
         }
-        pairs.push((20, b"<< /Type /Outlines /First 21 0 R /Last 24 0 R /Count 7 >>".to_vec()));
+        pairs.push((
+            20,
+            b"<< /Type /Outlines /First 21 0 R /Last 24 0 R /Count 7 >>".to_vec(),
+        ));
         pairs.push((21, b"<< /Title (Chapter One) /Parent 20 0 R /Next 22 0 R /First 25 0 R /Last 27 0 R /Count 4 /Dest [ 6 0 R /XYZ 0 792 null ] >>".to_vec()));
         pairs.push((22, b"<< /Title <FEFF0043006800610070007400650072002000540077006F002000E9> /Parent 20 0 R /Prev 21 0 R /Next 23 0 R /A << /S /GoTo /D /chap3 >> >>".to_vec()));
         pairs.push((23, b"<< /Title (Broken target) /Parent 20 0 R /Prev 22 0 R /Next 24 0 R /Dest [ 999 0 R /Fit ] >>".to_vec()));
@@ -1980,11 +2554,21 @@ BT /T3 12 Tf 72 660 Td (Hidden) Tj ET\n";
         pairs.push((26, b"<< /Title (Section 1.2 named via name tree) /Parent 21 0 R /Prev 25 0 R /Next 27 0 R /Dest (deep) >>".to_vec()));
         // /Next points back at an already visited item (cycle) and the
         // destination is an out-of-range integer page: it must be clamped.
-        pairs.push((27, b"<< /Title (Clamped) /Parent 21 0 R /Prev 26 0 R /Next 21 0 R /Dest [ 99 /Fit ] >>".to_vec()));
-        pairs.push((30, b"<< /chap3 << /D [ 8 0 R /Fit ] >> /intro [ 4 0 R /Fit ] >>".to_vec()));
+        pairs.push((
+            27,
+            b"<< /Title (Clamped) /Parent 21 0 R /Prev 26 0 R /Next 21 0 R /Dest [ 99 /Fit ] >>"
+                .to_vec(),
+        ));
+        pairs.push((
+            30,
+            b"<< /chap3 << /D [ 8 0 R /Fit ] >> /intro [ 4 0 R /Fit ] >>".to_vec(),
+        ));
         pairs.push((40, b"<< /Kids [ 41 0 R 42 0 R ] >>".to_vec()));
         pairs.push((41, b"<< /Limits [ (alpha) (deep) ] /Names [ (alpha) [ 4 0 R /Fit ] (deep) [ 8 0 R /XYZ null null null ] ] >>".to_vec()));
-        pairs.push((42, b"<< /Limits [ (zulu) (zulu) ] /Names [ (zulu) [ 6 0 R /Fit ] ] >>".to_vec()));
+        pairs.push((
+            42,
+            b"<< /Limits [ (zulu) (zulu) ] /Names [ (zulu) [ 6 0 R /Fit ] ] >>".to_vec(),
+        ));
         let pdf = pdf_from_bytes(assemble_pdf(objects_from(pairs), 1));
         assert_eq!(pdf.page_count(), 3);
         let toc = pdf.toc();
@@ -2003,33 +2587,57 @@ BT /T3 12 Tf 72 660 Td (Hidden) Tj ET\n";
     #[test]
     fn toc_is_empty_and_safe_for_absent_or_malformed_outlines() {
         // No /Outlines at all.
-        let plain = pdf_from_bytes(build_pdf(&[b"BT /F1 12 Tf 72 720 Td (No outline here) Tj ET"]));
+        let plain = pdf_from_bytes(build_pdf(&[
+            b"BT /F1 12 Tf 72 720 Td (No outline here) Tj ET",
+        ]));
         assert!(plain.toc().is_empty());
 
         // Dangling /Outlines reference, then a cyclic outline: both yield no
         // entries and must terminate.
         let mut pairs: Vec<(u32, Vec<u8>)> = Vec::new();
-        pairs.push((1, b"<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R >>".to_vec()));
+        pairs.push((
+            1,
+            b"<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R >>".to_vec(),
+        ));
         pairs.push((2, b"<< /Type /Pages /Kids [ 4 0 R ] /Count 1 >>".to_vec()));
-        pairs.push((3, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec()));
+        pairs.push((
+            3,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ));
         pairs.push((4, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>".to_vec()));
         pairs.push((5, stream_obj(b"BT /F1 12 Tf 72 720 Td (Cyclic) Tj ET")));
         let dangling = pdf_from_bytes(assemble_pdf(objects_from(pairs.clone()), 1));
         assert!(dangling.toc().is_empty());
         // Replace obj 1 with a catalog whose outline tree loops on itself.
-        pairs[0] = (1, b"<< /Type /Catalog /Pages 2 0 R /Outlines 21 0 R >>".to_vec());
+        pairs[0] = (
+            1,
+            b"<< /Type /Catalog /Pages 2 0 R /Outlines 21 0 R >>".to_vec(),
+        );
         pairs.push((21, b"<< /Type /Outlines /First 22 0 R >>".to_vec()));
-        pairs.push((22, b"<< /Title (Loops forever) /Next 22 0 R /First 22 0 R /Dest [ 4 0 R /Fit ] >>".to_vec()));
+        pairs.push((
+            22,
+            b"<< /Title (Loops forever) /Next 22 0 R /First 22 0 R /Dest [ 4 0 R /Fit ] >>"
+                .to_vec(),
+        ));
         let cyclic = pdf_from_bytes(assemble_pdf(objects_from(pairs.clone()), 1));
         // The first visit yields one entry; the self-links are then ignored.
         assert_eq!(cyclic.toc(), vec![TocEntry::new("Loops forever", 0, 0)]);
         // /Outlines that is not a dictionary, and an empty Title.
-        pairs[0] = (1, b"<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>".to_vec());
+        pairs[0] = (
+            1,
+            b"<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R >>".to_vec(),
+        );
         let not_a_dict = pdf_from_bytes(assemble_pdf(objects_from(pairs.clone()), 1));
         assert!(not_a_dict.toc().is_empty());
-        pairs[0] = (1, b"<< /Type /Catalog /Pages 2 0 R /Outlines 23 0 R >>".to_vec());
+        pairs[0] = (
+            1,
+            b"<< /Type /Catalog /Pages 2 0 R /Outlines 23 0 R >>".to_vec(),
+        );
         pairs.push((23, b"<< /Type /Outlines /First 24 0 R >>".to_vec()));
-        pairs.push((24, b"<< /Title () /Next 25 0 R /Dest [ 4 0 R /Fit ] >>".to_vec()));
+        pairs.push((
+            24,
+            b"<< /Title () /Next 25 0 R /Dest [ 4 0 R /Fit ] >>".to_vec(),
+        ));
         pairs.push((25, b"<< /Title (   ) /Dest [ 4 0 R /Fit ] >>".to_vec()));
         let empty_titles = pdf_from_bytes(assemble_pdf(objects_from(pairs), 1));
         assert!(empty_titles.toc().is_empty());

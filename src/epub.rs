@@ -13,7 +13,8 @@ use crate::pdf::{Draw, Scene, SceneImage};
 use crate::raster::{Affine, Path, Pixmap, Pt, Rect};
 use crate::search::{collapse_whitespace, preview_around, SearchHit};
 use crate::text::{
-    FaceId, FontProgram, LineWord, ShapedGlyph, ShapedRun, ShapedWord, TextFonts, VisualLayout, WORD_SPACE_EM,
+    FaceId, FontProgram, LineWord, ShapedGlyph, ShapedRun, ShapedWord, TextFonts, VisualLayout,
+    WORD_SPACE_EM,
 };
 use crate::toc::TocEntry;
 use crate::util::Cache;
@@ -82,13 +83,24 @@ pub struct EpubStyle {
 
 impl Default for EpubStyle {
     fn default() -> Self {
-        let source = |bold: bool, italic: bool| Some(Arc::<[u8]>::from(crate::pdf::font::fallback_source(Family::Serif, bold, italic)));
+        let source = |bold: bool, italic: bool| {
+            Some(Arc::<[u8]>::from(crate::pdf::font::fallback_source(
+                Family::Serif,
+                bold,
+                italic,
+            )))
+        };
         Self {
             body: face_for_family(Family::Serif, false, false),
             bold: face_for_family(Family::Serif, true, false),
             italic: face_for_family(Family::Serif, false, true),
             bold_italic: face_for_family(Family::Serif, true, true),
-            font_data: [source(false, false), source(true, false), source(false, true), source(true, true)],
+            font_data: [
+                source(false, false),
+                source(true, false),
+                source(false, true),
+                source(true, true),
+            ],
             font_size: BODY_SIZE,
             line_spacing: DEFAULT_LINE_SPACING,
             letter_spacing: 0.0,
@@ -196,9 +208,12 @@ impl Epub {
         let index = ZipIndex::new(&zip);
         let fonts = Fonts::new(style);
 
-        let container_idx = index.find("META-INF/container.xml").ok_or("EPUB has no META-INF/container.xml")?;
+        let container_idx = index
+            .find("META-INF/container.xml")
+            .ok_or("EPUB has no META-INF/container.xml")?;
         let container = String::from_utf8_lossy(&zip.read(container_idx)?).into_owned();
-        let opf_path = find_attr_in(&container, "rootfile", "full-path").ok_or("EPUB container lists no package")?;
+        let opf_path = find_attr_in(&container, "rootfile", "full-path")
+            .ok_or("EPUB container lists no package")?;
         let opf_path = resolve_href("", &opf_path);
         let opf_idx = index.find(&opf_path).ok_or("EPUB package not found")?;
         let opf = String::from_utf8_lossy(&zip.read(opf_idx)?).into_owned();
@@ -208,7 +223,11 @@ impl Epub {
             .next()
             .unwrap_or_else(|| crate::util::stem(path));
         let authors: Vec<String> = extract_tag_texts(&opf, "creator");
-        let author = if authors.is_empty() { None } else { Some(authors.join(", ")) };
+        let author = if authors.is_empty() {
+            None
+        } else {
+            Some(authors.join(", "))
+        };
 
         // Manifest: reading order, media types, EPUB3 properties and cover ids.
         let mut manifest: Vec<ManifestItem> = Vec::new();
@@ -216,19 +235,32 @@ impl Epub {
         for item in elements(&opf, "item") {
             let id = xml_attr(&item, "id").unwrap_or("").trim().to_string();
             let href = xml_attr(&item, "href").unwrap_or("").trim().to_string();
-            let media_type = xml_attr(&item, "media-type").unwrap_or("").trim().to_ascii_lowercase();
+            let media_type = xml_attr(&item, "media-type")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             let properties = xml_attr(&item, "properties").unwrap_or("").to_string();
             if !id.is_empty() {
                 manifest_by_id.insert(id.clone(), manifest.len());
             }
-            manifest.push(ManifestItem { id, href, media_type, properties });
+            manifest.push(ManifestItem {
+                id,
+                href,
+                media_type,
+                properties,
+            });
         }
 
         // Spine gives the reading order (including `linear="no"` cover pages,
         // which readers still show first).
         let mut order: Vec<(Option<usize>, String)> = Vec::new();
         for itemref in elements(&opf, "itemref") {
-            let Some(idref) = xml_attr(&itemref, "idref").map(str::trim).filter(|s| !s.is_empty()) else { continue; };
+            let Some(idref) = xml_attr(&itemref, "idref")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                continue;
+            };
             match manifest_by_id.get(idref) {
                 Some(&mi) => order.push((Some(mi), manifest[mi].href.clone())),
                 None => order.push((None, idref.to_string())),
@@ -243,7 +275,10 @@ impl Epub {
                 .map(|(i, m)| (i, m.href.clone()))
                 .collect();
             fallback.sort_by(|a, b| crate::util::natural_cmp(&a.1, &b.1));
-            order = fallback.into_iter().map(|(i, href)| (Some(i), href)).collect();
+            order = fallback
+                .into_iter()
+                .map(|(i, href)| (Some(i), href))
+                .collect();
         }
 
         // Cover discovery: EPUB3 `properties="cover-image"`, EPUB2
@@ -254,7 +289,10 @@ impl Epub {
         let mut cover_page: Option<usize> = None;
 
         for m in &manifest {
-            if m.properties.split_whitespace().any(|p| p.eq_ignore_ascii_case("cover-image")) {
+            if m.properties
+                .split_whitespace()
+                .any(|p| p.eq_ignore_ascii_case("cover-image"))
+            {
                 if let Some(e) = index.find(&resolve_href(&opf_path, &m.href)) {
                     cover_image = Some(e);
                     break;
@@ -263,15 +301,23 @@ impl Epub {
         }
         if cover_image.is_none() && cover_page.is_none() {
             for meta in elements(&opf, "meta") {
-                let is_cover = xml_attr(&meta, "name").map(|v| v.trim().eq_ignore_ascii_case("cover")).unwrap_or(false);
+                let is_cover = xml_attr(&meta, "name")
+                    .map(|v| v.trim().eq_ignore_ascii_case("cover"))
+                    .unwrap_or(false);
                 if !is_cover {
                     continue;
                 }
-                let Some(content) = xml_attr(&meta, "content").map(str::trim).filter(|v| !v.is_empty()) else { continue; };
-                let by_id = manifest_by_id
-                    .get(content)
-                    .copied()
-                    .or_else(|| manifest.iter().position(|m| m.id.eq_ignore_ascii_case(content)));
+                let Some(content) = xml_attr(&meta, "content")
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                else {
+                    continue;
+                };
+                let by_id = manifest_by_id.get(content).copied().or_else(|| {
+                    manifest
+                        .iter()
+                        .position(|m| m.id.eq_ignore_ascii_case(content))
+                });
                 if let Some(mi) = by_id {
                     let m = &manifest[mi];
                     if let Some(e) = index.find(&resolve_href(&opf_path, &m.href)) {
@@ -294,12 +340,21 @@ impl Epub {
         }
         if cover_image.is_none() && cover_page.is_none() {
             for reference in elements(&opf, "reference") {
-                let ty = xml_attr(&reference, "type").map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+                let ty = xml_attr(&reference, "type")
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_default();
                 if ty != "cover" && ty != "cover-image" && ty != "coverimage" {
                     continue;
                 }
-                let Some(href) = xml_attr(&reference, "href").map(str::trim).filter(|s| !s.is_empty()) else { continue; };
-                let Some(e) = index.find(&resolve_href(&opf_path, href)) else { continue; };
+                let Some(href) = xml_attr(&reference, "href")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let Some(e) = index.find(&resolve_href(&opf_path, href)) else {
+                    continue;
+                };
                 if ty.contains("image") || is_raster_ext(&zip.entries[e].name) {
                     cover_image = Some(e);
                 } else {
@@ -324,8 +379,11 @@ impl Epub {
             }
         }
 
-        let spine_toc = elements(&opf, "spine").into_iter().find_map(|a| xml_attr(&a, "toc").map(str::to_string));
-        let (raw_toc, toc_doc_path) = parse_toc_source(&zip, &index, &opf_path, &manifest, spine_toc.as_deref());
+        let spine_toc = elements(&opf, "spine")
+            .into_iter()
+            .find_map(|a| xml_attr(&a, "toc").map(str::to_string));
+        let (raw_toc, toc_doc_path) =
+            parse_toc_source(&zip, &index, &opf_path, &manifest, spine_toc.as_deref());
 
         let mut chapters: Vec<Chapter> = Vec::new();
         let mut chapter_entries: Vec<usize> = Vec::new();
@@ -349,16 +407,38 @@ impl Epub {
             let is_cover_image = cover_image == Some(entry_idx);
 
             let chapter = if is_svg_item(&base, mime) {
-                let Ok(data) = zip.read(entry_idx) else { continue; };
-                layout_chapter(&data, &base, &zip, &index, &fonts, &mut images, is_cover_page, cover_image)
+                let Ok(data) = zip.read(entry_idx) else {
+                    continue;
+                };
+                layout_chapter(
+                    &data,
+                    &base,
+                    &zip,
+                    &index,
+                    &fonts,
+                    &mut images,
+                    is_cover_page,
+                    cover_image,
+                )
             } else if is_raster_item(&base, mime) {
                 match raster_image_chapter(&zip, &mut images, entry_idx, is_cover_image) {
                     Some(c) => c,
                     None => continue,
                 }
             } else {
-                let Ok(data) = zip.read(entry_idx) else { continue; };
-                layout_chapter(&data, &base, &zip, &index, &fonts, &mut images, is_cover_page, cover_image)
+                let Ok(data) = zip.read(entry_idx) else {
+                    continue;
+                };
+                layout_chapter(
+                    &data,
+                    &base,
+                    &zip,
+                    &index,
+                    &fonts,
+                    &mut images,
+                    is_cover_page,
+                    cover_image,
+                )
             };
 
             let is_cover_chapter = chapter.is_cover || is_cover_page;
@@ -379,7 +459,8 @@ impl Epub {
 
         // Library cover: the metadata cover image decoded once, or the first
         // image of an image-only / cover chapter as a fallback.
-        let mut cover: Option<Arc<Pixmap>> = cover_image.and_then(|e| image_for(&zip, &mut images, e));
+        let mut cover: Option<Arc<Pixmap>> =
+            cover_image.and_then(|e| image_for(&zip, &mut images, e));
         if cover.is_none() {
             if let Some(ci) = cover_page_chapter {
                 if let Some(p) = first_image_pix(&chapters[ci]) {
@@ -389,8 +470,14 @@ impl Epub {
         }
         if cover.is_none() {
             for ch in &chapters {
-                let has_text = ch.items.iter().any(|it| matches!(it, Item::Line(l) if !l.words.is_empty()));
-                if let Some(im) = ch.items.iter().find_map(|it| match it { Item::Image(im) => Some(im), _ => None }) {
+                let has_text = ch
+                    .items
+                    .iter()
+                    .any(|it| matches!(it, Item::Line(l) if !l.words.is_empty()));
+                if let Some(im) = ch.items.iter().find_map(|it| match it {
+                    Item::Image(im) => Some(im),
+                    _ => None,
+                }) {
                     if ch.is_cover || !has_text || im.solo {
                         cover = Some(im.pix.clone());
                         break;
@@ -413,7 +500,8 @@ impl Epub {
 
         // Table of contents: map each raw target to the first page of its
         // spine chapter in the current layout.
-        let mut chapter_by_entry: HashMap<usize, usize> = HashMap::with_capacity(chapter_entries.len());
+        let mut chapter_by_entry: HashMap<usize, usize> =
+            HashMap::with_capacity(chapter_entries.len());
         for (ci, &entry) in chapter_entries.iter().enumerate() {
             chapter_by_entry.insert(entry, ci);
         }
@@ -424,7 +512,15 @@ impl Epub {
                 *slot = page_idx;
             }
         }
-        let toc_entries = build_toc(&raw_toc, &toc_doc_path, &opf_path, &index, &chapter_by_entry, &first_page, pages.len());
+        let toc_entries = build_toc(
+            &raw_toc,
+            &toc_doc_path,
+            &opf_path,
+            &index,
+            &chapter_by_entry,
+            &first_page,
+            pages.len(),
+        );
 
         // Canonical anchor ordinals depend only on the source text/images in
         // reading order, never on font metrics, spacing or pagination.
@@ -458,8 +554,15 @@ impl Epub {
             }
         }
         let (chapter, page) = *self.pages.get(index).ok_or("page out of range")?;
-        let chapter = self.chapters.get(chapter as usize).ok_or("chapter out of range")?;
-        let scene = Arc::new(build_chapter_page_scene(chapter, page as usize, &self.fonts));
+        let chapter = self
+            .chapters
+            .get(chapter as usize)
+            .ok_or("chapter out of range")?;
+        let scene = Arc::new(build_chapter_page_scene(
+            chapter,
+            page as usize,
+            &self.fonts,
+        ));
         if let Ok(mut guard) = self.scenes.lock() {
             guard.insert(index, scene.clone());
         }
@@ -476,8 +579,18 @@ impl Epub {
     /// The EPUB itself is only read, never mutated.
     #[allow(dead_code)] // public API consumed by the reader's flow mode
     pub fn flow_layout(&self, col_w: f32, col_h: f32, columns_per_row: usize) -> FlowLayout {
-        let col_w = clamp_flow_dim(col_w, FLOW_COL_W_RANGE.0, FLOW_COL_W_RANGE.1, FLOW_COL_W_FALLBACK);
-        let col_h = clamp_flow_dim(col_h, FLOW_COL_H_RANGE.0, FLOW_COL_H_RANGE.1, FLOW_COL_H_FALLBACK);
+        let col_w = clamp_flow_dim(
+            col_w,
+            FLOW_COL_W_RANGE.0,
+            FLOW_COL_W_RANGE.1,
+            FLOW_COL_W_FALLBACK,
+        );
+        let col_h = clamp_flow_dim(
+            col_h,
+            FLOW_COL_H_RANGE.0,
+            FLOW_COL_H_RANGE.1,
+            FLOW_COL_H_FALLBACK,
+        );
         let columns = columns_per_row.clamp(1, FLOW_MAX_COLUMNS);
         let total_source_pages = self.pages.len();
         let last_page = total_source_pages.saturating_sub(1);
@@ -521,7 +634,16 @@ impl Epub {
                             continue;
                         }
                         for word in &line.words {
-                            builder.feed_word(word.run, &word.text, word.width, word.cont, word.canon, word.offset, source_page, word.shaped.clone());
+                            builder.feed_word(
+                                word.run,
+                                &word.text,
+                                word.width,
+                                word.cont,
+                                word.canon,
+                                word.offset,
+                                source_page,
+                                word.shaped.clone(),
+                            );
                         }
                         // Original wrapped lines were justified (stretch > 0);
                         // the last line of a paragraph (or a <br>/block break)
@@ -565,8 +687,16 @@ impl Epub {
         let &(chapter_idx, page_idx) = self.pages.get(page)?;
         let chapter = self.chapters.get(chapter_idx as usize)?;
         let spacing = self.fonts.spacing();
-        let x = if x.is_nan() { 0.0 } else { x.clamp(0.0, PAGE_W) };
-        let y = if y.is_nan() { 0.0 } else { y.clamp(0.0, PAGE_H) };
+        let x = if x.is_nan() {
+            0.0
+        } else {
+            x.clamp(0.0, PAGE_W)
+        };
+        let y = if y.is_nan() {
+            0.0
+        } else {
+            y.clamp(0.0, PAGE_H)
+        };
 
         enum Hit<'a> {
             Line(&'a Line),
@@ -581,16 +711,34 @@ impl Epub {
                     }
                     let top = (item_y + line.baseline - line.size * 0.95).clamp(0.0, PAGE_H);
                     let bottom = (item_y + line.baseline + line.size * 0.25).clamp(0.0, PAGE_H);
-                    let dist = if y < top { top - y } else if y > bottom { y - bottom } else { 0.0 };
-                    if best.as_ref().map_or(true, |(best_dist, _)| dist <= *best_dist) {
+                    let dist = if y < top {
+                        top - y
+                    } else if y > bottom {
+                        y - bottom
+                    } else {
+                        0.0
+                    };
+                    if best
+                        .as_ref()
+                        .map_or(true, |(best_dist, _)| dist <= *best_dist)
+                    {
                         best = Some((dist, Hit::Line(line)));
                     }
                 }
                 Item::Image(im) => {
                     let top = item_y.clamp(0.0, PAGE_H);
                     let bottom = (item_y + im.h).clamp(0.0, PAGE_H);
-                    let dist = if y < top { top - y } else if y > bottom { y - bottom } else { 0.0 };
-                    if best.as_ref().map_or(true, |(best_dist, _)| dist <= *best_dist) {
+                    let dist = if y < top {
+                        top - y
+                    } else if y > bottom {
+                        y - bottom
+                    } else {
+                        0.0
+                    };
+                    if best
+                        .as_ref()
+                        .map_or(true, |(best_dist, _)| dist <= *best_dist)
+                    {
                         best = Some((dist, Hit::Image(im)));
                     }
                 }
@@ -605,12 +753,21 @@ impl Epub {
                 // earlier logical word in RTL).
                 let mut chosen: Option<(usize, f32, f32)> = None;
                 for (wi, _) in line.words.iter().enumerate() {
-                    let Some((left, right)) = line.visual.word_box(wi) else { continue; };
-                    let dist = if x < left { left - x } else if x > right { x - right } else { 0.0 };
+                    let Some((left, right)) = line.visual.word_box(wi) else {
+                        continue;
+                    };
+                    let dist = if x < left {
+                        left - x
+                    } else if x > right {
+                        x - right
+                    } else {
+                        0.0
+                    };
                     let better = match chosen {
                         None => true,
                         Some((_, best_dist, best_left)) => {
-                            dist < best_dist - f32::EPSILON || ((dist - best_dist).abs() <= f32::EPSILON && left > best_left)
+                            dist < best_dist - f32::EPSILON
+                                || ((dist - best_dist).abs() <= f32::EPSILON && left > best_left)
                         }
                     };
                     if better {
@@ -633,14 +790,28 @@ impl Epub {
         let &(chapter_idx, page_idx) = self.pages.get(page)?;
         let chapter = self.chapters.get(chapter_idx as usize)?;
         let spacing = self.fonts.spacing();
-        let y = if y.is_nan() { 0.0 } else { y.clamp(0.0, PAGE_H) };
+        let y = if y.is_nan() {
+            0.0
+        } else {
+            y.clamp(0.0, PAGE_H)
+        };
         let mut best: Option<(f32, u32, u32)> = None;
         for (item, item_y) in page_items(chapter, page_idx as usize, spacing) {
-            let Item::Line(line) = item else { continue; };
-            let Some(first) = line.words.first() else { continue; };
+            let Item::Line(line) = item else {
+                continue;
+            };
+            let Some(first) = line.words.first() else {
+                continue;
+            };
             let top = (item_y + line.baseline - line.size * 0.95).clamp(0.0, PAGE_H);
             let bottom = (item_y + line.baseline + line.size * 0.25).clamp(0.0, PAGE_H);
-            let dist = if y < top { top - y } else if y > bottom { y - bottom } else { 0.0 };
+            let dist = if y < top {
+                top - y
+            } else if y > bottom {
+                y - bottom
+            } else {
+                0.0
+            };
             if best.map_or(true, |(best_dist, _, _)| dist <= best_dist) {
                 best = Some((dist, first.canon, first.offset));
             }
@@ -675,8 +846,11 @@ impl Epub {
                 let piece = pieces[start + within.saturating_sub(1)];
                 let &(chapter_idx, page_idx) = self.pages.get(piece.page as usize)?;
                 let chapter = self.chapters.get(chapter_idx as usize)?;
-                let (item, item_y) = page_item_at(chapter, page_idx as usize, piece.item as usize, spacing)?;
-                let Item::Line(line) = item else { return None; };
+                let (item, item_y) =
+                    page_item_at(chapter, page_idx as usize, piece.item as usize, spacing)?;
+                let Item::Line(line) = item else {
+                    return None;
+                };
                 let wi = piece.word as usize;
                 line.words.get(wi)?;
                 // Visual box of the logical word piece (right-to-left words
@@ -706,8 +880,11 @@ impl Epub {
                 let anchor = (*index.images.get(image as usize)?)?;
                 let &(chapter_idx, page_idx) = self.pages.get(anchor.page as usize)?;
                 let chapter = self.chapters.get(chapter_idx as usize)?;
-                let (item, item_y) = page_item_at(chapter, page_idx as usize, anchor.item as usize, spacing)?;
-                let Item::Image(im) = item else { return None; };
+                let (item, item_y) =
+                    page_item_at(chapter, page_idx as usize, anchor.item as usize, spacing)?;
+                let Item::Image(im) = item else {
+                    return None;
+                };
                 let ix = (PAGE_W - im.w) * 0.5;
                 let x0 = ix.clamp(0.0, PAGE_W);
                 let x1 = (ix + im.w).clamp(0.0, PAGE_W).max(x0);
@@ -739,11 +916,18 @@ impl Epub {
     /// callers must use the returned positions/boxes rather than assume they
     /// move left-to-right (RTL lines run right-to-left visually).
     pub fn text_boxes_on_page(&self, page: usize) -> Vec<EpubTextBox> {
-        let Some(&(chapter_idx, page_idx)) = self.pages.get(page) else { return Vec::new() };
-        let Some(chapter) = self.chapters.get(chapter_idx as usize) else { return Vec::new() };
+        let Some(&(chapter_idx, page_idx)) = self.pages.get(page) else {
+            return Vec::new();
+        };
+        let Some(chapter) = self.chapters.get(chapter_idx as usize) else {
+            return Vec::new();
+        };
         let spacing = self.fonts.spacing();
         let mut out = Vec::new();
-        for (line_no, (item, y)) in page_items(chapter, page_idx as usize, spacing).into_iter().enumerate() {
+        for (line_no, (item, y)) in page_items(chapter, page_idx as usize, spacing)
+            .into_iter()
+            .enumerate()
+        {
             let Item::Line(line) = item else { continue };
             if line.words.is_empty() {
                 continue;
@@ -752,7 +936,9 @@ impl Epub {
             let top = (baseline - line.size * 0.95).clamp(0.0, PAGE_H);
             let bottom = (baseline + line.size * 0.25).clamp(0.0, PAGE_H).max(top);
             for (wi, word) in line.words.iter().enumerate() {
-                let Some((x0, x1)) = line.visual.word_box(wi) else { continue };
+                let Some((x0, x1)) = line.visual.word_box(wi) else {
+                    continue;
+                };
                 let x0 = x0.clamp(0.0, PAGE_W);
                 let x1 = x1.clamp(0.0, PAGE_W).max(x0);
                 let chars = word.text.chars().count() as u32;
@@ -774,7 +960,11 @@ impl Epub {
     /// Merged visual highlight rectangles for a semantic canonical range on
     /// one fixed page. The rectangles are in page units and already merged
     /// into at most a few line runs, ready to map through a painted pane.
-    pub fn range_rects_on_page(&self, page: usize, range: &crate::annotations::EpubHighlightRange) -> Vec<[f32; 4]> {
+    pub fn range_rects_on_page(
+        &self,
+        page: usize,
+        range: &crate::annotations::EpubHighlightRange,
+    ) -> Vec<[f32; 4]> {
         if !range.is_valid() {
             return Vec::new();
         }
@@ -811,10 +1001,16 @@ impl Epub {
             let mut words: Vec<AnchorPiece> = Vec::new();
             let mut images: Vec<Option<AnchorImage>> = Vec::new();
             for (page, &(chapter_idx, page_idx)) in self.pages.iter().enumerate() {
-                let Some(chapter) = self.chapters.get(chapter_idx as usize) else { continue; };
-                let Some(chapter_page) = chapter.pages.get(page_idx as usize) else { continue; };
+                let Some(chapter) = self.chapters.get(chapter_idx as usize) else {
+                    continue;
+                };
+                let Some(chapter_page) = chapter.pages.get(page_idx as usize) else {
+                    continue;
+                };
                 for &item_idx in &chapter_page.items {
-                    let Some(item) = chapter.items.get(item_idx) else { continue; };
+                    let Some(item) = chapter.items.get(item_idx) else {
+                        continue;
+                    };
                     match item {
                         Item::Line(line) => {
                             for (word_idx, word) in line.words.iter().enumerate() {
@@ -832,7 +1028,10 @@ impl Epub {
                             if slot >= images.len() {
                                 images.resize(slot + 1, None);
                             }
-                            images[slot] = Some(AnchorImage { page: page as u32, item: item_idx as u32 });
+                            images[slot] = Some(AnchorImage {
+                                page: page as u32,
+                                item: item_idx as u32,
+                            });
                         }
                     }
                 }
@@ -875,7 +1074,9 @@ impl Epub {
             }
             let mut from = 0usize;
             while from < hay.len() {
-                let Some(rel) = hay[from..].find(&needle) else { break; };
+                let Some(rel) = hay[from..].find(&needle) else {
+                    break;
+                };
                 let fs = from + rel;
                 let fe = fs + needle.len();
                 let (os, oe) = page.orig_range(fs, fe);
@@ -890,8 +1091,13 @@ impl Epub {
                     k += 1;
                 }
                 if !rects.is_empty() {
-                    let preview = preview_around(&page.text, os, oe.saturating_sub(os), PREVIEW_CHARS);
-                    hits.push(SearchHit { page: page_idx, rects, preview });
+                    let preview =
+                        preview_around(&page.text, os, oe.saturating_sub(os), PREVIEW_CHARS);
+                    hits.push(SearchHit {
+                        page: page_idx,
+                        rects,
+                        preview,
+                    });
                 }
                 from = fe.max(fs + 1);
             }
@@ -911,7 +1117,9 @@ impl Epub {
                 let mut text = String::new();
                 let mut spans: Vec<Span> = Vec::new();
                 for (item, y) in page_items(chapter, page_idx as usize, spacing) {
-                    let Item::Line(line) = item else { continue; };
+                    let Item::Line(line) = item else {
+                        continue;
+                    };
                     let top = (y + line.baseline - line.size * 0.95).clamp(0.0, PAGE_H);
                     let bottom = (y + line.baseline + line.size * 0.25).clamp(0.0, PAGE_H);
                     // Index text stays in logical word order; each span carries
@@ -926,10 +1134,16 @@ impl Epub {
                         let start = text.len();
                         text.push_str(&word.text);
                         let end = text.len();
-                        let Some((wx0, wx1)) = line.visual.word_box(wi) else { continue; };
+                        let Some((wx0, wx1)) = line.visual.word_box(wi) else {
+                            continue;
+                        };
                         let x0 = wx0.clamp(0.0, PAGE_W);
                         let x1 = wx1.clamp(0.0, PAGE_W);
-                        spans.push(Span { start, end, rect: [x0, top, x1.max(x0), bottom.max(top)] });
+                        spans.push(Span {
+                            start,
+                            end,
+                            rect: [x0, top, x1.max(x0), bottom.max(top)],
+                        });
                     }
                 }
                 out.push(PageSearch::new(text, spans));
@@ -971,7 +1185,9 @@ fn parse_anchor_token(token: &str) -> Option<AnchorToken> {
         if rest.contains(':') {
             return None;
         }
-        Some(AnchorToken::Image { image: rest.parse().ok()? })
+        Some(AnchorToken::Image {
+            image: rest.parse().ok()?,
+        })
     } else {
         None
     }
@@ -1037,7 +1253,10 @@ fn assign_canonical_anchors(chapters: &mut [Chapter]) -> Vec<CanonicalWord> {
                             current = Some(next_word);
                             next_word = next_word.saturating_add(1);
                             offset = 0;
-                            canonical.push(CanonicalWord { text: word.text.clone(), paragraph });
+                            canonical.push(CanonicalWord {
+                                text: word.text.clone(),
+                                paragraph,
+                            });
                         } else if let Some(last) = canonical.last_mut() {
                             // A long canonical word was split across laid-out
                             // pieces; its source text is their concatenation.
@@ -1087,13 +1306,24 @@ struct Fonts {
 
 impl Fonts {
     fn new(style: &EpubStyle) -> Self {
-        let upem_of = |f: &ab_glyph::FontArc| f.units_per_em().filter(|u| u.is_finite() && *u > 0.0).unwrap_or(1000.0);
+        let upem_of = |f: &ab_glyph::FontArc| {
+            f.units_per_em()
+                .filter(|u| u.is_finite() && *u > 0.0)
+                .unwrap_or(1000.0)
+        };
         let mut programs: [Option<Arc<FontProgram>>; 4] = Default::default();
         for (slot, bytes) in programs.iter_mut().zip(style.font_data.iter()) {
-            *slot = bytes.as_ref().and_then(|data| FontProgram::new(data.clone()).map(Arc::new));
+            *slot = bytes
+                .as_ref()
+                .and_then(|data| FontProgram::new(data.clone()).map(Arc::new));
         }
         Self {
-            upem: [upem_of(&style.body), upem_of(&style.bold), upem_of(&style.italic), upem_of(&style.bold_italic)],
+            upem: [
+                upem_of(&style.body),
+                upem_of(&style.bold),
+                upem_of(&style.italic),
+                upem_of(&style.bold_italic),
+            ],
             text: TextFonts::new(programs),
             style: style.clone(),
         }
@@ -1126,19 +1356,35 @@ impl Fonts {
     }
 
     fn font_size(&self) -> f32 {
-        if self.style.font_size.is_finite() { self.style.font_size.max(1.0) } else { BODY_SIZE }
+        if self.style.font_size.is_finite() {
+            self.style.font_size.max(1.0)
+        } else {
+            BODY_SIZE
+        }
     }
 
     fn line_spacing(&self) -> f32 {
-        if self.style.line_spacing.is_finite() { self.style.line_spacing.max(0.2) } else { DEFAULT_LINE_SPACING }
+        if self.style.line_spacing.is_finite() {
+            self.style.line_spacing.max(0.2)
+        } else {
+            DEFAULT_LINE_SPACING
+        }
     }
 
     fn spacing(&self) -> f32 {
-        if self.style.paragraph_spacing.is_finite() { self.style.paragraph_spacing.max(0.0) } else { DEFAULT_PARAGRAPH_SPACING }
+        if self.style.paragraph_spacing.is_finite() {
+            self.style.paragraph_spacing.max(0.0)
+        } else {
+            DEFAULT_PARAGRAPH_SPACING
+        }
     }
 
     fn letter_spacing(&self) -> f32 {
-        if self.style.letter_spacing.is_finite() { self.style.letter_spacing } else { 0.0 }
+        if self.style.letter_spacing.is_finite() {
+            self.style.letter_spacing
+        } else {
+            0.0
+        }
     }
 
     fn image_gap(&self) -> f32 {
@@ -1149,7 +1395,11 @@ impl Fonts {
     /// glyphs.
     fn word_width(&self, run: &Run, shaped: &ShapedWord) -> f32 {
         let w = shaped.width(run.size, self.letter_spacing());
-        if w.is_finite() { w.max(0.0) } else { 0.0 }
+        if w.is_finite() {
+            w.max(0.0)
+        } else {
+            0.0
+        }
     }
 
     /// Gap between two adjacent words; `next_size` is the following word's
@@ -1171,7 +1421,14 @@ impl Fonts {
         for c in text.chars() {
             let gid = face.glyph_id(c);
             let advance = face.h_advance_unscaled(gid) / upem;
-            glyphs.push(ShapedGlyph { gid: gid.0, x_em: pen, y_em: 0.0, advance_em: advance, cluster_start: cluster, cluster_end: cluster.saturating_add(1) });
+            glyphs.push(ShapedGlyph {
+                gid: gid.0,
+                x_em: pen,
+                y_em: 0.0,
+                advance_em: advance,
+                cluster_start: cluster,
+                cluster_end: cluster.saturating_add(1),
+            });
             pen += advance;
             cluster = cluster.saturating_add(1);
         }
@@ -1202,7 +1459,10 @@ impl Fonts {
     /// Resolve bidi levels and shape every word of one logical paragraph.
     /// `raw` holds the words in logical order; each result matches by index.
     fn shape_paragraph(&self, raw: &[RawWord], forced_dir: Option<bool>) -> Vec<ShapedWord> {
-        let roles: Vec<usize> = raw.iter().map(|w| role_index(w.run.bold, w.run.italic)).collect();
+        let roles: Vec<usize> = raw
+            .iter()
+            .map(|w| role_index(w.run.bold, w.run.italic))
+            .collect();
         let texts: Vec<&str> = raw.iter().map(|w| w.text.as_str()).collect();
         let shaped = self.text.resolve_paragraph(&roles, &texts, forced_dir);
         shaped
@@ -1225,24 +1485,45 @@ impl Fonts {
     /// Re-shape the logical character slice `[start, end)` of a word piece,
     /// keeping each character's already resolved bidi level. Used when an
     /// over-wide word must be broken or re-broken for a narrower Flow column.
-    fn shape_slice(&self, run: &Run, template: &ShapedWord, text: &str, start: usize, end: usize) -> ShapedWord {
+    fn shape_slice(
+        &self,
+        run: &Run,
+        template: &ShapedWord,
+        text: &str,
+        start: usize,
+        end: usize,
+    ) -> ShapedWord {
         let chars: Vec<char> = text.chars().collect();
         let end = end.min(chars.len());
         let start = start.min(end);
         let sub: String = chars[start..end].iter().collect();
         let role = role_index(run.bold, run.italic);
-        if template.legacy || (self.text.primary(role).is_none() && template.runs.iter().all(|r| r.level % 2 == 0)) {
+        if template.legacy
+            || (self.text.primary(role).is_none() && template.runs.iter().all(|r| r.level % 2 == 0))
+        {
             return self.legacy_word(run, &sub, template.base_rtl, template.gap_level);
         }
         let all_levels = template.levels();
-        let levels = if start <= end && end <= all_levels.len() { &all_levels[start..end] } else { &all_levels[..0] };
-        self.text.shape_word(role, &sub, levels, template.base_rtl, template.gap_level)
+        let levels = if start <= end && end <= all_levels.len() {
+            &all_levels[start..end]
+        } else {
+            &all_levels[..0]
+        };
+        self.text
+            .shape_word(role, &sub, levels, template.base_rtl, template.gap_level)
     }
 
     /// Largest character slice starting at `start` whose shaped, letter-spaced
     /// width fits `max_w`. Always takes at least one character, even when a
     /// single glyph is wider than the whole line.
-    fn longest_fitting_slice(&self, run: &Run, template: &ShapedWord, text: &str, start: usize, max_w: f32) -> (usize, ShapedWord, f32) {
+    fn longest_fitting_slice(
+        &self,
+        run: &Run,
+        template: &ShapedWord,
+        text: &str,
+        start: usize,
+        max_w: f32,
+    ) -> (usize, ShapedWord, f32) {
         let total = text.chars().count();
         if total == 0 {
             return (0, template.clone(), 0.0);
@@ -1264,12 +1545,26 @@ impl Fonts {
                 best_w = width;
             }
         }
-        (end, best, if best_w.is_finite() { best_w.max(0.0) } else { 0.0 })
+        (
+            end,
+            best,
+            if best_w.is_finite() {
+                best_w.max(0.0)
+            } else {
+                0.0
+            },
+        )
     }
 
     /// Visual placement of one already-wrapped line (shared by fixed pages and
     /// Flow columns).
-    fn layout_line<W: LineWord>(&self, words: &[W], left: f32, right: f32, stretch: f32) -> VisualLayout {
+    fn layout_line<W: LineWord>(
+        &self,
+        words: &[W],
+        left: f32,
+        right: f32,
+        stretch: f32,
+    ) -> VisualLayout {
         crate::text::layout_line(words, left, right, self.letter_spacing(), stretch)
     }
 }
@@ -1367,7 +1662,14 @@ struct Chapter {
 // Chapter layout
 // ---------------------------------------------------------------------------
 
-fn push_line(items: &mut Vec<Item>, words: Vec<Word>, size: f32, justify: bool, max_w: f32, fonts: &Fonts) {
+fn push_line(
+    items: &mut Vec<Item>,
+    words: Vec<Word>,
+    size: f32,
+    justify: bool,
+    max_w: f32,
+    fonts: &Fonts,
+) {
     if words.is_empty() {
         return;
     }
@@ -1382,17 +1684,35 @@ fn push_line(items: &mut Vec<Item>, words: Vec<Word>, size: f32, justify: bool, 
             natural += fonts.space_gap(words[i + 1].run.size);
         }
     }
-    let stretch = if justify && gaps > 0 { ((max_w - natural).max(0.0)) / gaps as f32 } else { 0.0 };
+    let stretch = if justify && gaps > 0 {
+        ((max_w - natural).max(0.0)) / gaps as f32
+    } else {
+        0.0
+    };
     // UAX #9 visual order (L2) for this wrapped line; RTL-base lines are
     // right-aligned inside the same `MARGIN_X` margins.
     let visual = fonts.layout_line(&words, MARGIN_X, PAGE_W - MARGIN_X, stretch);
-    items.push(Item::Line(Line { words, height, baseline, size, stretch, visual, para_end: false }));
+    items.push(Item::Line(Line {
+        words,
+        height,
+        baseline,
+        size,
+        stretch,
+        visual,
+        para_end: false,
+    }));
 }
 
 /// Resolve one paragraph of pending source words (bidi levels, OpenType
 /// shaping, font fallback), split over-wide words, break the logical words into
 /// lines and append them to `items`.
-fn flush_words(raw: &mut Vec<RawWord>, items: &mut Vec<Item>, max_w: f32, fonts: &Fonts, forced_dir: Option<bool>) {
+fn flush_words(
+    raw: &mut Vec<RawWord>,
+    items: &mut Vec<Item>,
+    max_w: f32,
+    fonts: &Fonts,
+    forced_dir: Option<bool>,
+) {
     if raw.is_empty() {
         return;
     }
@@ -1402,16 +1722,31 @@ fn flush_words(raw: &mut Vec<RawWord>, items: &mut Vec<Item>, max_w: f32, fonts:
     let mut words: Vec<Word> = Vec::with_capacity(pending.len());
     for (raw_word, shaped_word) in pending.into_iter().zip(shaped.into_iter()) {
         let width = shaped_word.width(raw_word.run.size, ls);
-        let width = if width.is_finite() { width.max(0.0) } else { 0.0 };
+        let width = if width.is_finite() {
+            width.max(0.0)
+        } else {
+            0.0
+        };
         if width > max_w && raw_word.text.chars().count() > 1 {
             // Word wider than a whole line: break at character boundaries,
             // re-shaping each piece with its characters' resolved bidi levels.
             let mut start = 0usize;
             let total = raw_word.text.chars().count();
             while start < total {
-                let (end, piece_shaped, piece_w) = fonts.longest_fitting_slice(&raw_word.run, &shaped_word, &raw_word.text, start, max_w);
+                let (end, piece_shaped, piece_w) = fonts.longest_fitting_slice(
+                    &raw_word.run,
+                    &shaped_word,
+                    &raw_word.text,
+                    start,
+                    max_w,
+                );
                 let end = end.max(start + 1).min(total);
-                let piece_text: String = raw_word.text.chars().skip(start).take(end - start).collect();
+                let piece_text: String = raw_word
+                    .text
+                    .chars()
+                    .skip(start)
+                    .take(end - start)
+                    .collect();
                 words.push(Word {
                     run: raw_word.run,
                     text: piece_text,
@@ -1424,7 +1759,15 @@ fn flush_words(raw: &mut Vec<RawWord>, items: &mut Vec<Item>, max_w: f32, fonts:
                 start = end;
             }
         } else {
-            words.push(Word { run: raw_word.run, text: raw_word.text, width, cont: false, canon: 0, offset: 0, shaped: Arc::new(shaped_word) });
+            words.push(Word {
+                run: raw_word.run,
+                text: raw_word.text,
+                width,
+                cont: false,
+                canon: 0,
+                offset: 0,
+                shaped: Arc::new(shaped_word),
+            });
         }
     }
     let mut line_words: Vec<Word> = Vec::new();
@@ -1440,7 +1783,14 @@ fn flush_words(raw: &mut Vec<RawWord>, items: &mut Vec<Item>, max_w: f32, fonts:
         let gap = fonts.space_gap(word.run.size);
         if line_w + gap + word.width > max_w {
             let size = line_size.max(1.0);
-            push_line(items, std::mem::take(&mut line_words), size, true, max_w, fonts);
+            push_line(
+                items,
+                std::mem::take(&mut line_words),
+                size,
+                true,
+                max_w,
+                fonts,
+            );
             line_w = word.width;
             line_size = word.run.size;
         } else {
@@ -1459,7 +1809,10 @@ fn flush_words(raw: &mut Vec<RawWord>, items: &mut Vec<Item>, max_w: f32, fonts:
 }
 
 fn is_skip_tag(name: &str) -> bool {
-    matches!(name, "script" | "style" | "head" | "title" | "meta" | "link")
+    matches!(
+        name,
+        "script" | "style" | "head" | "title" | "meta" | "link"
+    )
 }
 
 fn is_block_tag(name: &str) -> bool {
@@ -1537,7 +1890,21 @@ fn paragraph_dir_attr(attrs: &[(String, String)]) -> Option<Option<bool>> {
 fn is_void_tag(name: &str) -> bool {
     matches!(
         name,
-        "area" | "base" | "br" | "col" | "embed" | "hr" | "img" | "image" | "input" | "link" | "meta" | "param" | "source" | "track" | "wbr"
+        "area"
+            | "base"
+            | "br"
+            | "col"
+            | "embed"
+            | "hr"
+            | "img"
+            | "image"
+            | "input"
+            | "link"
+            | "meta"
+            | "param"
+            | "source"
+            | "track"
+            | "wbr"
     )
 }
 
@@ -1546,7 +1913,10 @@ fn is_void_tag(name: &str) -> bool {
 /// treating a span as a new paragraph would break the flow of its parent, so
 /// those are handled by Unicode bidi controls inside the paragraph text.
 fn scopes_direction(name: &str) -> bool {
-    matches!(name, "html" | "body" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "svg") || is_block_tag(name)
+    matches!(
+        name,
+        "html" | "body" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "svg"
+    ) || is_block_tag(name)
 }
 
 /// Parse a numeric image dimension (`width`/`height` attribute). Percentages
@@ -1563,11 +1933,20 @@ fn attr_length(attrs: &[(String, String)], name: &str) -> Option<f32> {
 /// Decorative images stay at natural size; real illustrations may grow by at
 /// most [`MAX_ILLUSTRATION_UPSCALE`]; explicit width/height attributes act as
 /// a size hint (bounded by the same limits).
-fn in_flow_image_size(pix: &Pixmap, attrs: &[(String, String)], max_w: f32, avail_h: f32) -> (f32, f32) {
+fn in_flow_image_size(
+    pix: &Pixmap,
+    attrs: &[(String, String)],
+    max_w: f32,
+    avail_h: f32,
+) -> (f32, f32) {
     let nw = pix.w.max(1) as f32;
     let nh = pix.h.max(1) as f32;
     let decorative = nw.max(nh) <= DECORATIVE_MAX_PX;
-    let max_scale = if decorative { 1.0 } else { MAX_ILLUSTRATION_UPSCALE };
+    let max_scale = if decorative {
+        1.0
+    } else {
+        MAX_ILLUSTRATION_UPSCALE
+    };
     let hint = match (attr_length(attrs, "width"), attr_length(attrs, "height")) {
         (Some(w), Some(h)) => Some((w / nw).min(h / nh)),
         (Some(w), None) => Some(w / nw),
@@ -1579,24 +1958,53 @@ fn in_flow_image_size(pix: &Pixmap, attrs: &[(String, String)], max_w: f32, avai
     (nw * scale, nh * scale)
 }
 
-fn image_for(zip: &Archive, cache: &mut HashMap<usize, Option<Arc<Pixmap>>>, entry: usize) -> Option<Arc<Pixmap>> {
+fn image_for(
+    zip: &Archive,
+    cache: &mut HashMap<usize, Option<Arc<Pixmap>>>,
+    entry: usize,
+) -> Option<Arc<Pixmap>> {
     if let Some(hit) = cache.get(&entry) {
         return hit.clone();
     }
-    let decoded = zip.read(entry).ok().and_then(|bytes| crate::decode::decode_bytes(&bytes).ok()).map(Arc::new);
+    let decoded = zip
+        .read(entry)
+        .ok()
+        .and_then(|bytes| crate::decode::decode_bytes(&bytes).ok())
+        .map(Arc::new);
     cache.insert(entry, decoded.clone());
     decoded
 }
 
-fn raster_image_chapter(zip: &Archive, images: &mut HashMap<usize, Option<Arc<Pixmap>>>, entry_idx: usize, is_cover: bool) -> Option<Chapter> {
+fn raster_image_chapter(
+    zip: &Archive,
+    images: &mut HashMap<usize, Option<Arc<Pixmap>>>,
+    entry_idx: usize,
+    is_cover: bool,
+) -> Option<Chapter> {
     let pix = image_for(zip, images, entry_idx)?;
-    let name = zip.entries.get(entry_idx).map(|e| e.name.clone()).unwrap_or_default();
+    let name = zip
+        .entries
+        .get(entry_idx)
+        .map(|e| e.name.clone())
+        .unwrap_or_default();
     let nw = pix.w.max(1) as f32;
     let nh = pix.h.max(1) as f32;
     let pad = if is_cover { 0.0 } else { SOLO_PAD };
     let scale = ((PAGE_W - 2.0 * pad) / nw).min((PAGE_H - 2.0 * pad) / nh);
-    let im = ImageItem { pix, w: nw * scale, h: nh * scale, solo: true, entry: entry_idx, canon: 0 };
-    Some(Chapter { name, items: vec![Item::Image(im)], pages: vec![ChapterPage { items: vec![0] }], is_cover })
+    let im = ImageItem {
+        pix,
+        w: nw * scale,
+        h: nh * scale,
+        solo: true,
+        entry: entry_idx,
+        canon: 0,
+    };
+    Some(Chapter {
+        name,
+        items: vec![Item::Image(im)],
+        pages: vec![ChapterPage { items: vec![0] }],
+        is_cover,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1615,7 +2023,11 @@ fn layout_chapter(
     let mut words: Vec<RawWord> = Vec::new();
     let body_size = fonts.font_size();
     let spacing = fonts.spacing();
-    let mut run = Run { size: body_size, bold: false, italic: false };
+    let mut run = Run {
+        size: body_size,
+        bold: false,
+        italic: false,
+    };
     let mut bold_depth = 0i32;
     let mut italic_depth = 0i32;
     let mut heading: Option<f32> = None;
@@ -1642,7 +2054,9 @@ fn layout_chapter(
                     let word_text: String = chunk
                         .trim_end_matches(|c: char| c.is_whitespace())
                         .chars()
-                        .filter(|c| !c.is_control() && !matches!(c, '\u{feff}' | '\u{200b}' | '\u{00ad}'))
+                        .filter(|c| {
+                            !c.is_control() && !matches!(c, '\u{feff}' | '\u{200b}' | '\u{00ad}')
+                        })
                         .collect();
                     if word_text.is_empty() {
                         continue;
@@ -1654,15 +2068,26 @@ fn layout_chapter(
                     }
                     // Words are shaped and split after their paragraph's bidi
                     // levels are known (see `flush_words`).
-                    words.push(RawWord { run: word_run, text: word_text });
+                    words.push(RawWord {
+                        run: word_run,
+                        text: word_text,
+                    });
                 }
             }
-            Tok::Start { name, attrs, self_close } => {
+            Tok::Start {
+                name,
+                attrs,
+                self_close,
+            } => {
                 if is_skip_tag(&name) {
                     continue;
                 }
                 let opens_scope = !self_close && !is_void_tag(&name);
-                let dir_change = if opens_scope && scopes_direction(&name) { paragraph_dir_attr(&attrs) } else { None };
+                let dir_change = if opens_scope && scopes_direction(&name) {
+                    paragraph_dir_attr(&attrs)
+                } else {
+                    None
+                };
                 if dir_change.is_some() {
                     // Pending words belong to the enclosing block; flush them
                     // before this child establishes its own base direction.
@@ -1705,7 +2130,14 @@ fn layout_chapter(
                                 if let Some(pix) = image_for(zip, images, entry_idx) {
                                     flush_words(&mut words, &mut items, max_w, fonts, forced_dir);
                                     let (w, h) = in_flow_image_size(&pix, &attrs, max_w, avail_h);
-                                    items.push(Item::Image(ImageItem { pix, w, h, solo: false, entry: entry_idx, canon: 0 }));
+                                    items.push(Item::Image(ImageItem {
+                                        pix,
+                                        w,
+                                        h,
+                                        solo: false,
+                                        entry: entry_idx,
+                                        canon: 0,
+                                    }));
                                 }
                             }
                         }
@@ -1784,7 +2216,15 @@ fn layout_chapter(
         // and page numbering stay stable.
         let size = body_size;
         let height = size * fonts.line_spacing();
-        items.push(Item::Line(Line { words: Vec::new(), height, baseline: height * BASELINE_RATIO, size, stretch: 0.0, visual: VisualLayout::default(), para_end: true }));
+        items.push(Item::Line(Line {
+            words: Vec::new(),
+            height,
+            baseline: height * BASELINE_RATIO,
+            size,
+            stretch: 0.0,
+            visual: VisualLayout::default(),
+            para_end: true,
+        }));
     }
 
     // Paginate using the exact slot heights the scene/search builders use.
@@ -1803,7 +2243,10 @@ fn layout_chapter(
             }
         };
         if !current.items.is_empty() && y + slot > usable + 0.001 {
-            pages.push(std::mem::replace(&mut current, ChapterPage { items: Vec::new() }));
+            pages.push(std::mem::replace(
+                &mut current,
+                ChapterPage { items: Vec::new() },
+            ));
             y = 0.0;
         }
         current.items.push(idx);
@@ -1815,7 +2258,12 @@ fn layout_chapter(
     if pages.is_empty() {
         pages.push(ChapterPage { items: Vec::new() });
     }
-    Chapter { name: base.to_string(), items, pages, is_cover }
+    Chapter {
+        name: base.to_string(),
+        items,
+        pages,
+        is_cover,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1826,10 +2274,14 @@ fn layout_chapter(
 /// are vertically centred on the page; the rest start at the top margin.
 fn page_items(chapter: &Chapter, page: usize, spacing: f32) -> Vec<(&Item, f32)> {
     let mut out = Vec::new();
-    let Some(pg) = chapter.pages.get(page) else { return out; };
+    let Some(pg) = chapter.pages.get(page) else {
+        return out;
+    };
     let mut y = MARGIN_TOP;
     for &idx in &pg.items {
-        let Some(item) = chapter.items.get(idx) else { continue; };
+        let Some(item) = chapter.items.get(idx) else {
+            continue;
+        };
         match item {
             Item::Line(line) => {
                 out.push((item, y));
@@ -1851,7 +2303,12 @@ fn page_items(chapter: &Chapter, page: usize, spacing: f32) -> Vec<(&Item, f32)>
 /// Locate one chapter item (by index in `chapter.items`) together with the
 /// same page-space top `y` that [`page_items`] gives it for rendering. Used by
 /// anchor lookup so returned boxes match scene geometry exactly.
-fn page_item_at(chapter: &Chapter, page: usize, target: usize, spacing: f32) -> Option<(&Item, f32)> {
+fn page_item_at(
+    chapter: &Chapter,
+    page: usize,
+    target: usize,
+    spacing: f32,
+) -> Option<(&Item, f32)> {
     let pg = chapter.pages.get(page)?;
     let mut y = MARGIN_TOP;
     for &idx in &pg.items {
@@ -1885,9 +2342,24 @@ fn page_item_at(chapter: &Chapter, page: usize, target: usize, spacing: f32) -> 
 /// advances plus mark offsets), scaled from font units; letter spacing is
 /// added after every glyph. Both fixed pages and Flow columns use this.
 #[allow(clippy::too_many_arguments)]
-fn emit_shaped_run(scene: &mut Scene, fonts: &Fonts, shaped: &ShapedWord, run_idx: usize, run_x: f32, size: f32, baseline: f32, ls: f32, paint: [u8; 4], clip: Rect) {
-    let Some(run) = shaped.runs.get(run_idx) else { return; };
-    let Some((face, upem)) = fonts.face_by_id(run.face) else { return; };
+fn emit_shaped_run(
+    scene: &mut Scene,
+    fonts: &Fonts,
+    shaped: &ShapedWord,
+    run_idx: usize,
+    run_x: f32,
+    size: f32,
+    baseline: f32,
+    ls: f32,
+    paint: [u8; 4],
+    clip: Rect,
+) {
+    let Some(run) = shaped.runs.get(run_idx) else {
+        return;
+    };
+    let Some((face, upem)) = fonts.face_by_id(run.face) else {
+        return;
+    };
     let upem = upem.max(1.0);
     let scale = size / upem;
     for (gi, glyph) in run.glyphs.iter().enumerate() {
@@ -1897,14 +2369,23 @@ fn emit_shaped_run(scene: &mut Scene, fonts: &Fonts, shaped: &ShapedWord, run_id
         if let Some(path) = glyph_path(face, ab_glyph::GlyphId(glyph.gid), &m) {
             let bounds = path.bounds();
             if !bounds.is_empty() {
-                scene.draws.push(Draw::Fill { path: Arc::new(path), color: paint, alpha: 1.0, clip, bounds });
+                scene.draws.push(Draw::Fill {
+                    path: Arc::new(path),
+                    color: paint,
+                    alpha: 1.0,
+                    clip,
+                    bounds,
+                });
             }
         }
     }
 }
 
 fn build_chapter_page_scene(chapter: &Chapter, page: usize, fonts: &Fonts) -> Scene {
-    let mut scene = Scene { draws: Vec::new(), images: Vec::new() };
+    let mut scene = Scene {
+        draws: Vec::new(),
+        images: Vec::new(),
+    };
     let spacing = fonts.spacing();
     let ls = fonts.letter_spacing();
     let paint: [u8; 4] = [24, 22, 20, 255];
@@ -1914,14 +2395,31 @@ fn build_chapter_page_scene(chapter: &Chapter, page: usize, fonts: &Fonts) -> Sc
             Item::Line(line) => {
                 let baseline = y + line.baseline;
                 for placed in &line.visual.runs {
-                    let Some(word) = line.words.get(placed.word as usize) else { continue; };
-                    emit_shaped_run(&mut scene, fonts, &word.shaped, placed.run as usize, placed.x, word.run.size, baseline, ls, paint, clip);
+                    let Some(word) = line.words.get(placed.word as usize) else {
+                        continue;
+                    };
+                    emit_shaped_run(
+                        &mut scene,
+                        fonts,
+                        &word.shaped,
+                        placed.run as usize,
+                        placed.x,
+                        word.run.size,
+                        baseline,
+                        ls,
+                        paint,
+                        clip,
+                    );
                 }
             }
             Item::Image(im) => {
                 let x = (PAGE_W - im.w) * 0.5;
                 let idx = scene.images.len() as u32;
-                scene.images.push(Arc::new(SceneImage { pix: im.pix.clone(), alpha: 1.0, mask: None }));
+                scene.images.push(Arc::new(SceneImage {
+                    pix: im.pix.clone(),
+                    alpha: 1.0,
+                    mask: None,
+                }));
                 let unit = Affine::translate(x, y).mul(Affine::scale(im.w, im.h));
                 scene.draws.push(Draw::Image {
                     index: idx,
@@ -1948,7 +2446,10 @@ fn glyph_path(face: &ab_glyph::FontArc, gid: ab_glyph::GlyphId, m: &Affine) -> O
         match *curve {
             ab_glyph::OutlineCurve::Line(a, b) => {
                 let pa = tp(a);
-                if cur.map(|c| (c.x - pa.x).abs() > 1e-4 || (c.y - pa.y).abs() > 1e-4).unwrap_or(true) {
+                if cur
+                    .map(|c| (c.x - pa.x).abs() > 1e-4 || (c.y - pa.y).abs() > 1e-4)
+                    .unwrap_or(true)
+                {
                     path.move_to(pa.x, pa.y);
                 }
                 let pb = tp(b);
@@ -1957,7 +2458,10 @@ fn glyph_path(face: &ab_glyph::FontArc, gid: ab_glyph::GlyphId, m: &Affine) -> O
             }
             ab_glyph::OutlineCurve::Quad(a, c, b) => {
                 let pa = tp(a);
-                if cur.map(|p| (p.x - pa.x).abs() > 1e-4 || (p.y - pa.y).abs() > 1e-4).unwrap_or(true) {
+                if cur
+                    .map(|p| (p.x - pa.x).abs() > 1e-4 || (p.y - pa.y).abs() > 1e-4)
+                    .unwrap_or(true)
+                {
                     path.move_to(pa.x, pa.y);
                 }
                 let pc = tp(c);
@@ -1967,7 +2471,10 @@ fn glyph_path(face: &ab_glyph::FontArc, gid: ab_glyph::GlyphId, m: &Affine) -> O
             }
             ab_glyph::OutlineCurve::Cubic(a, c1, c2, b) => {
                 let pa = tp(a);
-                if cur.map(|p| (p.x - pa.x).abs() > 1e-4 || (p.y - pa.y).abs() > 1e-4).unwrap_or(true) {
+                if cur
+                    .map(|p| (p.x - pa.x).abs() > 1e-4 || (p.y - pa.y).abs() > 1e-4)
+                    .unwrap_or(true)
+                {
                     path.move_to(pa.x, pa.y);
                 }
                 let p1 = tp(c1);
@@ -2136,7 +2643,12 @@ impl FlowColumn {
     fn empty() -> Self {
         Self {
             blocks: Vec::new(),
-            info: FlowColumnInfo { first_source_page: 0, last_source_page: 0, start_word: 0, end_word: 0 },
+            info: FlowColumnInfo {
+                first_source_page: 0,
+                last_source_page: 0,
+                start_word: 0,
+                end_word: 0,
+            },
         }
     }
 }
@@ -2223,8 +2735,13 @@ impl FlowLayout {
     }
 
     fn build_column_scene(&self, column: usize) -> Scene {
-        let mut scene = Scene { draws: Vec::new(), images: Vec::new() };
-        let Some(col) = self.flow_columns.get(column) else { return scene; };
+        let mut scene = Scene {
+            draws: Vec::new(),
+            images: Vec::new(),
+        };
+        let Some(col) = self.flow_columns.get(column) else {
+            return scene;
+        };
         let clip = Rect::new(0.0, 0.0, self.col_w, self.col_h);
         let ls = self.fonts.letter_spacing();
         for block in &col.blocks {
@@ -2232,13 +2749,30 @@ impl FlowLayout {
                 FlowBlockKind::Line(line) => {
                     let baseline = block.y + line.baseline;
                     for placed in &line.visual.runs {
-                        let Some(word) = line.words.get(placed.word as usize) else { continue; };
-                        emit_shaped_run(&mut scene, &self.fonts, &word.shaped, placed.run as usize, placed.x, word.run.size, baseline, ls, FLOW_PAINT, clip);
+                        let Some(word) = line.words.get(placed.word as usize) else {
+                            continue;
+                        };
+                        emit_shaped_run(
+                            &mut scene,
+                            &self.fonts,
+                            &word.shaped,
+                            placed.run as usize,
+                            placed.x,
+                            word.run.size,
+                            baseline,
+                            ls,
+                            FLOW_PAINT,
+                            clip,
+                        );
                     }
                 }
                 FlowBlockKind::Image(im) => {
                     let idx = scene.images.len() as u32;
-                    scene.images.push(Arc::new(SceneImage { pix: im.pix.clone(), alpha: 1.0, mask: None }));
+                    scene.images.push(Arc::new(SceneImage {
+                        pix: im.pix.clone(),
+                        alpha: 1.0,
+                        mask: None,
+                    }));
                     let unit = Affine::translate(im.x, block.y).mul(Affine::scale(im.w, im.h));
                     scene.draws.push(Draw::Image {
                         index: idx,
@@ -2261,11 +2795,17 @@ impl FlowLayout {
         }
         let mut target_col = column;
         if self.flow_columns[target_col].blocks.is_empty() {
-            target_col = (0..target_col).rev().find(|&ci| !self.flow_columns[ci].blocks.is_empty())?;
+            target_col = (0..target_col)
+                .rev()
+                .find(|&ci| !self.flow_columns[ci].blocks.is_empty())?;
             return Some((target_col, 0));
         }
         // NaN and negative offsets behave like the top of the column.
-        let y = if y_units.is_nan() || y_units < 0.0 { 0.0 } else { y_units };
+        let y = if y_units.is_nan() || y_units < 0.0 {
+            0.0
+        } else {
+            y_units
+        };
         let blocks = &self.flow_columns[target_col].blocks;
         // Blocks are ordered top-to-bottom and never overlap: the first one
         // whose bottom lies below `y` is the block intersecting `y` or the
@@ -2347,11 +2887,21 @@ impl FlowLayout {
     /// returns `None`.
     pub fn locate_word(&self, word: u32) -> Option<FlowPos> {
         if self.total_words == 0 || self.line_locs.is_empty() {
-            return self.flow_columns.iter().enumerate().find_map(|(ci, col)| col.blocks.first().map(|b| b.pos(ci)));
+            return self
+                .flow_columns
+                .iter()
+                .enumerate()
+                .find_map(|(ci, col)| col.blocks.first().map(|b| b.pos(ci)));
         }
         let target = word.min(self.total_words - 1);
-        let loc = *self.line_locs.get(self.line_locs.partition_point(|l| l.word_end <= target))?;
-        let block = self.flow_columns.get(loc.column as usize)?.blocks.get(loc.block as usize)?;
+        let loc = *self
+            .line_locs
+            .get(self.line_locs.partition_point(|l| l.word_end <= target))?;
+        let block = self
+            .flow_columns
+            .get(loc.column as usize)?
+            .blocks
+            .get(loc.block as usize)?;
         Some(block.pos(loc.column as usize))
     }
 
@@ -2362,13 +2912,17 @@ impl FlowLayout {
     /// page 0 resolves to its image block. Returns `None` for a blank flow.
     pub fn locate_page(&self, page: usize) -> Option<FlowPos> {
         // Source pages are non-decreasing across columns and blocks.
-        let first_col = self.flow_columns.partition_point(|col| col.info.last_source_page < page);
+        let first_col = self
+            .flow_columns
+            .partition_point(|col| col.info.last_source_page < page);
         for ci in first_col..self.flow_columns.len() {
             let col = &self.flow_columns[ci];
             if col.blocks.is_empty() {
                 continue;
             }
-            let bi = col.blocks.partition_point(|b| (b.source_page as usize) < page);
+            let bi = col
+                .blocks
+                .partition_point(|b| (b.source_page as usize) < page);
             if let Some(block) = col.blocks.get(bi) {
                 return Some(block.pos(ci));
             }
@@ -2384,19 +2938,29 @@ impl FlowLayout {
     /// Laid-out logical word pieces in one Flow column (column-local units),
     /// in logical reading order with visual boxes and line identifiers.
     pub fn text_boxes(&self, column: usize) -> Vec<EpubTextBox> {
-        let Some(col) = self.flow_columns.get(column) else { return Vec::new() };
+        let Some(col) = self.flow_columns.get(column) else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         for (block_no, block) in col.blocks.iter().enumerate() {
-            let FlowBlockKind::Line(line) = &block.kind else { continue };
+            let FlowBlockKind::Line(line) = &block.kind else {
+                continue;
+            };
             if line.words.is_empty() {
                 continue;
             }
-            let size = line.words.iter().fold(0.0f32, |m, w| m.max(w.run.size)).max(0.01);
+            let size = line
+                .words
+                .iter()
+                .fold(0.0f32, |m, w| m.max(w.run.size))
+                .max(0.01);
             let baseline = block.y + line.baseline;
             let top = (baseline - size * 0.95).clamp(0.0, self.col_h);
             let bottom = (baseline + size * 0.25).clamp(0.0, self.col_h).max(top);
             for (wi, word) in line.words.iter().enumerate() {
-                let Some((x0, x1)) = line.visual.word_box(wi) else { continue };
+                let Some((x0, x1)) = line.visual.word_box(wi) else {
+                    continue;
+                };
                 let chars = word.text.chars().count() as u32;
                 if chars == 0 {
                     continue;
@@ -2417,7 +2981,11 @@ impl FlowLayout {
 
     /// Merged column-local highlight rectangles for a semantic canonical
     /// range in this Flow column. Empty when the range is not laid out here.
-    pub fn range_rects(&self, column: usize, range: &crate::annotations::EpubHighlightRange) -> Vec<[f32; 4]> {
+    pub fn range_rects(
+        &self,
+        column: usize,
+        range: &crate::annotations::EpubHighlightRange,
+    ) -> Vec<[f32; 4]> {
         if !range.is_valid() {
             return Vec::new();
         }
@@ -2433,20 +3001,29 @@ impl FlowLayout {
 
 /// Whether any character of a laid-out word piece falls inside the half-open
 /// semantic range. Positions are `(canonical word ordinal, scalar offset)`.
-fn piece_in_range(canon: u32, offset: u32, chars: u32, range: &crate::annotations::EpubHighlightRange) -> bool {
+fn piece_in_range(
+    canon: u32,
+    offset: u32,
+    chars: u32,
+    range: &crate::annotations::EpubHighlightRange,
+) -> bool {
     if chars == 0 {
         return false;
     }
     let piece_start = (canon, offset);
     let piece_end = (canon, offset.saturating_add(chars));
-    piece_start < (range.end_word, range.end_offset) && piece_end > (range.start_word, range.start_offset)
+    piece_start < (range.end_word, range.end_offset)
+        && piece_end > (range.start_word, range.start_offset)
 }
 
 /// Select boxes intersecting `range` and merge adjacent visual words on each
 /// line into clean continuous wash rectangles. Bidi-reordered lines can put
 /// selected words in separate visual islands; only genuinely close intervals
 /// are joined so unselected words between them are never highlighted.
-fn merge_range_boxes(boxes: &[EpubTextBox], range: &crate::annotations::EpubHighlightRange) -> Vec<[f32; 4]> {
+fn merge_range_boxes(
+    boxes: &[EpubTextBox],
+    range: &crate::annotations::EpubHighlightRange,
+) -> Vec<[f32; 4]> {
     let mut chosen: Vec<&EpubTextBox> = boxes
         .iter()
         .filter(|b| piece_in_range(b.canon, b.offset, b.chars, range))
@@ -2457,8 +3034,16 @@ fn merge_range_boxes(boxes: &[EpubTextBox], range: &crate::annotations::EpubHigh
     chosen.sort_by(|a, b| {
         a.line
             .cmp(&b.line)
-            .then(a.rect[0].partial_cmp(&b.rect[0]).unwrap_or(std::cmp::Ordering::Equal))
-            .then(a.rect[2].partial_cmp(&b.rect[2]).unwrap_or(std::cmp::Ordering::Equal))
+            .then(
+                a.rect[0]
+                    .partial_cmp(&b.rect[0])
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
+            .then(
+                a.rect[2]
+                    .partial_cmp(&b.rect[2])
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
     });
     let mut out: Vec<[f32; 4]> = Vec::new();
     let mut current_line: Option<u32> = None;
@@ -2559,20 +3144,37 @@ impl<'a> FlowBuilder<'a> {
     }
 
     fn current_column_has_content(&self) -> bool {
-        self.flow_columns.last().map(|c| !c.blocks.is_empty()).unwrap_or(false)
+        self.flow_columns
+            .last()
+            .map(|c| !c.blocks.is_empty())
+            .unwrap_or(false)
     }
 
     /// Feed one original fixed-page word (already measured with `fonts`),
     /// carrying its canonical source word ordinal and starting character offset.
     #[allow(clippy::too_many_arguments)]
-    fn feed_word(&mut self, run: Run, text: &str, width: f32, cont: bool, canon: u32, offset: u32, source_page: u32, shaped: Arc<ShapedWord>) {
+    fn feed_word(
+        &mut self,
+        run: Run,
+        text: &str,
+        width: f32,
+        cont: bool,
+        canon: u32,
+        offset: u32,
+        source_page: u32,
+        shaped: Arc<ShapedWord>,
+    ) {
         if text.is_empty() {
             return;
         }
         let token = FlowWord {
             run,
             text: text.into(),
-            width: if width.is_finite() { width.max(0.0) } else { 0.0 },
+            width: if width.is_finite() {
+                width.max(0.0)
+            } else {
+                0.0
+            },
             cont,
             source_page,
             canon,
@@ -2613,7 +3215,16 @@ impl<'a> FlowBuilder<'a> {
     fn feed_long_token(&mut self, token: FlowWord) {
         // An over-wide token cannot share a line with anything before it.
         self.finish_line(false);
-        let FlowWord { run, text, cont, source_page, canon, offset, shaped, .. } = token;
+        let FlowWord {
+            run,
+            text,
+            cont,
+            source_page,
+            canon,
+            offset,
+            shaped,
+            ..
+        } = token;
         let chars: Vec<char> = text.chars().collect();
         let total = chars.len();
         let mut start = 0usize;
@@ -2622,7 +3233,9 @@ impl<'a> FlowBuilder<'a> {
         while start < total {
             // Largest slice that fits the column, re-shaped from the word's
             // resolved bidi levels so joins/ligatures stay correct per line.
-            let (mut end, mut piece, mut piece_w) = self.fonts.longest_fitting_slice(&run, &shaped, &text, start, self.col_w);
+            let (mut end, mut piece, mut piece_w) = self
+                .fonts
+                .longest_fitting_slice(&run, &shaped, &text, start, self.col_w);
             end = end.max(start + 1).min(total);
             if piece_w > self.col_w + FLOW_FIT_EPS && end > start + 1 {
                 // Shaping context can change a slice's width slightly; back off
@@ -2678,7 +3291,11 @@ impl<'a> FlowBuilder<'a> {
         let size = max_size.max(1.0);
         let mut height = size * line_spacing;
         if !height.is_finite() || height > self.col_h {
-            let factor = if height.is_finite() && height > 0.0 { self.col_h / height } else { 0.0 };
+            let factor = if height.is_finite() && height > 0.0 {
+                self.col_h / height
+            } else {
+                0.0
+            };
             for word in &mut words {
                 let shrunk = (word.run.size * factor * (1.0 - 1e-4)).max(0.01);
                 if shrunk.is_finite() && shrunk > 0.0 {
@@ -2687,7 +3304,10 @@ impl<'a> FlowBuilder<'a> {
                     word.width = if w.is_finite() { w.max(0.0) } else { 0.0 };
                 }
             }
-            let shrunk_size = words.iter().fold(0.0f32, |m, w| m.max(w.run.size)).max(0.01);
+            let shrunk_size = words
+                .iter()
+                .fold(0.0f32, |m, w| m.max(w.run.size))
+                .max(0.01);
             height = shrunk_size * line_spacing;
             if !height.is_finite() || height > self.col_h {
                 height = self.col_h;
@@ -2719,7 +3339,11 @@ impl<'a> FlowBuilder<'a> {
                 word: word_start,
                 word_end,
                 source_page,
-                kind: FlowBlockKind::Line(FlowLine { words, baseline, visual }),
+                kind: FlowBlockKind::Line(FlowLine {
+                    words,
+                    baseline,
+                    visual,
+                }),
             });
         }
         self.y = y + height + if paragraph_end { self.spacing } else { 0.0 };
@@ -2732,7 +3356,11 @@ impl<'a> FlowBuilder<'a> {
         let nw = pix.w.max(1) as f32;
         let nh = pix.h.max(1) as f32;
         let decorative = nw.max(nh) <= DECORATIVE_MAX_PX;
-        let max_scale = if decorative { 1.0 } else { MAX_ILLUSTRATION_UPSCALE };
+        let max_scale = if decorative {
+            1.0
+        } else {
+            MAX_ILLUSTRATION_UPSCALE
+        };
         let mut scale = max_scale.min(self.col_w / nw).min(self.col_h / nh);
         if !scale.is_finite() || scale <= 0.0 {
             scale = 1.0;
@@ -2753,7 +3381,13 @@ impl<'a> FlowBuilder<'a> {
                 word,
                 word_end: word,
                 source_page,
-                kind: FlowBlockKind::Image(FlowImage { pix: pix.clone(), x, w, h, canon }),
+                kind: FlowBlockKind::Image(FlowImage {
+                    pix: pix.clone(),
+                    x,
+                    w,
+                    h,
+                    canon,
+                }),
             });
         }
         // Same breathing room the fixed pagination reserves for an inline image.
@@ -2778,7 +3412,11 @@ impl<'a> FlowBuilder<'a> {
                         match &block.kind {
                             FlowBlockKind::Line(line) => {
                                 if bi <= u32::MAX as usize {
-                                    line_locs.push(FlowLineLoc { column: ci as u32, block: bi as u32, word_end: block.word_end });
+                                    line_locs.push(FlowLineLoc {
+                                        column: ci as u32,
+                                        block: bi as u32,
+                                        word_end: block.word_end,
+                                    });
                                 }
                                 for word in &line.words {
                                     word_locs.push(FlowWordLoc {
@@ -2794,7 +3432,10 @@ impl<'a> FlowBuilder<'a> {
                                 if slot >= image_locs.len() {
                                     image_locs.resize(slot + 1, None);
                                 }
-                                image_locs[slot] = Some(FlowBlockRef { column: ci, block: bi });
+                                image_locs[slot] = Some(FlowBlockRef {
+                                    column: ci,
+                                    block: bi,
+                                });
                             }
                         }
                     }
@@ -2851,16 +3492,33 @@ impl PageSearch {
         } else {
             fold_with_map(&text)
         };
-        Self { text, folded, map, spans }
+        Self {
+            text,
+            folded,
+            map,
+            spans,
+        }
     }
 
     fn orig_range(&self, fs: usize, fe: usize) -> (usize, usize) {
         if self.map.is_empty() {
             return (fs.min(self.text.len()), fe.min(self.text.len()));
         }
-        let os = self.map.get(fs).copied().map(|v| v as usize).unwrap_or(self.text.len()).min(self.text.len());
+        let os = self
+            .map
+            .get(fs)
+            .copied()
+            .map(|v| v as usize)
+            .unwrap_or(self.text.len())
+            .min(self.text.len());
         let last_start = fe.saturating_sub(1);
-        let last = self.map.get(last_start).copied().map(|v| v as usize).unwrap_or(os).min(self.text.len());
+        let last = self
+            .map
+            .get(last_start)
+            .copied()
+            .map(|v| v as usize)
+            .unwrap_or(os)
+            .min(self.text.len());
         let oe = self
             .text
             .get(last..)
@@ -2900,13 +3558,21 @@ struct Tokenizer<'a> {
 
 enum Tok {
     Text(String),
-    Start { name: String, attrs: Vec<(String, String)>, self_close: bool },
+    Start {
+        name: String,
+        attrs: Vec<(String, String)>,
+        self_close: bool,
+    },
     End(String),
 }
 
 impl<'a> Tokenizer<'a> {
     fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0, skip_until: None }
+        Self {
+            data,
+            pos: 0,
+            skip_until: None,
+        }
     }
 
     fn next(&mut self) -> Option<Tok> {
@@ -2921,8 +3587,12 @@ impl<'a> Tokenizer<'a> {
                 continue;
             }
             match tok {
-                Tok::Start { ref name, self_close, .. }
-                    if !self_close && matches!(name.as_str(), "script" | "style" | "head" | "title") =>
+                Tok::Start {
+                    ref name,
+                    self_close,
+                    ..
+                } if !self_close
+                    && matches!(name.as_str(), "script" | "style" | "head" | "title") =>
                 {
                     self.skip_until = Some(name.clone());
                     continue;
@@ -2946,7 +3616,10 @@ impl<'a> Tokenizer<'a> {
             }
             if self.data[self.pos..].starts_with(b"<!--") {
                 let from = self.pos + 4;
-                self.pos = match find_bytes(self.data, from, b"-->") { Some(e) => e + 3, None => self.data.len() };
+                self.pos = match find_bytes(self.data, from, b"-->") {
+                    Some(e) => e + 3,
+                    None => self.data.len(),
+                };
                 continue;
             }
             if self.data[self.pos..].starts_with(b"<![CDATA[") {
@@ -2961,7 +3634,10 @@ impl<'a> Tokenizer<'a> {
             }
             if self.data[self.pos..].starts_with(b"<?") {
                 let from = self.pos + 2;
-                self.pos = match find_bytes(self.data, from, b"?>") { Some(e) => e + 2, None => self.data.len() };
+                self.pos = match find_bytes(self.data, from, b"?>") {
+                    Some(e) => e + 2,
+                    None => self.data.len(),
+                };
                 continue;
             }
             // Scan to the closing '>' while honouring quoted attribute values.
@@ -3004,20 +3680,30 @@ impl<'a> Tokenizer<'a> {
                 continue;
             }
             let attrs = tag_attrs(body);
-            return Some(Tok::Start { name: local_name(&full).to_string(), attrs, self_close });
+            return Some(Tok::Start {
+                name: local_name(&full).to_string(),
+                attrs,
+                self_close,
+            });
         }
     }
 }
 
 fn find_byte(data: &[u8], from: usize, byte: u8) -> Option<usize> {
-    data.get(from..)?.iter().position(|&b| b == byte).map(|p| from + p)
+    data.get(from..)?
+        .iter()
+        .position(|&b| b == byte)
+        .map(|p| from + p)
 }
 
 fn find_bytes(data: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || from >= data.len() {
         return None;
     }
-    data[from..].windows(needle.len()).position(|w| w == needle).map(|p| from + p)
+    data[from..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|p| from + p)
 }
 
 fn local_name(name: &str) -> &str {
@@ -3025,7 +3711,9 @@ fn local_name(name: &str) -> &str {
 }
 
 fn tag_name(raw: &str) -> &str {
-    raw.split(|c: char| c.is_whitespace() || c == '/' || c == '>').next().unwrap_or("")
+    raw.split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+        .next()
+        .unwrap_or("")
 }
 
 fn tag_attrs(raw: &str) -> Vec<(String, String)> {
@@ -3041,7 +3729,11 @@ fn tag_attrs(raw: &str) -> Vec<(String, String)> {
             i += 1;
         }
         let start = i;
-        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'/' {
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'/'
+        {
             i += 1;
         }
         if start == i {
@@ -3081,7 +3773,10 @@ fn tag_attrs(raw: &str) -> Vec<(String, String)> {
 
 /// Exact attribute lookup (attribute names are stored lowercased).
 fn xml_attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
-    attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    attrs
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
 }
 
 /// Attribute lookup ignoring a namespace prefix (`xlink:href` -> `href`).
@@ -3167,7 +3862,9 @@ fn decode_entities(text: &str) -> String {
             "shy" => Some('\u{00AD}'),
             other => {
                 if let Some(num) = other.strip_prefix('#') {
-                    let code = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
+                    let code = if let Some(hex) =
+                        num.strip_prefix('x').or_else(|| num.strip_prefix('X'))
+                    {
                         u32::from_str_radix(hex, 16).ok()
                     } else {
                         num.parse::<u32>().ok()
@@ -3284,7 +3981,11 @@ impl ZipIndex {
             }
         }
         // Unique-basename fallback for books whose relative paths are off.
-        let want = decoded.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+        let want = decoded
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
         if want.is_empty() {
             return None;
         }
@@ -3314,7 +4015,22 @@ fn extension_lower(name: &str) -> String {
 fn is_raster_ext(name: &str) -> bool {
     matches!(
         extension_lower(name).as_str(),
-        "jpg" | "jpeg" | "jpe" | "jfif" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "ico" | "tga" | "pnm" | "ppm" | "pgm" | "pbm"
+        "jpg"
+            | "jpeg"
+            | "jpe"
+            | "jfif"
+            | "png"
+            | "gif"
+            | "webp"
+            | "bmp"
+            | "tif"
+            | "tiff"
+            | "ico"
+            | "tga"
+            | "pnm"
+            | "ppm"
+            | "pgm"
+            | "pbm"
     )
 }
 
@@ -3356,18 +4072,26 @@ fn scan_start_tags(xml: &str, mut f: impl FnMut(&str, &[(String, String)], usize
     let bytes = xml.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
-        let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else { break; };
+        let Some(rel) = bytes[i..].iter().position(|&b| b == b'<') else {
+            break;
+        };
         let p = i + rel;
         if bytes[p..].starts_with(b"<!--") {
-            i = find_bytes(bytes, p + 4, b"-->").map(|e| e + 3).unwrap_or(bytes.len());
+            i = find_bytes(bytes, p + 4, b"-->")
+                .map(|e| e + 3)
+                .unwrap_or(bytes.len());
             continue;
         }
         if bytes[p..].starts_with(b"<![CDATA[") {
-            i = find_bytes(bytes, p + 9, b"]]>").map(|e| e + 3).unwrap_or(bytes.len());
+            i = find_bytes(bytes, p + 9, b"]]>")
+                .map(|e| e + 3)
+                .unwrap_or(bytes.len());
             continue;
         }
         if bytes[p..].starts_with(b"<?") {
-            i = find_bytes(bytes, p + 2, b"?>").map(|e| e + 2).unwrap_or(bytes.len());
+            i = find_bytes(bytes, p + 2, b"?>")
+                .map(|e| e + 2)
+                .unwrap_or(bytes.len());
             continue;
         }
         let mut j = p + 1;
@@ -3391,7 +4115,11 @@ fn scan_start_tags(xml: &str, mut f: impl FnMut(&str, &[(String, String)], usize
         let raw = &xml[p + 1..j];
         i = j + 1;
         let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('!') || trimmed.starts_with('?') || trimmed.starts_with('/') {
+        if trimmed.is_empty()
+            || trimmed.starts_with('!')
+            || trimmed.starts_with('?')
+            || trimmed.starts_with('/')
+        {
             continue;
         }
         let self_close = trimmed.ends_with('/');
@@ -3466,15 +4194,23 @@ fn extract_tag_texts(xml: &str, tag: &str) -> Vec<String> {
         let close_pat = format!("</{}", name);
         let mut search_from = body_start;
         let close_start = loop {
-            let Some(rel) = lower[search_from..].find(&close_pat) else { break None; };
+            let Some(rel) = lower[search_from..].find(&close_pat) else {
+                break None;
+            };
             let pos = search_from + rel;
-            let after = lower.as_bytes().get(pos + close_pat.len()).copied().unwrap_or(b'>');
+            let after = lower
+                .as_bytes()
+                .get(pos + close_pat.len())
+                .copied()
+                .unwrap_or(b'>');
             if after == b'>' || after.is_ascii_whitespace() {
                 break Some(pos);
             }
             search_from = pos + 2;
         };
-        let Some(close_start) = close_start else { continue; };
+        let Some(close_start) = close_start else {
+            continue;
+        };
         if close_start < body_start {
             continue;
         }
@@ -3501,15 +4237,27 @@ struct RawToc {
 
 /// Locate and parse the book's navigation document. Prefers the EPUB3 nav
 /// document when it yields entries, otherwise the EPUB2 NCX.
-fn parse_toc_source(zip: &Archive, index: &ZipIndex, opf_path: &str, manifest: &[ManifestItem], spine_toc: Option<&str>) -> (Vec<RawToc>, String) {
+fn parse_toc_source(
+    zip: &Archive,
+    index: &ZipIndex,
+    opf_path: &str,
+    manifest: &[ManifestItem],
+    spine_toc: Option<&str>,
+) -> (Vec<RawToc>, String) {
     // EPUB3 navigation document: `properties="nav"` (or an id/href fallback).
     let nav_item = manifest
         .iter()
-        .find(|m| m.properties.split_whitespace().any(|p| p.eq_ignore_ascii_case("nav")))
+        .find(|m| {
+            m.properties
+                .split_whitespace()
+                .any(|p| p.eq_ignore_ascii_case("nav"))
+        })
         .or_else(|| {
-            manifest
-                .iter()
-                .find(|m| m.media_type.contains("html") && (m.id.eq_ignore_ascii_case("nav") || m.href.to_ascii_lowercase().contains("nav")))
+            manifest.iter().find(|m| {
+                m.media_type.contains("html")
+                    && (m.id.eq_ignore_ascii_case("nav")
+                        || m.href.to_ascii_lowercase().contains("nav"))
+            })
         });
     let mut nav_entries: Vec<RawToc> = Vec::new();
     let mut nav_path = String::new();
@@ -3528,8 +4276,16 @@ fn parse_toc_source(zip: &Archive, index: &ZipIndex, opf_path: &str, manifest: &
     // EPUB2 NCX: selected by `<spine toc="...">`, NCX media type, id or name.
     let ncx_item = spine_toc
         .and_then(|id| manifest.iter().find(|m| m.id == id))
-        .or_else(|| manifest.iter().find(|m| m.media_type == "application/x-dtbncx+xml"))
-        .or_else(|| manifest.iter().find(|m| m.id.eq_ignore_ascii_case("ncx") || extension_lower(&m.href) == "ncx"));
+        .or_else(|| {
+            manifest
+                .iter()
+                .find(|m| m.media_type == "application/x-dtbncx+xml")
+        })
+        .or_else(|| {
+            manifest
+                .iter()
+                .find(|m| m.id.eq_ignore_ascii_case("ncx") || extension_lower(&m.href) == "ncx")
+        });
     if let Some(m) = ncx_item {
         let path = resolve_href(opf_path, &m.href);
         if let Some(e) = index.find(&path) {
@@ -3562,14 +4318,25 @@ fn parse_ncx_entries(data: &[u8]) -> Vec<RawToc> {
                 "navpoint" if in_map => {
                     let depth = stack.len();
                     let slot = out.len();
-                    out.push(RawToc { title: String::new(), href: None, depth });
-                    stack.push(Pending { depth, title: String::new(), href: None, slot });
+                    out.push(RawToc {
+                        title: String::new(),
+                        href: None,
+                        depth,
+                    });
+                    stack.push(Pending {
+                        depth,
+                        title: String::new(),
+                        href: None,
+                        slot,
+                    });
                 }
                 "text" => in_text = in_map && !stack.is_empty(),
                 "content" if in_map => {
                     if let Some(p) = stack.last_mut() {
                         if p.href.is_none() {
-                            p.href = attr_local(&attrs, "src").or_else(|| attr_local(&attrs, "href")).map(str::to_string);
+                            p.href = attr_local(&attrs, "src")
+                                .or_else(|| attr_local(&attrs, "href"))
+                                .map(str::to_string);
                         }
                     }
                 }
@@ -3590,7 +4357,11 @@ fn parse_ncx_entries(data: &[u8]) -> Vec<RawToc> {
                 "navpoint" => {
                     if let Some(p) = stack.pop() {
                         if let Some(slot) = out.get_mut(p.slot) {
-                            *slot = RawToc { title: collapse_whitespace(&p.title), href: p.href, depth: p.depth };
+                            *slot = RawToc {
+                                title: collapse_whitespace(&p.title),
+                                href: p.href,
+                                depth: p.depth,
+                            };
                         }
                     }
                 }
@@ -3624,9 +4395,18 @@ fn parse_nav_entries(data: &[u8]) -> Vec<RawToc> {
                     ol_depth = 0;
                     link = None;
                     nav_entries = Vec::new();
-                    let ty_toc = attr_local(&attrs, "type").map(|v| v.split_whitespace().any(|t| t.eq_ignore_ascii_case("toc"))).unwrap_or(false);
-                    let role_toc = attr_local(&attrs, "role").map(|v| v.split_whitespace().any(|t| t.eq_ignore_ascii_case("doc-toc"))).unwrap_or(false);
-                    let id_toc = xml_attr(&attrs, "id").map(|v| v.eq_ignore_ascii_case("toc")).unwrap_or(false);
+                    let ty_toc = attr_local(&attrs, "type")
+                        .map(|v| v.split_whitespace().any(|t| t.eq_ignore_ascii_case("toc")))
+                        .unwrap_or(false);
+                    let role_toc = attr_local(&attrs, "role")
+                        .map(|v| {
+                            v.split_whitespace()
+                                .any(|t| t.eq_ignore_ascii_case("doc-toc"))
+                        })
+                        .unwrap_or(false);
+                    let id_toc = xml_attr(&attrs, "id")
+                        .map(|v| v.eq_ignore_ascii_case("toc"))
+                        .unwrap_or(false);
                     nav_marked = ty_toc || role_toc || id_toc;
                 }
                 "ol" if in_nav => ol_depth += 1,
@@ -3648,7 +4428,11 @@ fn parse_nav_entries(data: &[u8]) -> Vec<RawToc> {
                 "a" => {
                     if let Some(l) = link.take() {
                         if in_nav {
-                            nav_entries.push(RawToc { title: collapse_whitespace(&l.title), href: l.href, depth: l.depth });
+                            nav_entries.push(RawToc {
+                                title: collapse_whitespace(&l.title),
+                                href: l.href,
+                                depth: l.depth,
+                            });
                         }
                     }
                 }
@@ -3665,10 +4449,17 @@ fn parse_nav_entries(data: &[u8]) -> Vec<RawToc> {
     if in_nav && !nav_entries.is_empty() {
         groups.push((nav_marked, nav_entries));
     }
-    if let Some((_, entries)) = groups.iter().find(|(marked, entries)| *marked && !entries.is_empty()) {
+    if let Some((_, entries)) = groups
+        .iter()
+        .find(|(marked, entries)| *marked && !entries.is_empty())
+    {
         return entries.clone();
     }
-    groups.into_iter().find(|(_, entries)| !entries.is_empty()).map(|(_, entries)| entries).unwrap_or_default()
+    groups
+        .into_iter()
+        .find(|(_, entries)| !entries.is_empty())
+        .map(|(_, entries)| entries)
+        .unwrap_or_default()
 }
 
 fn fallback_toc_title(href: &str) -> String {
@@ -3676,7 +4467,11 @@ fn fallback_toc_title(href: &str) -> String {
     let path = path.split('?').next().unwrap_or(path);
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let decoded = percent_decode(name);
-    if decoded.is_empty() { "Untitled".to_string() } else { decoded }
+    if decoded.is_empty() {
+        "Untitled".to_string()
+    } else {
+        decoded
+    }
 }
 
 fn build_toc(
@@ -3693,22 +4488,42 @@ fn build_toc(
         return out;
     }
     for r in raw {
-        let Some(href) = r.href.as_deref().map(str::trim).filter(|h| !h.is_empty()) else { continue; };
+        let Some(href) = r.href.as_deref().map(str::trim).filter(|h| !h.is_empty()) else {
+            continue;
+        };
         let lower = href.to_ascii_lowercase();
-        if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") || lower.starts_with("javascript:") {
+        if lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("mailto:")
+            || lower.starts_with("javascript:")
+        {
             continue;
         }
-        let mut target = if doc_path.is_empty() { None } else { index.find(&resolve_href(doc_path, href)) };
+        let mut target = if doc_path.is_empty() {
+            None
+        } else {
+            index.find(&resolve_href(doc_path, href))
+        };
         if target.is_none() {
             target = index.find(&resolve_href(opf_path, href));
         }
-        let Some(entry) = target else { continue; };
-        let Some(&ch) = chapter_by_entry.get(&entry) else { continue; };
-        let Some(&page) = first_page.get(ch) else { continue; };
+        let Some(entry) = target else {
+            continue;
+        };
+        let Some(&ch) = chapter_by_entry.get(&entry) else {
+            continue;
+        };
+        let Some(&page) = first_page.get(ch) else {
+            continue;
+        };
         if page == usize::MAX {
             continue;
         }
-        let title = if r.title.trim().is_empty() { fallback_toc_title(href) } else { r.title.trim().to_string() };
+        let title = if r.title.trim().is_empty() {
+            fallback_toc_title(href)
+        } else {
+            r.title.trim().to_string()
+        };
         out.push(TocEntry::new(title, page.min(page_count - 1), r.depth));
     }
     out
@@ -3730,7 +4545,11 @@ mod tests {
     }
 
     fn count_fills(scene: &Scene) -> usize {
-        scene.draws.iter().filter(|d| matches!(d, Draw::Fill { .. })).count()
+        scene
+            .draws
+            .iter()
+            .filter(|d| matches!(d, Draw::Fill { .. }))
+            .count()
     }
 
     #[test]
@@ -3744,7 +4563,10 @@ mod tests {
         assert_eq!(style.letter_spacing, 0.0);
         assert_eq!(style.paragraph_spacing, 4.0);
         for face in [&style.body, &style.bold, &style.italic, &style.bold_italic] {
-            assert!(face.units_per_em().unwrap_or(0.0) > 0.0, "default faces are usable");
+            assert!(
+                face.units_per_em().unwrap_or(0.0) > 0.0,
+                "default faces are usable"
+            );
         }
         assert!(PAGE_W == 1000.0 && PAGE_H == 1400.0);
     }
@@ -3766,7 +4588,11 @@ mod tests {
         for &byte in data {
             crc ^= byte as u32;
             for _ in 0..8 {
-                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
             }
         }
         !crc
@@ -3830,7 +4656,8 @@ mod tests {
     }
 
     fn write_temp_epub(tag: &str, entries: &[(&str, Vec<u8>)]) -> TempEpub {
-        let path = std::env::temp_dir().join(format!("ketab-epub-test-{tag}-{}.epub", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("ketab-epub-test-{tag}-{}.epub", std::process::id()));
         std::fs::write(&path, stored_zip(entries)).expect("write temp epub");
         TempEpub { path }
     }
@@ -3842,7 +4669,8 @@ mod tests {
         }
         let mut out = Vec::new();
         let encoder = image::codecs::png::PngEncoder::new(&mut out);
-        image::ImageEncoder::write_image(encoder, &rgba, w, h, image::ExtendedColorType::Rgba8).expect("encode PNG");
+        image::ImageEncoder::write_image(encoder, &rgba, w, h, image::ExtendedColorType::Rgba8)
+            .expect("encode PNG");
         out
     }
 
@@ -3897,32 +4725,66 @@ mod tests {
 
         let toc = epub.toc();
         assert_eq!(toc.len(), 3, "toc entries: {toc:?}");
-        assert_eq!((toc[0].title.as_str(), toc[0].page, toc[0].depth), ("One & Only", 0, 0));
-        assert_eq!((toc[1].title.as_str(), toc[1].page, toc[1].depth), ("Sub section", 0, 1));
-        assert_eq!((toc[2].title.as_str(), toc[2].page, toc[2].depth), ("ch2.xhtml", 1, 0), "missing link text falls back to the chapter base name");
+        assert_eq!(
+            (toc[0].title.as_str(), toc[0].page, toc[0].depth),
+            ("One & Only", 0, 0)
+        );
+        assert_eq!(
+            (toc[1].title.as_str(), toc[1].page, toc[1].depth),
+            ("Sub section", 0, 1)
+        );
+        assert_eq!(
+            (toc[2].title.as_str(), toc[2].page, toc[2].depth),
+            ("ch2.xhtml", 1, 0),
+            "missing link text falls back to the chapter base name"
+        );
         assert_eq!(epub.page_count(), 2);
 
         let scene = epub.scene(0).expect("chapter 1 scene");
         let imgs = image_bounds(&scene);
-        assert_eq!(imgs.len(), 1, "the missing image is skipped, the real one drawn");
-        assert!((imgs[0].width() - 30.0).abs() < 0.01 && (imgs[0].height() - 50.0).abs() < 0.01, "width hint with aspect: {:?}", imgs[0]);
+        assert_eq!(
+            imgs.len(),
+            1,
+            "the missing image is skipped, the real one drawn"
+        );
+        assert!(
+            (imgs[0].width() - 30.0).abs() < 0.01 && (imgs[0].height() - 50.0).abs() < 0.01,
+            "width hint with aspect: {:?}",
+            imgs[0]
+        );
         assert!(count_fills(&scene) > 30, "text is drawn around the images");
         let hits = epub.search("bold and italic");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].page, 0);
         assert_eq!(hits[0].rects.len(), 3, "three words highlighted");
-        assert!(hits[0].preview.contains("bold and italic"), "preview: {:?}", hits[0].preview);
+        assert!(
+            hits[0].preview.contains("bold and italic"),
+            "preview: {:?}",
+            hits[0].preview
+        );
         assert_eq!(epub.search("TWO").len(), 1);
         assert_eq!(epub.search("TWO")[0].page, 1);
         // Unicode case folding with a non-ASCII page exercises the folded-offset map.
         for query in ["CAFÉ DÉJÀ", "café déjà", "  Café   DÉJÀ  "] {
             let hits = epub.search(query);
             assert_eq!(hits.len(), 1, "query {query:?}: {hits:?}");
-            assert_eq!((hits[0].page, hits[0].rects.len()), (0, 2), "query {query:?}: {hits:?}");
-            assert!(hits[0].preview.contains("Café déjà vu"), "preview keeps original text: {:?}", hits[0].preview);
+            assert_eq!(
+                (hits[0].page, hits[0].rects.len()),
+                (0, 2),
+                "query {query:?}: {hits:?}"
+            );
+            assert!(
+                hits[0].preview.contains("Café déjà vu"),
+                "preview keeps original text: {:?}",
+                hits[0].preview
+            );
         }
         assert_eq!(epub.search("déjà").len(), 1);
-        assert!(epub.search("déjà vu").first().map(|h| h.preview.contains("déjà vu")).unwrap_or(false));
+        assert!(epub
+            .search("déjà vu")
+            .first()
+            .map(|h| h.preview.contains("déjà vu"))
+            .unwrap_or(false));
     }
 
     #[test]
@@ -3966,20 +4828,35 @@ mod tests {
         let epub = Epub::open(&book.path).expect("EPUB2 opens");
         assert_eq!(epub.title, "Guide Book");
         assert_eq!(epub.author.as_deref(), Some("A. Author"));
-        let cover = epub.cover_pixmap().expect("cover discovered from the guide page");
+        let cover = epub
+            .cover_pixmap()
+            .expect("cover discovered from the guide page");
         assert_eq!((cover.w, cover.h), (60, 100));
         assert_eq!(epub.page_count(), 2);
         assert_eq!(
-            epub.toc().iter().map(|e| (e.title.as_str(), e.page, e.depth)).collect::<Vec<_>>(),
-            vec![("Cover & Start", 0, 0), ("Inside \u{2014} Chapter", 1, 1), ("chapter1.xhtml", 1, 0)],
+            epub.toc()
+                .iter()
+                .map(|e| (e.title.as_str(), e.page, e.depth))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Cover & Start", 0, 0),
+                ("Inside \u{2014} Chapter", 1, 1),
+                ("chapter1.xhtml", 1, 0)
+            ],
             "NCX entries keep nesting depth and decode titles"
         );
         let scene = epub.scene(0).expect("cover page scene");
         let imgs = image_bounds(&scene);
         assert_eq!(imgs.len(), 1, "image-only guide cover is drawn");
         let b = imgs[0];
-        assert!((b.width() - 840.0).abs() < 0.5 && (b.height() - 1400.0).abs() < 0.5, "cover fills the page aspect-correctly: {b:?}");
-        assert!((b.x0 - 80.0).abs() < 0.5 && b.y0.abs() < 0.5, "cover centred: {b:?}");
+        assert!(
+            (b.width() - 840.0).abs() < 0.5 && (b.height() - 1400.0).abs() < 0.5,
+            "cover fills the page aspect-correctly: {b:?}"
+        );
+        assert!(
+            (b.x0 - 80.0).abs() < 0.5 && b.y0.abs() < 0.5,
+            "cover centred: {b:?}"
+        );
         let c1 = epub.scene(1).expect("chapter scene");
         assert!(count_fills(&c1) > 20, "second chapter text drawn");
         assert_eq!(epub.search("chapter text begins")[0].page, 1);
@@ -4009,28 +4886,49 @@ mod tests {
                 ("OEBPS/content.opf", opf.as_bytes().to_vec()),
                 ("OEBPS/first.xhtml", first.as_bytes().to_vec()),
                 ("OEBPS/second.xhtml", second.as_bytes().to_vec()),
-                ("OEBPS/pictures/plate.png", solid_png(60, 100, [20, 150, 80])),
+                (
+                    "OEBPS/pictures/plate.png",
+                    solid_png(60, 100, [20, 150, 80]),
+                ),
             ],
         );
         let epub = Epub::open(&book.path).expect("fallback-cover EPUB opens");
         assert_eq!(epub.title, "No Metadata Cover");
         assert!(epub.author.is_none());
         assert!(epub.toc().is_empty());
-        let cover = epub.cover_pixmap().expect("first image-only chapter supplies the cover");
+        let cover = epub
+            .cover_pixmap()
+            .expect("first image-only chapter supplies the cover");
         assert_eq!((cover.w, cover.h), (60, 100));
         let scene = epub.scene(0).expect("first chapter scene");
         let imgs = image_bounds(&scene);
-        assert_eq!(imgs.len(), 1, "SVG-namespaced image of the first chapter is drawn");
+        assert_eq!(
+            imgs.len(),
+            1,
+            "SVG-namespaced image of the first chapter is drawn"
+        );
         let b = imgs[0];
-        assert!((b.width() / b.height() - 0.6).abs() < 0.002, "aspect preserved: {b:?}");
-        assert!((b.height() - (PAGE_H - 2.0 * SOLO_PAD)).abs() < 0.5, "standalone plate fills the page: {b:?}");
-        assert!((b.x0 - (PAGE_W - b.x1)).abs() < 0.05 && (b.y0 - (PAGE_H - b.y1)).abs() < 0.05, "centred: {b:?}");
+        assert!(
+            (b.width() / b.height() - 0.6).abs() < 0.002,
+            "aspect preserved: {b:?}"
+        );
+        assert!(
+            (b.height() - (PAGE_H - 2.0 * SOLO_PAD)).abs() < 0.5,
+            "standalone plate fills the page: {b:?}"
+        );
+        assert!(
+            (b.x0 - (PAGE_W - b.x1)).abs() < 0.05 && (b.y0 - (PAGE_H - b.y1)).abs() < 0.05,
+            "centred: {b:?}"
+        );
         assert!(epub.search("picture plate")[0].page == 1);
     }
 
     #[test]
     fn flow_layout_reflows_synthetic_book_and_roundtrips_anchors() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("fixtures").join("sample.epub");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("sample.epub");
         let epub = Epub::open(&path).expect("fixture EPUB opens");
         let wide = epub.flow_layout(560.0, 520.0, 1);
         let narrow = epub.flow_layout(240.0, 360.0, 2);
@@ -4038,18 +4936,37 @@ mod tests {
         assert_eq!(narrow.columns, 2);
         assert_eq!(wide.rows, wide.column_count);
         assert_eq!(narrow.rows, narrow.column_count.div_ceil(2));
-        assert!(wide.total_words > 500, "fixture has searchable text: {}", wide.total_words);
-        assert!(narrow.column_count > wide.column_count, "narrower columns need more blocks: {} vs {}", narrow.column_count, wide.column_count);
-        assert!(wide.scene(0).draws.iter().any(|d| matches!(d, Draw::Image { .. })), "cover is drawn in the first flow column");
+        assert!(
+            wide.total_words > 500,
+            "fixture has searchable text: {}",
+            wide.total_words
+        );
+        assert!(
+            narrow.column_count > wide.column_count,
+            "narrower columns need more blocks: {} vs {}",
+            narrow.column_count,
+            wide.column_count
+        );
+        assert!(
+            wide.scene(0)
+                .draws
+                .iter()
+                .any(|d| matches!(d, Draw::Image { .. })),
+            "cover is drawn in the first flow column"
+        );
         assert!(wide.locate_page(0).is_some());
         let mid = wide.total_words / 2;
-        let pos = wide.locate_word(mid).expect("middle word has a flow position");
+        let pos = wide
+            .locate_word(mid)
+            .expect("middle word has a flow position");
         assert!(pos.column < wide.column_count);
         assert!(pos.y >= 0.0 && pos.y < wide.col_h);
         assert!(pos.source_page < wide.total_source_pages);
         let anchored = wide.anchor_at(pos.column, pos.y).expect("anchor lookup");
         assert_eq!(anchored.column, pos.column);
-        let again = wide.locate_word(anchored.word).expect("anchor word locatable");
+        let again = wide
+            .locate_word(anchored.word)
+            .expect("anchor word locatable");
         assert_eq!(again.column, anchored.column);
         assert!((again.y - anchored.y).abs() < 0.01);
         let page = wide.locate_page(pos.source_page).expect("page target");
@@ -4058,7 +4975,13 @@ mod tests {
         let s1 = wide.scene(pos.column);
         let s2 = wide.scene(pos.column);
         assert_eq!(s1.draws.len(), s2.draws.len());
-        assert!(wide.scene(pos.column).draws.iter().any(|d| matches!(d, Draw::Fill { .. })), "text columns contain glyph fills");
+        assert!(
+            wide.scene(pos.column)
+                .draws
+                .iter()
+                .any(|d| matches!(d, Draw::Fill { .. })),
+            "text columns contain glyph fills"
+        );
         // Font size/letter spacing changes are honoured by the flow engine.
         let mut bigger = EpubStyle::default();
         bigger.font_size = 44.0;
@@ -4143,9 +5066,18 @@ mod tests {
     fn rtl_fixed_pages_shape_lay_out_search_and_anchor_logically() {
         let book = rtl_sample_book("fixed");
         let epub = Epub::open(&book.path).expect("RTL EPUB opens");
-        assert_eq!(epub.page_count(), 1, "all six short paragraphs fit on one fixed page");
+        assert_eq!(
+            epub.page_count(),
+            1,
+            "all six short paragraphs fit on one fixed page"
+        );
         let lines = chapter_lines(&epub);
-        assert_eq!(lines.len(), 6, "one laid-out line per paragraph: {:?}", lines.iter().map(|l| word_texts(l)).collect::<Vec<_>>());
+        assert_eq!(
+            lines.len(),
+            6,
+            "one laid-out line per paragraph: {:?}",
+            lines.iter().map(|l| word_texts(l)).collect::<Vec<_>>()
+        );
         let spacing = epub.fonts.spacing();
         let mut line_y = Vec::new();
         let mut y = MARGIN_TOP;
@@ -4159,13 +5091,24 @@ mod tests {
         let l0 = lines[0];
         assert_eq!(word_texts(l0), vec!["سلام", "دنیا؛", "چطور", "هستید؟"]);
         assert!(l0.visual.base_rtl);
-        assert_eq!(l0.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![3, 2, 1, 0]);
+        assert_eq!(
+            l0.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(),
+            vec![3, 2, 1, 0]
+        );
         for (wi, word) in l0.words.iter().enumerate() {
             let run = &word.shaped.runs[0];
             assert!(run.rtl && run.level % 2 == 1);
-            assert_eq!(run.face, crate::text::FaceId::BODY, "default Times New Roman shapes Arabic/Persian itself");
+            assert_eq!(
+                run.face,
+                crate::text::FaceId::BODY,
+                "default Times New Roman shapes Arabic/Persian itself"
+            );
             assert!(!word.shaped.legacy);
-            assert!(run.glyphs.iter().all(|g| g.gid != 0), "no missing glyph in {:?}", word.text);
+            assert!(
+                run.glyphs.iter().all(|g| g.gid != 0),
+                "no missing glyph in {:?}",
+                word.text
+            );
             let b = l0.visual.word_box(wi).unwrap();
             assert!(b.1 > b.0 && b.0 >= MARGIN_X - 0.01 && b.1 <= right + 0.01);
             // every glyph cluster maps into the logical word piece
@@ -4174,49 +5117,117 @@ mod tests {
             }
         }
         let b = [0, 1, 2, 3].map(|i| l0.visual.word_box(i).unwrap());
-        assert!(approx(b[0].1, right), "first logical word is flush with the right margin: {b:?}");
+        assert!(
+            approx(b[0].1, right),
+            "first logical word is flush with the right margin: {b:?}"
+        );
         assert!(b[0].0 > b[1].0 && b[1].0 > b[2].0 && b[2].0 > b[3].0);
-        assert!(approx(b[3].0, l0.visual.origin_x) && approx(l0.visual.origin_x, right - l0.visual.width));
-        assert!(l0.visual.width < right - MARGIN_X - 50.0, "a short RTL line is right aligned, not stretched");
+        assert!(
+            approx(b[3].0, l0.visual.origin_x)
+                && approx(l0.visual.origin_x, right - l0.visual.width)
+        );
+        assert!(
+            l0.visual.width < right - MARGIN_X - 50.0,
+            "a short RTL line is right aligned, not stretched"
+        );
         // The Arabic semicolon is attached to دنیا؛ and becomes its leftmost glyph.
         let denya = &l0.words[1].shaped.runs[0];
-        assert_eq!(denya.glyphs.first().unwrap().cluster_start, 4, "؛ is the leftmost glyph of دنیا؛");
+        assert_eq!(
+            denya.glyphs.first().unwrap().cluster_start,
+            4,
+            "؛ is the leftmost glyph of دنیا؛"
+        );
         // The Persian question word contains joined forms and its ؟ is at the left edge.
         let hastid = &l0.words[3].shaped.runs[0];
         let q = l0.words[3].text.chars().count() as u16;
-        assert_eq!(hastid.glyphs.first().unwrap().cluster_start, q - 1, "؟ is the leftmost glyph of هستید؟");
+        assert_eq!(
+            hastid.glyphs.first().unwrap().cluster_start,
+            q - 1,
+            "؟ is the leftmost glyph of هستید؟"
+        );
         assert!(hastid.glyphs.iter().all(|g| g.gid != 0) && hastid.glyphs.len() <= q as usize);
 
         // 2. "Hello مرحبا 123" inside dir=rtl: visual 123 | مرحبا | Hello.
         let l1 = lines[1];
         assert_eq!(word_texts(l1), vec!["Hello", "مرحبا", "123"]);
-        assert!(l1.visual.base_rtl, "dir=rtl on <html> is inherited by the paragraph");
-        assert_eq!(l1.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![2, 1, 0]);
+        assert!(
+            l1.visual.base_rtl,
+            "dir=rtl on <html> is inherited by the paragraph"
+        );
+        assert_eq!(
+            l1.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(),
+            vec![2, 1, 0]
+        );
         let c1 = [0, 1, 2].map(|i| l1.visual.word_box(i).unwrap());
         assert!(approx(c1[0].1, right), "Hello sits at the far right");
         assert!(c1[2].1 <= c1[1].0 + 0.01 && c1[1].1 <= c1[0].0 + 0.01);
         let hello = &l1.words[0].shaped.runs[0];
-        assert!(!hello.rtl && hello.level % 2 == 0, "Latin word is an even-level LTR run inside RTL text");
-        assert_eq!(hello.glyphs.iter().map(|g| g.cluster_start).collect::<Vec<_>>(), vec![0, 1, 2, 3, 4]);
-        assert_eq!(hello.face, crate::text::FaceId::BODY, "Latin keeps the selected face");
+        assert!(
+            !hello.rtl && hello.level % 2 == 0,
+            "Latin word is an even-level LTR run inside RTL text"
+        );
+        assert_eq!(
+            hello
+                .glyphs
+                .iter()
+                .map(|g| g.cluster_start)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 4]
+        );
+        assert_eq!(
+            hello.face,
+            crate::text::FaceId::BODY,
+            "Latin keeps the selected face"
+        );
         let arabic = &l1.words[1].shaped.runs[0];
-        assert!(arabic.rtl && arabic.glyphs.first().unwrap().cluster_start == 4, "مرحبا is visually reversed");
+        assert!(
+            arabic.rtl && arabic.glyphs.first().unwrap().cluster_start == 4,
+            "مرحبا is visually reversed"
+        );
         let digits = &l1.words[2].shaped.runs[0];
-        assert!(!digits.rtl && digits.level % 2 == 0, "digits form an LTR run");
-        assert_eq!(digits.glyphs.iter().map(|g| g.cluster_start).collect::<Vec<_>>(), vec![0, 1, 2], "123 stays left-to-right");
+        assert!(
+            !digits.rtl && digits.level % 2 == 0,
+            "digits form an LTR run"
+        );
+        assert_eq!(
+            digits
+                .glyphs
+                .iter()
+                .map(|g| g.cluster_start)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2],
+            "123 stays left-to-right"
+        );
 
         // 3. ZWNJ: same logical text, shaped without tofu and with different
         // contextual forms from the fully joined spelling.
         let l2 = lines[2];
-        assert_eq!(word_texts(l2), vec!["می\u{200C}روم", "به", "کتاب\u{200C}خانه."]);
+        assert_eq!(
+            word_texts(l2),
+            vec!["می\u{200C}روم", "به", "کتاب\u{200C}خانه."]
+        );
         assert!(l2.visual.base_rtl);
         for word in &l2.words {
-            assert!(word.shaped.runs.iter().all(|r| r.glyphs.iter().all(|g| g.gid != 0)));
+            assert!(word
+                .shaped
+                .runs
+                .iter()
+                .all(|r| r.glyphs.iter().all(|g| g.gid != 0)));
         }
         let zwnj_word = &l2.words[0];
-        let joined = epub.fonts.text.shape_word(role_index(zwnj_word.run.bold, zwnj_word.run.italic), "میروم", &[1; 5], true, 1);
-        assert!(zwnj_word.shaped.runs[0].glyphs.first().unwrap().gid != joined.runs[0].glyphs.first().unwrap().gid
-            || zwnj_word.shaped.runs[0].glyphs != joined.runs[0].glyphs, "ZWNJ changes joining forms");
+        let joined = epub.fonts.text.shape_word(
+            role_index(zwnj_word.run.bold, zwnj_word.run.italic),
+            "میروم",
+            &[1; 5],
+            true,
+            1,
+        );
+        assert!(
+            zwnj_word.shaped.runs[0].glyphs.first().unwrap().gid
+                != joined.runs[0].glyphs.first().unwrap().gid
+                || zwnj_word.shaped.runs[0].glyphs != joined.runs[0].glyphs,
+            "ZWNJ changes joining forms"
+        );
 
         // 4. Mirrored parentheses: logical "(" is rightmost and drawn as ")".
         let l3 = lines[3];
@@ -4228,8 +5239,16 @@ mod tests {
         let open_gid = <ab_glyph::FontArc as ab_glyph::Font>::glyph_id(face, '(').0;
         let close_gid = <ab_glyph::FontArc as ab_glyph::Font>::glyph_id(face, ')').0;
         assert_ne!(paren.glyphs.first().unwrap().gid, 0);
-        assert_eq!(paren.glyphs.first().unwrap().gid, open_gid, "logical ')' at the left edge is mirrored to '('");
-        assert_eq!(paren.glyphs.last().unwrap().gid, close_gid, "logical '(' at the right edge is mirrored to ')'");
+        assert_eq!(
+            paren.glyphs.first().unwrap().gid,
+            open_gid,
+            "logical ')' at the left edge is mirrored to '('"
+        );
+        assert_eq!(
+            paren.glyphs.last().unwrap().gid,
+            close_gid,
+            "logical '(' at the right edge is mirrored to ')'"
+        );
         assert_eq!(paren.glyphs.first().unwrap().cluster_start, 5);
         assert_eq!(paren.glyphs.last().unwrap().cluster_start, 0);
 
@@ -4237,10 +5256,19 @@ mod tests {
         // phrase reads left-to-right around the RTL word.
         let l4 = lines[4];
         assert_eq!(word_texts(l4), vec!["Hello", "مرحبا", "world"]);
-        assert!(!l4.visual.base_rtl, "dir=ltr overrides the inherited RTL base direction");
-        assert_eq!(l4.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert!(
+            !l4.visual.base_rtl,
+            "dir=ltr overrides the inherited RTL base direction"
+        );
+        assert_eq!(
+            l4.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
         let d4 = [0, 1, 2].map(|i| l4.visual.word_box(i).unwrap());
-        assert!(approx(d4[0].0, MARGIN_X), "LTR override paragraph is left aligned");
+        assert!(
+            approx(d4[0].0, MARGIN_X),
+            "LTR override paragraph is left aligned"
+        );
         assert!(d4[0].1 <= d4[1].0 + 0.01 && d4[1].1 <= d4[2].0 + 0.01);
         assert!(l4.words[1].shaped.has_rtl());
 
@@ -4256,23 +5284,55 @@ mod tests {
         let hits = epub.search("سلام دنیا");
         assert_eq!(hits.len(), 1, "first paragraph matches");
         assert_eq!((hits[0].page, hits[0].rects.len()), (0, 2));
-        assert!(hits[0].preview.contains("سلام دنیا"), "preview keeps logical order: {:?}", hits[0].preview);
-        assert!(approx(hits[0].rects[0][2], right), "highlight rectangle of سلام is at the right margin");
-        assert!(hits[0].rects[1][2] <= hits[0].rects[0][0] + 0.01, "دنیا highlight lies to the left of سلام");
+        assert!(
+            hits[0].preview.contains("سلام دنیا"),
+            "preview keeps logical order: {:?}",
+            hits[0].preview
+        );
+        assert!(
+            approx(hits[0].rects[0][2], right),
+            "highlight rectangle of سلام is at the right margin"
+        );
+        assert!(
+            hits[0].rects[1][2] <= hits[0].rects[0][0] + 0.01,
+            "دنیا highlight lies to the left of سلام"
+        );
 
         let hits = epub.search("چطور هستید");
         assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].rects.len(), 2, "two RTL words highlighted in logical order");
-        assert!(hits[0].rects[0][0] > hits[0].rects[1][0], "first logical word rectangle is to the right of the second");
-        assert!(hits[0].preview.contains("چطور هستید"), "logical preview: {:?}", hits[0].preview);
+        assert_eq!(
+            hits[0].rects.len(),
+            2,
+            "two RTL words highlighted in logical order"
+        );
+        assert!(
+            hits[0].rects[0][0] > hits[0].rects[1][0],
+            "first logical word rectangle is to the right of the second"
+        );
+        assert!(
+            hits[0].preview.contains("چطور هستید"),
+            "logical preview: {:?}",
+            hits[0].preview
+        );
 
         let hits = epub.search("Hello مرحبا 123");
-        assert_eq!(hits.len(), 1, "mixed-direction words are searchable in logical order");
+        assert_eq!(
+            hits.len(),
+            1,
+            "mixed-direction words are searchable in logical order"
+        );
         assert_eq!(hits[0].rects.len(), 3);
         let r = &hits[0].rects;
-        assert!(r[2][0] < r[1][0] && r[1][1] <= r[0][0] + 0.01, "visual boxes: 123 | مرحبا | Hello, rects stored logically: {r:?}");
+        assert!(
+            r[2][0] < r[1][0] && r[1][1] <= r[0][0] + 0.01,
+            "visual boxes: 123 | مرحبا | Hello, rects stored logically: {r:?}"
+        );
         assert!(approx(r[0][2], right));
-        assert!(hits[0].preview.contains("Hello مرحبا 123"), "preview: {:?}", hits[0].preview);
+        assert!(
+            hits[0].preview.contains("Hello مرحبا 123"),
+            "preview: {:?}",
+            hits[0].preview
+        );
 
         let zwnj_query = "می\u{200C}روم";
         let hits = epub.search(zwnj_query);
@@ -4282,7 +5342,10 @@ mod tests {
         let hits = epub.search("Hello مرحبا world");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].rects.len(), 3);
-        assert!(hits[0].rects[0][0] < hits[0].rects[1][0] && hits[0].rects[1][0] < hits[0].rects[2][0], "LTR override keeps left-to-right boxes");
+        assert!(
+            hits[0].rects[0][0] < hits[0].rects[1][0] && hits[0].rects[1][0] < hits[0].rects[2][0],
+            "LTR override keeps left-to-right boxes"
+        );
         assert!(approx(hits[0].rects[0][0], MARGIN_X));
 
         // --- Canonical anchors: hit-test uses visual boxes, tokens stay logical
@@ -4294,28 +5357,68 @@ mod tests {
             ((b[3].0 + b[3].1) * 0.5, "w:3:0"),
         ];
         for (px, expected) in probes {
-            assert_eq!(epub.anchor_at_point(0, px, baseline0 - 4.0).as_deref(), Some(expected), "anchor at x={px}");
+            assert_eq!(
+                epub.anchor_at_point(0, px, baseline0 - 4.0).as_deref(),
+                Some(expected),
+                "anchor at x={px}"
+            );
         }
-        assert_eq!(epub.anchor_at_point(0, right - 3.0, baseline0 - 4.0).as_deref(), Some("w:0:0"), "right edge hits the first logical word");
-        assert_eq!(epub.anchor_at_point(0, l0.visual.origin_x + 3.0, baseline0 - 4.0).as_deref(), Some("w:3:0"), "left edge hits the last logical word");
-        assert_eq!(epub.anchor_at_reading_line(0, baseline0 - 4.0).as_deref(), Some("w:0:0"), "scroll anchor returns the first logical word of an RTL line");
+        assert_eq!(
+            epub.anchor_at_point(0, right - 3.0, baseline0 - 4.0)
+                .as_deref(),
+            Some("w:0:0"),
+            "right edge hits the first logical word"
+        );
+        assert_eq!(
+            epub.anchor_at_point(0, l0.visual.origin_x + 3.0, baseline0 - 4.0)
+                .as_deref(),
+            Some("w:3:0"),
+            "left edge hits the last logical word"
+        );
+        assert_eq!(
+            epub.anchor_at_reading_line(0, baseline0 - 4.0).as_deref(),
+            Some("w:0:0"),
+            "scroll anchor returns the first logical word of an RTL line"
+        );
         let a0 = epub.locate_anchor("w:0:0").expect("first word anchors");
         assert_eq!((a0.page, a0.kind), (0, AnchorKind::Word));
-        assert!(approx(a0.rect[0], b[0].0) && approx(a0.rect[2], b[0].1), "anchor rect is the visual word box: {:?} vs {b:?}", a0.rect);
+        assert!(
+            approx(a0.rect[0], b[0].0) && approx(a0.rect[2], b[0].1),
+            "anchor rect is the visual word box: {:?} vs {b:?}",
+            a0.rect
+        );
         assert!(approx(a0.baseline, baseline0));
         let a3 = epub.locate_anchor("w:3:0").expect("fourth word anchors");
         assert!(approx(a3.rect[0], b[3].0) && approx(a3.rect[2], b[3].1));
-        assert!(a3.x < a0.x, "logical-later word sits visually to the left in RTL");
-        assert!(approx(a0.line_rect[0], l0.visual.origin_x) && approx(a0.line_rect[2], right), "line box spans the visual line: {:?}", a0.line_rect);
+        assert!(
+            a3.x < a0.x,
+            "logical-later word sits visually to the left in RTL"
+        );
+        assert!(
+            approx(a0.line_rect[0], l0.visual.origin_x) && approx(a0.line_rect[2], right),
+            "line box spans the visual line: {:?}",
+            a0.line_rect
+        );
 
         // The mixed paragraph anchors: Hello is rightmost, 123 leftmost.
         let baseline1 = line_y[1] + l1.baseline;
-        assert_eq!(epub.anchor_at_point(0, right - 4.0, baseline1 - 4.0).as_deref(), Some("w:4:0"));
-        assert_eq!(epub.anchor_at_point(0, l1.visual.origin_x + 4.0, baseline1 - 4.0).as_deref(), Some("w:6:0"));
+        assert_eq!(
+            epub.anchor_at_point(0, right - 4.0, baseline1 - 4.0)
+                .as_deref(),
+            Some("w:4:0")
+        );
+        assert_eq!(
+            epub.anchor_at_point(0, l1.visual.origin_x + 4.0, baseline1 - 4.0)
+                .as_deref(),
+            Some("w:6:0")
+        );
         let a_hello = epub.locate_anchor("w:4:0").unwrap();
         assert!(approx(a_hello.rect[2], right) && approx(a_hello.rect[0], c1[0].0));
         let a_num = epub.locate_anchor("w:6:0").unwrap();
-        assert!(approx(a_num.rect[0], c1[2].0) && a_num.rect[2] <= c1[1].0 + 0.01, "123 anchor box is left of مرحبا");
+        assert!(
+            approx(a_num.rect[0], c1[2].0) && a_num.rect[2] <= c1[1].0 + 0.01,
+            "123 anchor box is left of مرحبا"
+        );
     }
 
     /// Ink weight of one premultiplied RGBA canvas pixel (0 for white paper).
@@ -4325,11 +5428,21 @@ mod tests {
         let b = ((px >> 16) & 0xFF) as f32;
         let a = ((px >> 24) & 0xFF) as f32;
         let lum = (r + g + b) / 3.0;
-        if a <= 0.0 { 0.0 } else { ((235.0 - lum) / 235.0).clamp(0.0, 1.0) }
+        if a <= 0.0 {
+            0.0
+        } else {
+            ((235.0 - lum) / 235.0).clamp(0.0, 1.0)
+        }
     }
 
     /// Sum of ink weight, ink centroid x and ink pixel count inside a page box.
-    fn ink_stats(canvas: &crate::raster::Canvas, x0: f32, y0: f32, x1: f32, y1: f32) -> (f32, f32, usize) {
+    fn ink_stats(
+        canvas: &crate::raster::Canvas,
+        x0: f32,
+        y0: f32,
+        x1: f32,
+        y1: f32,
+    ) -> (f32, f32, usize) {
         let px0 = x0.floor().max(0.0) as usize;
         let px1 = (x1.ceil().max(0.0) as usize).min(canvas.w);
         let py0 = y0.floor().max(0.0) as usize;
@@ -4356,7 +5469,13 @@ mod tests {
         let epub = Epub::open(&book.path).expect("RTL EPUB opens");
         let scene = epub.scene(0).expect("fixed scene");
         let identity = Affine::new(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
-        let canvas = scene.render(&identity, Rect::new(0.0, 0.0, PAGE_W, PAGE_H), 1.0, PAGE_W as usize, PAGE_H as usize);
+        let canvas = scene.render(
+            &identity,
+            Rect::new(0.0, 0.0, PAGE_W, PAGE_H),
+            1.0,
+            PAGE_W as usize,
+            PAGE_H as usize,
+        );
         assert_eq!((canvas.w, canvas.h), (PAGE_W as usize, PAGE_H as usize));
 
         let lines = chapter_lines(&epub);
@@ -4381,20 +5500,41 @@ mod tests {
         let mut centroids = Vec::new();
         for (i, b) in boxes.iter().enumerate() {
             let (weight, cx, count) = ink_stats(&canvas, b.0 - 1.0, top, b.1 + 1.0, bottom);
-            assert!(weight > 25.0 && count > 25, "word {i} ({:?}) has real ink: weight={weight} count={count}", line.words[i].text);
-            assert!(cx >= b.0 - 2.0 && cx <= b.1 + 2.0, "ink centroid of {:?} lies in its box {b:?}: {cx}", line.words[i].text);
+            assert!(
+                weight > 25.0 && count > 25,
+                "word {i} ({:?}) has real ink: weight={weight} count={count}",
+                line.words[i].text
+            );
+            assert!(
+                cx >= b.0 - 2.0 && cx <= b.1 + 2.0,
+                "ink centroid of {:?} lies in its box {b:?}: {cx}",
+                line.words[i].text
+            );
             centroids.push(cx);
         }
-        assert!(centroids[0] > centroids[1] + 5.0, "logical word 0 ({:?}) is drawn right of word 1: {centroids:?}", line.words[0].text);
-        assert!(centroids[1] > centroids[2] + 5.0, "logical word 1 is drawn right of word 2: {centroids:?}");
-        assert!(centroids[2] > centroids[3] + 5.0, "logical word 2 is drawn right of word 3: {centroids:?}");
+        assert!(
+            centroids[0] > centroids[1] + 5.0,
+            "logical word 0 ({:?}) is drawn right of word 1: {centroids:?}",
+            line.words[0].text
+        );
+        assert!(
+            centroids[1] > centroids[2] + 5.0,
+            "logical word 1 is drawn right of word 2: {centroids:?}"
+        );
+        assert!(
+            centroids[2] > centroids[3] + 5.0,
+            "logical word 2 is drawn right of word 3: {centroids:?}"
+        );
         // Word interiors are separated by clean spaces; no glyph ink bleeds into
         // the middle of the inter-word gaps.
         let visual_gaps = [(3usize, 2usize), (2, 1), (1, 0)];
         for (left_word, right_word) in visual_gaps {
             let gap_center = (boxes[left_word].1 + boxes[right_word].0) * 0.5;
             let (w, _, _) = ink_stats(&canvas, gap_center - 1.4, top, gap_center + 1.4, bottom);
-            assert!(w < 0.5, "space between visual words is blank (gap center {gap_center}, weight {w})");
+            assert!(
+                w < 0.5,
+                "space between visual words is blank (gap center {gap_center}, weight {w})"
+            );
         }
         // Whole-line ink extents: right aligned at the right margin and not
         // starting at the left margin.
@@ -4410,8 +5550,14 @@ mod tests {
                 }
             }
         }
-        assert!(max_ink_x <= right + 3.0 && max_ink_x >= right - 14.0, "rightmost ink hugs the right margin {right}: {max_ink_x}");
-        assert!(min_ink_x >= boxes[3].0 - 3.0 && min_ink_x > MARGIN_X + 40.0, "short RTL line starts well right of the left margin: {min_ink_x}");
+        assert!(
+            max_ink_x <= right + 3.0 && max_ink_x >= right - 14.0,
+            "rightmost ink hugs the right margin {right}: {max_ink_x}"
+        );
+        assert!(
+            min_ink_x >= boxes[3].0 - 3.0 && min_ink_x > MARGIN_X + 40.0,
+            "short RTL line starts well right of the left margin: {min_ink_x}"
+        );
 
         // --- Last line "لا": the rendered ink must be the single lam-alef
         // ligature outline (one glyph spanning two logical characters), not two
@@ -4420,15 +5566,30 @@ mod tests {
         assert_eq!(word_texts(la_line), vec!["لا"]);
         let run = &la_line.words[0].shaped.runs[0];
         assert_eq!(run.glyphs.len(), 1, "lam-alef is one glyph");
-        assert_eq!((run.glyphs[0].cluster_start, run.glyphs[0].cluster_end), (0, 2));
-        let placed = la_line.visual.runs.iter().find(|r| r.word == 0 && r.run == 0).expect("lam-alef placed");
+        assert_eq!(
+            (run.glyphs[0].cluster_start, run.glyphs[0].cluster_end),
+            (0, 2)
+        );
+        let placed = la_line
+            .visual
+            .runs
+            .iter()
+            .find(|r| r.word == 0 && r.run == 0)
+            .expect("lam-alef placed");
         let glyph = run.glyphs[0];
         let la_baseline = line_y[5] + la_line.baseline;
         let la_size = la_line.words[0].run.size;
         let (face, upem) = epub.fonts.face_by_id(run.face).expect("face available");
         let scale = la_size / upem.max(1.0);
-        let outline = face.outline(ab_glyph::GlyphId(glyph.gid)).expect("ligature outline");
-        let (mut ex0, mut ex1, mut ey0, mut ey1) = (f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY);
+        let outline = face
+            .outline(ab_glyph::GlyphId(glyph.gid))
+            .expect("ligature outline");
+        let (mut ex0, mut ex1, mut ey0, mut ey1) = (
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        );
         let origin_x = placed.x + glyph.x_em * la_size;
         let origin_y = la_baseline - glyph.y_em * la_size;
         for curve in &outline.curves {
@@ -4455,7 +5616,9 @@ mod tests {
         let mut iy1 = f32::NEG_INFINITY;
         let mut count = 0usize;
         for py in (region_top.max(0.0) as usize)..(region_bottom.min(canvas.h as f32) as usize) {
-            for px in ((la_box.0 - 6.0).max(0.0) as usize)..((la_box.1 + 6.0).min(canvas.w as f32) as usize) {
+            for px in ((la_box.0 - 6.0).max(0.0) as usize)
+                ..((la_box.1 + 6.0).min(canvas.w as f32) as usize)
+            {
                 if ink_weight(canvas.px[py * canvas.w + px]) > 0.25 {
                     ix0 = ix0.min(px as f32);
                     ix1 = ix1.max(px as f32);
@@ -4467,14 +5630,33 @@ mod tests {
         }
         assert!(count > 25, "lam-alef rendered visible ink pixels: {count}");
         let (ew, ih) = (ex1 - ex0, ey1 - ey0);
-        assert!((ix0 - ex0).abs() <= 4.0, "ligature ink left edge {ix0} matches outline left {ex0}");
-        assert!((ix1 - ex1).abs() <= 4.0, "ligature ink right edge {ix1} matches outline right {ex1}");
-        assert!((iy0 - ey0).abs() <= 4.0 && (iy1 - ey1).abs() <= 4.0, "ligature ink vertical extent {iy0}..{iy1} matches outline {ey0}..{ey1} (h {ih})");
-        assert!((ix1 - ix0) > ew * 0.6, "ink width {} is comparable to the single ligature glyph width {ew}", ix1 - ix0);
+        assert!(
+            (ix0 - ex0).abs() <= 4.0,
+            "ligature ink left edge {ix0} matches outline left {ex0}"
+        );
+        assert!(
+            (ix1 - ex1).abs() <= 4.0,
+            "ligature ink right edge {ix1} matches outline right {ex1}"
+        );
+        assert!(
+            (iy0 - ey0).abs() <= 4.0 && (iy1 - ey1).abs() <= 4.0,
+            "ligature ink vertical extent {iy0}..{iy1} matches outline {ey0}..{ey1} (h {ih})"
+        );
+        assert!(
+            (ix1 - ix0) > ew * 0.6,
+            "ink width {} is comparable to the single ligature glyph width {ew}",
+            ix1 - ix0
+        );
         // And that ligature is not either isolated letter's cmap glyph.
         let raw_lam = <ab_glyph::FontArc as ab_glyph::Font>::glyph_id(face, 'ل').0;
         let raw_alef = <ab_glyph::FontArc as ab_glyph::Font>::glyph_id(face, 'ا').0;
-        assert!(glyph.gid != raw_lam && glyph.gid != raw_alef, "lam-alef ligature gid {} differs from raw lam {} / alef {}", glyph.gid, raw_lam, raw_alef);
+        assert!(
+            glyph.gid != raw_lam && glyph.gid != raw_alef,
+            "lam-alef ligature gid {} differs from raw lam {} / alef {}",
+            glyph.gid,
+            raw_lam,
+            raw_alef
+        );
     }
 
     #[test]
@@ -4483,38 +5665,83 @@ mod tests {
         let epub = Epub::open(&book.path).expect("RTL EPUB opens");
         let wide = epub.flow_layout(560.0, 600.0, 1);
         let lines = flow_text_lines(&wide);
-        assert_eq!(lines.len(), 6, "six paragraphs reflow as six lines: {:?}", lines.iter().map(|(_, _, l)| l.words.iter().map(|w| w.text.to_string()).collect::<Vec<_>>()).collect::<Vec<_>>());
-        let texts = |line: &FlowLine| line.words.iter().map(|w| w.text.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            lines.len(),
+            6,
+            "six paragraphs reflow as six lines: {:?}",
+            lines
+                .iter()
+                .map(|(_, _, l)| l
+                    .words
+                    .iter()
+                    .map(|w| w.text.to_string())
+                    .collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        );
+        let texts = |line: &FlowLine| {
+            line.words
+                .iter()
+                .map(|w| w.text.to_string())
+                .collect::<Vec<_>>()
+        };
 
         // First paragraph in Flow: logical words unchanged, visual RTL order,
         // right aligned to the Flow column width.
         let line0 = lines[0].2;
         assert_eq!(texts(line0), vec!["سلام", "دنیا؛", "چطور", "هستید؟"]);
         assert!(line0.visual.base_rtl);
-        assert_eq!(line0.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![3, 2, 1, 0]);
+        assert_eq!(
+            line0.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(),
+            vec![3, 2, 1, 0]
+        );
         let b = [0usize, 1, 2, 3].map(|i| line0.visual.word_box(i).unwrap());
-        assert!(approx(b[0].1, wide.col_w), "first logical word ends at the Flow column's right edge: {b:?}");
+        assert!(
+            approx(b[0].1, wide.col_w),
+            "first logical word ends at the Flow column's right edge: {b:?}"
+        );
         assert!(b[0].0 > b[1].0 && b[1].0 > b[2].0 && b[2].0 > b[3].0);
-        assert!(approx(line0.visual.origin_x, wide.col_w - line0.visual.width));
-        assert!(line0.words.iter().all(|w| !w.shaped.legacy && w.shaped.runs[0].rtl));
+        assert!(approx(
+            line0.visual.origin_x,
+            wide.col_w - line0.visual.width
+        ));
+        assert!(line0
+            .words
+            .iter()
+            .all(|w| !w.shaped.legacy && w.shaped.runs[0].rtl));
 
         // Mixed paragraph in Flow: 123 | مرحبا | Hello.
         let line1 = lines[1].2;
         assert_eq!(texts(line1), vec!["Hello", "مرحبا", "123"]);
-        assert_eq!(line1.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![2, 1, 0]);
+        assert_eq!(
+            line1.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(),
+            vec![2, 1, 0]
+        );
         let c = [0usize, 1, 2].map(|i| line1.visual.word_box(i).unwrap());
         assert!(approx(c[0].1, wide.col_w));
         assert!(c[2].1 <= c[1].0 + 0.01 && c[1].1 <= c[0].0 + 0.01);
         assert_eq!(line1.words[1].shaped.runs[0].level % 2, 1);
-        assert_eq!(line1.words[2].shaped.runs[0].glyphs.iter().map(|g| g.cluster_start).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(
+            line1.words[2].shaped.runs[0]
+                .glyphs
+                .iter()
+                .map(|g| g.cluster_start)
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
 
         // dir=ltr override paragraph: left aligned, LTR box order.
         let line4 = lines[4].2;
         assert_eq!(texts(line4), vec!["Hello", "مرحبا", "world"]);
         assert!(!line4.visual.base_rtl);
-        assert_eq!(line4.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(
+            line4.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
         let e = [0usize, 1, 2].map(|i| line4.visual.word_box(i).unwrap());
-        assert!(approx(e[0].0, 0.0), "LTR Flow paragraph starts at the column's left edge");
+        assert!(
+            approx(e[0].0, 0.0),
+            "LTR Flow paragraph starts at the column's left edge"
+        );
         assert!(e[0].1 <= e[1].0 + 0.01 && e[1].1 <= e[2].0 + 0.01);
 
         // The Flow scene draws glyph fills inside those visual boxes.
@@ -4527,7 +5754,11 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(fills.len() > 30, "Flow column contains shaped glyph fills: {}", fills.len());
+        assert!(
+            fills.len() > 30,
+            "Flow column contains shaped glyph fills: {}",
+            fills.len()
+        );
         let first_block = &wide.flow_columns[lines[0].0].blocks[lines[0].1];
         let strip_top = first_block.y + line0.baseline - line0.words[0].run.size * 1.3;
         let strip_bottom = first_block.y + line0.baseline + line0.words[0].run.size * 0.8;
@@ -4537,32 +5768,66 @@ mod tests {
                 in_line += 1;
                 let cx = (r.x0 + r.x1) * 0.5;
                 let inside = (0..4).any(|wi| cx >= b[wi].0 - 8.0 && cx <= b[wi].1 + 8.0);
-                assert!(inside, "Flow fill {r:?} belongs to one of the visual word boxes {b:?}");
-                assert!(r.x0 >= -10.0 && r.x1 <= wide.col_w + 10.0, "glyph fill stays inside the column: {r:?}");
+                assert!(
+                    inside,
+                    "Flow fill {r:?} belongs to one of the visual word boxes {b:?}"
+                );
+                assert!(
+                    r.x0 >= -10.0 && r.x1 <= wide.col_w + 10.0,
+                    "glyph fill stays inside the column: {r:?}"
+                );
             }
         }
-        let expected_fills: usize = line0.words.iter().map(|w| w.shaped.glyph_count as usize).sum();
-        assert_eq!(in_line, expected_fills, "one glyph fill per shaped glyph of the first Flow line");
-        assert!(in_line >= 15, "the first Flow line has many glyph fills: {in_line}");
+        let expected_fills: usize = line0
+            .words
+            .iter()
+            .map(|w| w.shaped.glyph_count as usize)
+            .sum();
+        assert_eq!(
+            in_line, expected_fills,
+            "one glyph fill per shaped glyph of the first Flow line"
+        );
+        assert!(
+            in_line >= 15,
+            "the first Flow line has many glyph fills: {in_line}"
+        );
 
         // --- Narrow columns force long words (including Arabic/Persian and
         // ZWNJ words) to be re-broken and re-shaped per fragment.
         let narrow = epub.flow_layout(84.0, 300.0, 2);
-        let wide_words: u32 = epub.chapters.iter().flat_map(|c| c.items.iter()).filter_map(|it| match it {
-            Item::Line(l) => Some(l.words.len() as u32),
-            _ => None,
-        }).sum();
-        assert_eq!(wide.total_words, wide_words, "wide Flow keeps one fragment per fixed-layout word piece");
-        assert!(narrow.total_words > wide.total_words, "narrow Flow splits over-wide words: {} vs {}", narrow.total_words, wide.total_words);
+        let wide_words: u32 = epub
+            .chapters
+            .iter()
+            .flat_map(|c| c.items.iter())
+            .filter_map(|it| match it {
+                Item::Line(l) => Some(l.words.len() as u32),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(
+            wide.total_words, wide_words,
+            "wide Flow keeps one fragment per fixed-layout word piece"
+        );
+        assert!(
+            narrow.total_words > wide.total_words,
+            "narrow Flow splits over-wide words: {} vs {}",
+            narrow.total_words,
+            wide.total_words
+        );
         // Concatenating fragments by canonical word ordinal reconstructs every
         // logical source word (no characters lost, added, or reordered).
-        let mut wide_by_canon: std::collections::BTreeMap<u32, String> = std::collections::BTreeMap::new();
+        let mut wide_by_canon: std::collections::BTreeMap<u32, String> =
+            std::collections::BTreeMap::new();
         for (_, _, line) in &lines {
             for word in &line.words {
-                wide_by_canon.entry(word.canon).or_default().push_str(&word.text);
+                wide_by_canon
+                    .entry(word.canon)
+                    .or_default()
+                    .push_str(&word.text);
             }
         }
-        let mut narrow_by_canon: std::collections::BTreeMap<u32, String> = std::collections::BTreeMap::new();
+        let mut narrow_by_canon: std::collections::BTreeMap<u32, String> =
+            std::collections::BTreeMap::new();
         let mut fragments = 0usize;
         for (ci, col) in narrow.flow_columns.iter().enumerate() {
             for block in &col.blocks {
@@ -4571,26 +5836,57 @@ mod tests {
                     assert!(line.visual.word_boxes.len() == line.words.len());
                     for word in &line.words {
                         fragments += 1;
-                        narrow_by_canon.entry(word.canon).or_default().push_str(&word.text);
+                        narrow_by_canon
+                            .entry(word.canon)
+                            .or_default()
+                            .push_str(&word.text);
                         assert!(!word.shaped.legacy);
                         let covered: usize = word.shaped.runs.iter().map(|r| r.glyphs.len()).sum();
-                        assert!(covered > 0 || word.text.chars().all(|c| c == '\u{200C}'), "every fragment has shaped glyphs: {:?}", word.text);
+                        assert!(
+                            covered > 0 || word.text.chars().all(|c| c == '\u{200C}'),
+                            "every fragment has shaped glyphs: {:?}",
+                            word.text
+                        );
                         for run in &word.shaped.runs {
                             for g in &run.glyphs {
-                                assert!(g.gid != 0, "no missing glyph when re-breaking {:?}", word.text);
-                                assert!(g.cluster_start < g.cluster_end && g.cluster_end <= word.shaped.char_count);
+                                assert!(
+                                    g.gid != 0,
+                                    "no missing glyph when re-breaking {:?}",
+                                    word.text
+                                );
+                                assert!(
+                                    g.cluster_start < g.cluster_end
+                                        && g.cluster_end <= word.shaped.char_count
+                                );
                             }
                         }
-                        let box_ok = line.visual.word_box(line.words.iter().position(|w| std::ptr::eq(w, word)).unwrap()).is_some();
+                        let box_ok = line
+                            .visual
+                            .word_box(
+                                line.words
+                                    .iter()
+                                    .position(|w| std::ptr::eq(w, word))
+                                    .unwrap(),
+                            )
+                            .is_some();
                         assert!(box_ok);
                     }
                 }
             }
             let col_scene = narrow.scene(ci);
-            assert!(col_scene.draws.iter().any(|d| matches!(d, Draw::Fill { .. })), "narrow column {ci} has text fills");
+            assert!(
+                col_scene
+                    .draws
+                    .iter()
+                    .any(|d| matches!(d, Draw::Fill { .. })),
+                "narrow column {ci} has text fills"
+            );
         }
         assert_eq!(fragments, narrow.total_words as usize);
-        assert_eq!(wide_by_canon, narrow_by_canon, "Flow fragments reassemble to the exact logical words");
+        assert_eq!(
+            wide_by_canon, narrow_by_canon,
+            "Flow fragments reassemble to the exact logical words"
+        );
     }
 
     #[test]
@@ -4601,42 +5897,76 @@ mod tests {
         // Pick a system font with Latin glyphs but no Arabic (Consolas, Georgia, ...).
         let mut chosen: Option<(ab_glyph::FontArc, Arc<[u8]>)> = None;
         for name in ["consola.ttf", "georgia.ttf", "cour.ttf", "calibri.ttf"] {
-            let Ok(bytes) = std::fs::read(format!("C:/Windows/Fonts/{name}")) else { continue; };
+            let Ok(bytes) = std::fs::read(format!("C:/Windows/Fonts/{name}")) else {
+                continue;
+            };
             let data: Arc<[u8]> = Arc::from(bytes.as_slice());
-            let Some(program) = FontProgram::new(data.clone()) else { continue; };
-            if program.covers('A') && program.covers('1') && !program.arabic_capable() && !program.covers('س') {
+            let Some(program) = FontProgram::new(data.clone()) else {
+                continue;
+            };
+            if program.covers('A')
+                && program.covers('1')
+                && !program.arabic_capable()
+                && !program.covers('س')
+            {
                 if let Ok(arc) = ab_glyph::FontArc::try_from_vec(bytes) {
                     chosen = Some((arc, data));
                     break;
                 }
             }
         }
-        let Some((latin_face, latin_data)) = chosen else { return; };
+        let Some((latin_face, latin_data)) = chosen else {
+            return;
+        };
         let style = EpubStyle {
             body: latin_face.clone(),
             bold: latin_face.clone(),
             italic: latin_face.clone(),
             bold_italic: latin_face.clone(),
-            font_data: [Some(latin_data.clone()), Some(latin_data.clone()), Some(latin_data.clone()), Some(latin_data)],
+            font_data: [
+                Some(latin_data.clone()),
+                Some(latin_data.clone()),
+                Some(latin_data.clone()),
+                Some(latin_data),
+            ],
             ..EpubStyle::default()
         };
         let book = rtl_sample_book("fallback");
-        let epub = Epub::open_styled(&book.path, &style).expect("RTL EPUB opens with a Latin-only selected font");
+        let epub = Epub::open_styled(&book.path, &style)
+            .expect("RTL EPUB opens with a Latin-only selected font");
         let lines = chapter_lines(&epub);
         assert_eq!(lines.len(), 6);
         // Persian line: every word is drawn with the fallback face, not the Latin-only primary.
         let l0 = lines[0];
         assert!(l0.visual.base_rtl);
-        assert_eq!(l0.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![3, 2, 1, 0]);
+        assert_eq!(
+            l0.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(),
+            vec![3, 2, 1, 0]
+        );
         for word in &l0.words {
             let run = &word.shaped.runs[0];
-            assert!(!run.face.is_primary(), "{:?} must use an Arabic-capable fallback face", word.text);
-            assert!(run.glyphs.iter().all(|g| g.gid != 0), "fallback has every glyph of {:?}", word.text);
+            assert!(
+                !run.face.is_primary(),
+                "{:?} must use an Arabic-capable fallback face",
+                word.text
+            );
+            assert!(
+                run.glyphs.iter().all(|g| g.gid != 0),
+                "fallback has every glyph of {:?}",
+                word.text
+            );
             assert!(!word.shaped.legacy);
         }
-        assert_eq!(l0.words[0].shaped.runs[0].glyphs.len(), 3, "fallback shapes سلام with lam-alef joining");
+        assert_eq!(
+            l0.words[0].shaped.runs[0].glyphs.len(),
+            3,
+            "fallback shapes سلام with lam-alef joining"
+        );
         let b0 = l0.visual.word_box(0).unwrap();
-        assert!(approx(b0.1, PAGE_W - MARGIN_X), "RTL line still right aligns to the right margin: {b0:?}");
+        assert!(
+            approx(b0.1, PAGE_W - MARGIN_X),
+            "RTL line still right aligns to the right margin: {b0:?}"
+        );
         // Mixed line: Latin "Hello" and digits keep the selected primary face;
         // the Arabic word between them uses fallback.
         let l1 = lines[1];
@@ -4644,10 +5974,17 @@ mod tests {
         assert_eq!(l1.words[0].shaped.runs[0].face, crate::text::FaceId::BODY);
         assert!(l1.words[1].shaped.runs[0].face.0 >= 4);
         assert_eq!(l1.words[2].shaped.runs[0].face, crate::text::FaceId::BODY);
-        assert!(!l1.words[0].shaped.legacy && !l1.words[2].shaped.legacy, "programs exist, so Latin is shaped too");
+        assert!(
+            !l1.words[0].shaped.legacy && !l1.words[2].shaped.legacy,
+            "programs exist, so Latin is shaped too"
+        );
         // The scene draws real fills for both primary Latin and fallback Arabic.
         let scene = epub.scene(0).expect("scene");
-        let fills = scene.draws.iter().filter(|d| matches!(d, Draw::Fill { .. })).count();
+        let fills = scene
+            .draws
+            .iter()
+            .filter(|d| matches!(d, Draw::Fill { .. }))
+            .count();
         assert!(fills > 50, "all paragraphs draw glyph outlines: {fills}");
         // Search and anchors are typography independent and still logical.
         let hits = epub.search("سلام دنیا");
@@ -4657,21 +5994,55 @@ mod tests {
         assert!(approx(a0.rect[2], b0.1));
         // Flow with the same fallback typography: RTL order and shaped fills.
         let flow = epub.flow_layout(560.0, 600.0, 1);
-        let first_line = flow.flow_columns[0].blocks.iter().find_map(|b| match &b.kind {
-            FlowBlockKind::Line(l) => Some(l),
-            _ => None,
-        }).expect("first flow line");
-        assert_eq!(first_line.words.iter().map(|w| w.text.to_string()).collect::<Vec<_>>(), vec!["سلام", "دنیا؛", "چطور", "هستید؟"]);
-        assert_eq!(first_line.visual.runs.iter().map(|r| r.word).collect::<Vec<_>>(), vec![3, 2, 1, 0]);
+        let first_line = flow.flow_columns[0]
+            .blocks
+            .iter()
+            .find_map(|b| match &b.kind {
+                FlowBlockKind::Line(l) => Some(l),
+                _ => None,
+            })
+            .expect("first flow line");
+        assert_eq!(
+            first_line
+                .words
+                .iter()
+                .map(|w| w.text.to_string())
+                .collect::<Vec<_>>(),
+            vec!["سلام", "دنیا؛", "چطور", "هستید؟"]
+        );
+        assert_eq!(
+            first_line
+                .visual
+                .runs
+                .iter()
+                .map(|r| r.word)
+                .collect::<Vec<_>>(),
+            vec![3, 2, 1, 0]
+        );
         assert!(first_line.visual.base_rtl);
-        assert!(first_line.words.iter().all(|w| w.shaped.runs[0].face.0 >= 4));
+        assert!(first_line
+            .words
+            .iter()
+            .all(|w| w.shaped.runs[0].face.0 >= 4));
         assert!(approx(first_line.visual.word_box(0).unwrap().1, 560.0));
-        assert!(flow.scene(0).draws.iter().filter(|d| matches!(d, Draw::Fill { .. })).count() > 30);
+        assert!(
+            flow.scene(0)
+                .draws
+                .iter()
+                .filter(|d| matches!(d, Draw::Fill { .. }))
+                .count()
+                > 30
+        );
         // The unshaped rendering (raw cmap ids) would have used the Latin-only
         // face and its glyph 0 for Arabic; none of the Arabic runs do.
         for line in &lines {
             for word in &line.words {
-                if word.text.chars().any(|c| ('\u{0621}'..='\u{064A}').contains(&c) || ('\u{067E}'..='\u{06CC}').contains(&c) || c == '(' || c == ')') {
+                if word.text.chars().any(|c| {
+                    ('\u{0621}'..='\u{064A}').contains(&c)
+                        || ('\u{067E}'..='\u{06CC}').contains(&c)
+                        || c == '('
+                        || c == ')'
+                }) {
                     for run in &word.shaped.runs {
                         if run.rtl {
                             assert!(!run.face.is_primary());
@@ -4689,29 +6060,60 @@ mod tests {
         let epub = Epub::open(&path).expect("synthetic RTL fixture opens");
         assert!(epub.canonical_word_count() > 80);
         assert_eq!(epub.canonical_text(0, 1), "چراغدان کاغذی");
-        assert_eq!(epub.canonical_text(0, 5), "چراغدان کاغذی\nسلام دنیا؛ چطور هستید؟", "a heading ends a paragraph; copy uses logical Persian order");
+        assert_eq!(
+            epub.canonical_text(0, 5),
+            "چراغدان کاغذی\nسلام دنیا؛ چطور هستید؟",
+            "a heading ends a paragraph; copy uses logical Persian order"
+        );
         assert_eq!(epub.canonical_text(2, 5), "سلام دنیا؛ چطور هستید؟");
-        assert_eq!(epub.canonical_text(5, 2), "", "reversed bounds are empty, never reversed text");
+        assert_eq!(
+            epub.canonical_text(5, 2),
+            "",
+            "reversed bounds are empty, never reversed text"
+        );
         // Find the Arabic lam-alef paragraph in chapter 2 by searching canonical words.
         let count = epub.canonical_word_count();
         let all = epub.canonical_text(0, count - 1);
         let arabic = "مرحباً بالعالم! القراءة نافذة على المعرفة.\nاللغة العربية جميلة، وكتابُ العلمِ نورٌ. لا إله إلا الله وحده لا شريك له.";
-        assert!(all.contains(arabic), "logical Arabic wording, spaces, punctuation and paragraphs copy intact");
+        assert!(
+            all.contains(arabic),
+            "logical Arabic wording, spaces, punctuation and paragraphs copy intact"
+        );
         // Fixed page 0: header boxes are in logical order but rightmost word comes first visually.
         let boxes = epub.text_boxes_on_page(0);
         assert_eq!((boxes[0].canon, boxes[1].canon), (0, 1));
-        assert!(boxes[0].rect[0] > boxes[1].rect[0], "Persian header lays out right-to-left");
-        assert!(boxes[0].rect[2] > 850.0, "right-aligned RTL text reaches the right margin: {:?}", boxes[0].rect);
-        let range = crate::annotations::EpubHighlightRange { start_word: 2, start_offset: 0, end_word: 5, end_offset: 0 };
+        assert!(
+            boxes[0].rect[0] > boxes[1].rect[0],
+            "Persian header lays out right-to-left"
+        );
+        assert!(
+            boxes[0].rect[2] > 850.0,
+            "right-aligned RTL text reaches the right margin: {:?}",
+            boxes[0].rect
+        );
+        let range = crate::annotations::EpubHighlightRange {
+            start_word: 2,
+            start_offset: 0,
+            end_word: 5,
+            end_offset: 0,
+        };
         let rects = epub.range_rects_on_page(0, &range);
         assert!(!rects.is_empty(), "first Persian line has a highlight box");
         for r in &rects {
             assert!(r.iter().all(|v| v.is_finite()) && r[2] > r[0] && r[3] > r[1]);
-            assert!(r[0] >= 0.0 && r[2] <= PAGE_W && r[1] >= 0.0 && r[3] <= PAGE_H, "{r:?}");
+            assert!(
+                r[0] >= 0.0 && r[2] <= PAGE_W && r[1] >= 0.0 && r[3] <= PAGE_H,
+                "{r:?}"
+            );
         }
         // Every word box of the selected range intersects one of its merged rectangles.
         for b in boxes.iter().filter(|b| (2..5).contains(&b.canon)) {
-            assert!(rects.iter().any(|r| b.rect[0] >= r[0] - 0.01 && b.rect[2] <= r[2] + 0.01), "word {b:?} is covered by {rects:?}");
+            assert!(
+                rects
+                    .iter()
+                    .any(|r| b.rect[0] >= r[0] - 0.01 && b.rect[2] <= r[2] + 0.01),
+                "word {b:?} is covered by {rects:?}"
+            );
         }
         // The lam-alef word لا is present and has a tight nonzero box.
         assert!(all.contains("لا إله"), "lam-alef fixture text is intact");
@@ -4730,7 +6132,10 @@ mod tests {
                 found = true;
             }
         }
-        assert!(found, "the same semantic range resolves after a font-size/line-spacing change");
+        assert!(
+            found,
+            "the same semantic range resolves after a font-size/line-spacing change"
+        );
 
         // Flow: the same range resolves in a column, right-aligned and with logical text untouched.
         let flow = reflowed.flow_layout(420.0, 760.0, 1);
@@ -4747,14 +6152,27 @@ mod tests {
             }
         }
         assert!(!flow_rects.is_empty(), "highlight resolves in Flow columns");
-        let header_boxes: Vec<_> = flow_boxes.iter().filter(|b| (0..=1).contains(&b.canon)).collect();
+        let header_boxes: Vec<_> = flow_boxes
+            .iter()
+            .filter(|b| (0..=1).contains(&b.canon))
+            .collect();
         if header_boxes.len() == 2 {
-            assert!(header_boxes[0].rect[0] > header_boxes[1].rect[0], "Flow header is RTL too");
+            assert!(
+                header_boxes[0].rect[0] > header_boxes[1].rect[0],
+                "Flow header is RTL too"
+            );
         }
         for r in &flow_rects {
-            assert!(r[0] >= 0.0 && r[2] <= 420.0, "Flow boxes are column-local: {r:?}");
+            assert!(
+                r[0] >= 0.0 && r[2] <= 420.0,
+                "Flow boxes are column-local: {r:?}"
+            );
         }
-        assert_eq!(reflowed.canonical_text(2, 5), "سلام دنیا؛ چطور هستید؟", "Flow never mutates logical copy");
+        assert_eq!(
+            reflowed.canonical_text(2, 5),
+            "سلام دنیا؛ چطور هستید؟",
+            "Flow never mutates logical copy"
+        );
     }
 
     #[test]
@@ -4783,9 +6201,18 @@ mod tests {
         let lines = chapter_lines(&epub);
         let texts: Vec<String> = lines
             .iter()
-            .map(|l| l.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "))
+            .map(|l| {
+                l.words
+                    .iter()
+                    .map(|w| w.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
             .collect();
-        assert_eq!(texts, ["متن قبل", "Hello world", "متن بعد", "داخل", "۱۲۳", "123"]);
+        assert_eq!(
+            texts,
+            ["متن قبل", "Hello world", "متن بعد", "داخل", "۱۲۳", "123"]
+        );
         let bases: Vec<bool> = lines.iter().map(|l| l.visual.base_rtl).collect();
         assert_eq!(
             bases,
@@ -4795,9 +6222,14 @@ mod tests {
         // The inherited RTL line with only Persian digits is right-aligned: its
         // ink box hugs the right margin instead of starting at the left margin.
         let (right0, right1) = lines[4].visual.word_box(0).expect("digit word box");
-        assert!(right0 > 850.0 && right1 > 880.0 && right1 <= PAGE_W, "inherited RTL digit line is right-aligned: {right0}..{right1}");
+        assert!(
+            right0 > 850.0 && right1 > 880.0 && right1 <= PAGE_W,
+            "inherited RTL digit line is right-aligned: {right0}..{right1}"
+        );
         let (ltr0, _) = lines[5].visual.word_box(0).expect("LTR digit box");
-        assert!(ltr0 < 120.0, "explicit LTR span's digits start at the left margin: {ltr0}");
+        assert!(
+            ltr0 < 120.0,
+            "explicit LTR span's digits start at the left margin: {ltr0}"
+        );
     }
-
 }

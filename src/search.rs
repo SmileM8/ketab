@@ -51,7 +51,14 @@ pub fn preview_around(text: &str, start: usize, len: usize, max_chars: usize) ->
     }
     let start = start.min(text.len());
     let end = (start + len).min(text.len());
-    let before = text[..start].chars().rev().take(max_chars / 3).collect::<String>().chars().rev().collect::<String>();
+    let before = text[..start]
+        .chars()
+        .rev()
+        .take(max_chars / 3)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect::<String>();
     let matched = text[start..end].chars().take(max_chars).collect::<String>();
     let after_budget = max_chars.saturating_sub(char_count(&before) + char_count(&matched));
     let after: String = text[end..].chars().take(after_budget).collect();
@@ -130,7 +137,10 @@ mod tests {
 
     #[test]
     fn ascii_search_is_case_insensitive() {
-        assert_eq!(find_all_ci("The dune and DUNE.", "dune"), vec![(4, 8), (13, 17)]);
+        assert_eq!(
+            find_all_ci("The dune and DUNE.", "dune"),
+            vec![(4, 8), (13, 17)]
+        );
         assert!(find_all_ci("abc", "").is_empty());
         assert!(find_all_ci("abc", "abcd").is_empty());
     }

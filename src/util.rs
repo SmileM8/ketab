@@ -13,7 +13,11 @@ pub struct Cache<K, V> {
 
 impl<K: Eq + Hash + Clone, V> Cache<K, V> {
     pub fn new(max_items: usize) -> Self {
-        Self { map: HashMap::new(), tick: 0, max_items: max_items.max(1) }
+        Self {
+            map: HashMap::new(),
+            tick: 0,
+            max_items: max_items.max(1),
+        }
     }
 
     pub fn get(&mut self, key: &K) -> Option<&V> {
@@ -35,7 +39,11 @@ impl<K: Eq + Hash + Clone, V> Cache<K, V> {
             // Caches hold only a handful of entries (pages), so a linear scan
             // for the least recently used slot is cheaper than maintaining a
             // second index; it only runs on the insert that overflows.
-            let oldest = self.map.iter().min_by_key(|(_, (_, t))| *t).map(|(k, _)| k.clone());
+            let oldest = self
+                .map
+                .iter()
+                .min_by_key(|(_, (_, t))| *t)
+                .map(|(k, _)| k.clone());
             match oldest {
                 Some(k) => {
                     self.map.remove(&k);
@@ -48,15 +56,21 @@ impl<K: Eq + Hash + Clone, V> Cache<K, V> {
 
 /// Extension (lowercase, without the dot) of a path.
 pub fn ext_lower(path: &std::path::Path) -> String {
-    path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+    path.extension()
+        .map(|e| e.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default()
 }
 
 pub fn file_name(path: &std::path::Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string())
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
 }
 
 pub fn stem(path: &std::path::Path) -> String {
-    path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    path.file_stem()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 pub fn human_bytes(n: u64) -> String {
@@ -88,8 +102,12 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
             while j < bb.len() && bb[j].is_ascii_digit() {
                 j += 1;
             }
-            let na = std::str::from_utf8(&ab[si..i]).unwrap_or("0").trim_start_matches('0');
-            let nb = std::str::from_utf8(&bb[sj..j]).unwrap_or("0").trim_start_matches('0');
+            let na = std::str::from_utf8(&ab[si..i])
+                .unwrap_or("0")
+                .trim_start_matches('0');
+            let nb = std::str::from_utf8(&bb[sj..j])
+                .unwrap_or("0")
+                .trim_start_matches('0');
             let ord = na.len().cmp(&nb.len()).then_with(|| na.cmp(nb));
             if ord != std::cmp::Ordering::Equal {
                 return ord;
@@ -174,9 +192,14 @@ mod tests {
 
     #[test]
     fn natural_order_handles_numbers_and_case() {
-        let mut v = vec!["page10", "page2", "Page1", "page02", "page2b", "page2a", "10", "2"];
+        let mut v = vec![
+            "page10", "page2", "Page1", "page02", "page2b", "page2a", "10", "2",
+        ];
         v.sort_by(|a, b| natural_cmp(a, b));
-        assert_eq!(v, vec!["2", "10", "Page1", "page2", "page02", "page2a", "page2b", "page10"]);
+        assert_eq!(
+            v,
+            vec!["2", "10", "Page1", "page2", "page02", "page2a", "page2b", "page10"]
+        );
         assert_eq!(natural_cmp("a", "A"), Ordering::Equal);
         assert_eq!(natural_cmp("img12", "img9"), Ordering::Greater);
         assert_eq!(natural_cmp("img12", "img12"), Ordering::Equal);
@@ -189,15 +212,25 @@ mod tests {
         assert_eq!(natural_cmp("a", "a1"), Ordering::Less);
         assert_eq!(natural_cmp("a1", "a"), Ordering::Greater);
         // Very long digit runs compare numerically without overflowing.
-        assert_eq!(natural_cmp("x999999999999999999999999", "x1000000000000000000000000"), Ordering::Less);
+        assert_eq!(
+            natural_cmp("x999999999999999999999999", "x1000000000000000000000000"),
+            Ordering::Less
+        );
         // Sorting with this comparator is consistent: every pair orders the same
         // way regardless of the order in which it is compared (antisymmetry and
         // transitivity checks on a small confusing corpus).
-        let corpus = ["page2", "page02", "page2a", "page2b", "Page2", "page2A", "page0002", "page2 ", "page10", "page2_", "p2", "page"];
+        let corpus = [
+            "page2", "page02", "page2a", "page2b", "Page2", "page2A", "page0002", "page2 ",
+            "page10", "page2_", "p2", "page",
+        ];
         for a in corpus {
             assert_eq!(natural_cmp(a, a), Ordering::Equal);
             for b in corpus {
-                assert_eq!(natural_cmp(a, b), natural_cmp(b, a).reverse(), "{a:?} vs {b:?}");
+                assert_eq!(
+                    natural_cmp(a, b),
+                    natural_cmp(b, a).reverse(),
+                    "{a:?} vs {b:?}"
+                );
                 for c in corpus {
                     use Ordering::*;
                     let (ab, bc, ac) = (natural_cmp(a, b), natural_cmp(b, c), natural_cmp(a, c));

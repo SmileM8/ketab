@@ -27,9 +27,9 @@
 //! persists them after a successful import/removal/download and reflows when the
 //! selection changes.
 
-use ab_glyph::FontArc;
 use crate::pdf::font::{fallback, Family};
 use crate::settings::{atomic_write, CustomFont, FontSettings};
+use ab_glyph::FontArc;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::Read;
@@ -37,7 +37,11 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// The three generic built-ins resolved from the platform's system fonts.
-pub const GENERIC_FONTS: [(&str, &str); 3] = [("serif", "Serif"), ("sans", "Sans Serif"), ("mono", "Monospace")];
+pub const GENERIC_FONTS: [(&str, &str); 3] = [
+    ("serif", "Serif"),
+    ("sans", "Sans Serif"),
+    ("mono", "Monospace"),
+];
 
 /// Ordered roles of every [`OptionalFont`]: regular, bold, italic, bold italic.
 pub const FACE_ROLES: [&str; 4] = ["regular", "bold", "italic", "bold-italic"];
@@ -121,10 +125,22 @@ pub static OPTIONAL_FONTS: [OptionalFont; 7] = [
         blurb: "Contemporary serif with calligraphic warmth",
         download_bytes: 411_549,
         faces: [
-            OptionalFace { bytes: 96_767, sha256: "70517be0ff6d421263885bc50600677ebb72d32497eaf1315323f765b88bbae8" },
-            OptionalFace { bytes: 106_120, sha256: "e3f192356f100a48d6f4cdbd7af15b5c97cd272dcdf7d3498fe72821e341de6a" },
-            OptionalFace { bytes: 102_860, sha256: "f104619bc3006aede6e5d7c951d1c4c74ca4d8e93e33923b21a0fbd5a56cdce4" },
-            OptionalFace { bytes: 105_802, sha256: "5eda980f68134d0f695c73b73851d0ee376912bd519477fe72223f43027cda2d" },
+            OptionalFace {
+                bytes: 96_767,
+                sha256: "70517be0ff6d421263885bc50600677ebb72d32497eaf1315323f765b88bbae8",
+            },
+            OptionalFace {
+                bytes: 106_120,
+                sha256: "e3f192356f100a48d6f4cdbd7af15b5c97cd272dcdf7d3498fe72821e341de6a",
+            },
+            OptionalFace {
+                bytes: 102_860,
+                sha256: "f104619bc3006aede6e5d7c951d1c4c74ca4d8e93e33923b21a0fbd5a56cdce4",
+            },
+            OptionalFace {
+                bytes: 105_802,
+                sha256: "5eda980f68134d0f695c73b73851d0ee376912bd519477fe72223f43027cda2d",
+            },
         ],
     },
     OptionalFont {
@@ -134,10 +150,22 @@ pub static OPTIONAL_FONTS: [OptionalFont; 7] = [
         blurb: "Long-form reading serif designed for screens",
         download_bytes: 578_278,
         faces: [
-            OptionalFace { bytes: 138_219, sha256: "6e8a37b6c63badfce7cb8b8aa23ec2db6b6c2495f207a735d570c406d111aa6c" },
-            OptionalFace { bytes: 150_093, sha256: "00b5c0db905103acab9c9f50afcb0450fa87466654010e5e76d81864a9fe28ee" },
-            OptionalFace { bytes: 138_853, sha256: "c844a818a3986880ef27572896bd1aed219a91bcba8aeab12113893055f8f8eb" },
-            OptionalFace { bytes: 151_113, sha256: "325a11a667a1a7e1b157ff24e4c8fef00cfb40d3789ed26413b696216fa79db6" },
+            OptionalFace {
+                bytes: 138_219,
+                sha256: "6e8a37b6c63badfce7cb8b8aa23ec2db6b6c2495f207a735d570c406d111aa6c",
+            },
+            OptionalFace {
+                bytes: 150_093,
+                sha256: "00b5c0db905103acab9c9f50afcb0450fa87466654010e5e76d81864a9fe28ee",
+            },
+            OptionalFace {
+                bytes: 138_853,
+                sha256: "c844a818a3986880ef27572896bd1aed219a91bcba8aeab12113893055f8f8eb",
+            },
+            OptionalFace {
+                bytes: 151_113,
+                sha256: "325a11a667a1a7e1b157ff24e4c8fef00cfb40d3789ed26413b696216fa79db6",
+            },
         ],
     },
     OptionalFont {
@@ -147,10 +175,22 @@ pub static OPTIONAL_FONTS: [OptionalFont; 7] = [
         blurb: "Graceful old-style Garamond revival",
         download_bytes: 1_246_719,
         faces: [
-            OptionalFace { bytes: 300_463, sha256: "5e9f644cf333486f64097483ee96931a055acb1682693a7c2c6724530aeb9bd2" },
-            OptionalFace { bytes: 333_788, sha256: "a5cc620078637b3ae799e5259cc2d1ee40d0d93c798e6efec4e4f98f13560710" },
-            OptionalFace { bytes: 295_361, sha256: "057098b88a5b0f05bf869385b207229f57bc391d8d9dd97db699c789036f850d" },
-            OptionalFace { bytes: 317_107, sha256: "a73260cbd1c028e501b6280914c96da79363a5d80e32588954ea340d9d3de96c" },
+            OptionalFace {
+                bytes: 300_463,
+                sha256: "5e9f644cf333486f64097483ee96931a055acb1682693a7c2c6724530aeb9bd2",
+            },
+            OptionalFace {
+                bytes: 333_788,
+                sha256: "a5cc620078637b3ae799e5259cc2d1ee40d0d93c798e6efec4e4f98f13560710",
+            },
+            OptionalFace {
+                bytes: 295_361,
+                sha256: "057098b88a5b0f05bf869385b207229f57bc391d8d9dd97db699c789036f850d",
+            },
+            OptionalFace {
+                bytes: 317_107,
+                sha256: "a73260cbd1c028e501b6280914c96da79363a5d80e32588954ea340d9d3de96c",
+            },
         ],
     },
     OptionalFont {
@@ -160,10 +200,22 @@ pub static OPTIONAL_FONTS: [OptionalFont; 7] = [
         blurb: "Sturdy screen serif with a generous x-height",
         download_bytes: 423_982,
         faces: [
-            OptionalFace { bytes: 104_901, sha256: "14bbeb3141d01ab108d9648b72f0b9e830047237d788684205c0e5e88c1e0247" },
-            OptionalFace { bytes: 105_133, sha256: "e1cb177ae34bbc3a10664c7f6c43c4b1f2a558d36abc0cbbe7dcd43ac711abef" },
-            OptionalFace { bytes: 106_944, sha256: "1e76ac5c97b92ddf3142b53d04f86f5964fff9339297d3458387ea2b6efc3bd8" },
-            OptionalFace { bytes: 107_004, sha256: "be07463c8a1e8ff328ae54dde84ce06fdf9b6304997dc1354d77a507fd62e254" },
+            OptionalFace {
+                bytes: 104_901,
+                sha256: "14bbeb3141d01ab108d9648b72f0b9e830047237d788684205c0e5e88c1e0247",
+            },
+            OptionalFace {
+                bytes: 105_133,
+                sha256: "e1cb177ae34bbc3a10664c7f6c43c4b1f2a558d36abc0cbbe7dcd43ac711abef",
+            },
+            OptionalFace {
+                bytes: 106_944,
+                sha256: "1e76ac5c97b92ddf3142b53d04f86f5964fff9339297d3458387ea2b6efc3bd8",
+            },
+            OptionalFace {
+                bytes: 107_004,
+                sha256: "be07463c8a1e8ff328ae54dde84ce06fdf9b6304997dc1354d77a507fd62e254",
+            },
         ],
     },
     OptionalFont {
@@ -173,10 +225,22 @@ pub static OPTIONAL_FONTS: [OptionalFont; 7] = [
         blurb: "Crisp, versatile sans tuned for screens",
         download_bytes: 822_257,
         faces: [
-            OptionalFace { bytes: 198_564, sha256: "9d2bede59c263d91c969d07bc2ebf6c8dc89e19ba1d25777e70c02505c753fba" },
-            OptionalFace { bytes: 203_914, sha256: "c7d5aed91cc4fc2bf5e83e27e910623f9abc7ad3296fb6874c21b367455043f8" },
-            OptionalFace { bytes: 207_090, sha256: "bf8807193680af73337e3e08da878cf3f98a8d3e53320dc70cbdc5f32d515cd9" },
-            OptionalFace { bytes: 212_689, sha256: "6d233698815158a0933c85f76d0eecb4aa65cf6537edf07673ed04729dd123a0" },
+            OptionalFace {
+                bytes: 198_564,
+                sha256: "9d2bede59c263d91c969d07bc2ebf6c8dc89e19ba1d25777e70c02505c753fba",
+            },
+            OptionalFace {
+                bytes: 203_914,
+                sha256: "c7d5aed91cc4fc2bf5e83e27e910623f9abc7ad3296fb6874c21b367455043f8",
+            },
+            OptionalFace {
+                bytes: 207_090,
+                sha256: "bf8807193680af73337e3e08da878cf3f98a8d3e53320dc70cbdc5f32d515cd9",
+            },
+            OptionalFace {
+                bytes: 212_689,
+                sha256: "6d233698815158a0933c85f76d0eecb4aa65cf6537edf07673ed04729dd123a0",
+            },
         ],
     },
     OptionalFont {
@@ -186,10 +250,22 @@ pub static OPTIONAL_FONTS: [OptionalFont; 7] = [
         blurb: "Friendly humanist sans with open letterforms",
         download_bytes: 341_745,
         faces: [
-            OptionalFace { bytes: 84_861, sha256: "a2b36192b62fe6be94c74fe716ac6ddde4393e129a7c2aaee4026a5331885192" },
-            OptionalFace { bytes: 82_955, sha256: "6332ae1c7ec8528a83360b3e3b92a29ba3e889f48c838359aa7b75eebee4c10e" },
-            OptionalFace { bytes: 88_192, sha256: "a559a2c21aab6ebc9ea8d6316af7dc4462eaf6e7a7d8c201852770b6d8f19bdf" },
-            OptionalFace { bytes: 85_737, sha256: "e3bebcc26250fd1d9a6915ee2954ac7cbe3a3647e999b20154df1db8bb8e22c9" },
+            OptionalFace {
+                bytes: 84_861,
+                sha256: "a2b36192b62fe6be94c74fe716ac6ddde4393e129a7c2aaee4026a5331885192",
+            },
+            OptionalFace {
+                bytes: 82_955,
+                sha256: "6332ae1c7ec8528a83360b3e3b92a29ba3e889f48c838359aa7b75eebee4c10e",
+            },
+            OptionalFace {
+                bytes: 88_192,
+                sha256: "a559a2c21aab6ebc9ea8d6316af7dc4462eaf6e7a7d8c201852770b6d8f19bdf",
+            },
+            OptionalFace {
+                bytes: 85_737,
+                sha256: "e3bebcc26250fd1d9a6915ee2954ac7cbe3a3647e999b20154df1db8bb8e22c9",
+            },
         ],
     },
     OptionalFont {
@@ -199,10 +275,22 @@ pub static OPTIONAL_FONTS: [OptionalFont; 7] = [
         blurb: "High-clarity sans built for low-vision readers",
         download_bytes: 122_799,
         faces: [
-            OptionalFace { bytes: 29_336, sha256: "cf615fe62c6a3f58979afc3d6a48ecc568b7983fb6f07a356685d98fd0dcb91d" },
-            OptionalFace { bytes: 30_115, sha256: "16843eb2fdcb6fd2ad272767078b3e3256ee012cc252a8731e6d2f0e719b32c9" },
-            OptionalFace { bytes: 31_459, sha256: "b749791eaf1604c2c6cc0063b45c9a9c082fe658c8a7e28b7bf9121b2120eb50" },
-            OptionalFace { bytes: 31_889, sha256: "4956824cdc387d32ee81a7ddb657eca9ba6e8574d5de92732da48d23b5638688" },
+            OptionalFace {
+                bytes: 29_336,
+                sha256: "cf615fe62c6a3f58979afc3d6a48ecc568b7983fb6f07a356685d98fd0dcb91d",
+            },
+            OptionalFace {
+                bytes: 30_115,
+                sha256: "16843eb2fdcb6fd2ad272767078b3e3256ee012cc252a8731e6d2f0e719b32c9",
+            },
+            OptionalFace {
+                bytes: 31_459,
+                sha256: "b749791eaf1604c2c6cc0063b45c9a9c082fe658c8a7e28b7bf9121b2120eb50",
+            },
+            OptionalFace {
+                bytes: 31_889,
+                sha256: "4956824cdc387d32ee81a7ddb657eca9ba6e8574d5de92732da48d23b5638688",
+            },
         ],
     },
 ];
@@ -231,7 +319,8 @@ struct OptionalFaceSet {
     faces: [FontArc; 4],
     sources: [Arc<[u8]>; 4],
 }
-static OPTIONAL_FACE_CACHE: Mutex<Option<HashMap<(PathBuf, usize), OptionalFaceSet>>> = Mutex::new(None);
+static OPTIONAL_FACE_CACHE: Mutex<Option<HashMap<(PathBuf, usize), OptionalFaceSet>>> =
+    Mutex::new(None);
 
 /// The faces needed to lay out one book, plus a label for the UI/status line.
 #[derive(Clone)]
@@ -270,11 +359,17 @@ pub fn is_builtin_key(key: &str) -> bool {
 /// Label of any built-in/optional family without touching the filesystem or
 /// checking whether the optional files have been downloaded.
 pub fn builtin_label(key: &str) -> Option<&'static str> {
-    BUILTIN_FONTS.iter().find(|(k, _)| *k == key).map(|(_, label)| *label)
+    BUILTIN_FONTS
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, label)| *label)
 }
 
 fn builtin_key(family: &str) -> Option<&'static str> {
-    BUILTIN_FONTS.iter().find(|(key, _)| *key == family).map(|(key, _)| *key)
+    BUILTIN_FONTS
+        .iter()
+        .find(|(key, _)| *key == family)
+        .map(|(key, _)| *key)
 }
 
 /// Human-readable download size, e.g. `402 KB`, `1.2 MB`, `3.8 MB`.
@@ -299,7 +394,10 @@ pub fn format_size(bytes: usize) -> String {
 /// Immutable HTTPS URL for one optional face at [`FONT_SOURCE_COMMIT`].
 pub fn optional_face_url(entry: &OptionalFont, role: usize) -> String {
     debug_assert!(role < FACE_ROLES.len());
-    format!("{FONT_SOURCE_BASE}/{}/{}.deflate", entry.key, FACE_ROLES[role])
+    format!(
+        "{FONT_SOURCE_BASE}/{}/{}.deflate",
+        entry.key, FACE_ROLES[role]
+    )
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -314,18 +412,27 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 /// Check an asset against the catalogue's pinned size and SHA-256. Used by the
 /// downloader before accepting each face and again by [`store_optional_family`].
-pub(crate) fn verify_optional_digest(entry: &OptionalFont, role: usize, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn verify_optional_digest(
+    entry: &OptionalFont,
+    role: usize,
+    bytes: &[u8],
+) -> Result<(), String> {
     let Some(face) = entry.faces.get(role) else {
         return Err(format!("unknown face index {role}"));
     };
     if bytes.len() != face.bytes {
         return Err(format!(
             "the {} face did not match the expected size (got {}, expected {} bytes)",
-            FACE_ROLES[role], bytes.len(), face.bytes
+            FACE_ROLES[role],
+            bytes.len(),
+            face.bytes
         ));
     }
     if sha256_hex(bytes) != face.sha256 {
-        return Err(format!("the {} face failed its integrity check", FACE_ROLES[role]));
+        return Err(format!(
+            "the {} face failed its integrity check",
+            FACE_ROLES[role]
+        ));
     }
     Ok(())
 }
@@ -335,7 +442,9 @@ fn optional_root(data_dir: &Path) -> PathBuf {
 }
 
 fn is_real_dir(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).map(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir()).unwrap_or(false)
+    std::fs::symlink_metadata(path)
+        .map(|meta| !meta.file_type().is_symlink() && meta.file_type().is_dir())
+        .unwrap_or(false)
 }
 
 /// The optional root only when `<data dir>/fonts` and `<data dir>/fonts/optional`
@@ -358,7 +467,11 @@ pub fn optional_family_dir(data_dir: &Path, key: &str) -> Option<PathBuf> {
 pub fn optional_face_path(data_dir: &Path, key: &str, role: usize) -> Option<PathBuf> {
     let entry = optional(key)?;
     let role = FACE_ROLES.get(role)?;
-    Some(optional_root(data_dir).join(entry.key).join(format!("{role}.deflate")))
+    Some(
+        optional_root(data_dir)
+            .join(entry.key)
+            .join(format!("{role}.deflate")),
+    )
 }
 
 fn install_marker(entry: &OptionalFont) -> String {
@@ -378,7 +491,11 @@ fn installed_in(data_dir: &Path, entry: &OptionalFont) -> bool {
     if !is_real_dir(&dir) {
         return false;
     }
-    if std::fs::read_to_string(dir.join(OPTIONAL_MARKER)).ok().as_deref() != Some(install_marker(entry).as_str()) {
+    if std::fs::read_to_string(dir.join(OPTIONAL_MARKER))
+        .ok()
+        .as_deref()
+        != Some(install_marker(entry).as_str())
+    {
         return false;
     }
     entry.faces.iter().enumerate().all(|(role, face)| {
@@ -402,7 +519,11 @@ pub fn is_installed(data_dir: &Path, key: &str) -> bool {
 fn canonical_optional_face(data_dir: &Path, entry: &OptionalFont, role: usize) -> Option<PathBuf> {
     let root = checked_optional_root(data_dir)?;
     let root = std::fs::canonicalize(root).ok()?;
-    let path = std::fs::canonicalize(root.join(entry.key).join(format!("{}.deflate", FACE_ROLES[role]))).ok()?;
+    let path = std::fs::canonicalize(
+        root.join(entry.key)
+            .join(format!("{}.deflate", FACE_ROLES[role])),
+    )
+    .ok()?;
     (path.starts_with(&root) && path.is_file()).then_some(path)
 }
 
@@ -437,12 +558,16 @@ fn decode_face_source(asset: &[u8]) -> Option<(FontArc, Arc<[u8]>)> {
 }
 
 fn optional_cache_get(key: &(PathBuf, usize)) -> Option<OptionalFaceSet> {
-    let guard = OPTIONAL_FACE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = OPTIONAL_FACE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.as_ref()?.get(key).cloned()
 }
 
 fn optional_cache_insert(key: (PathBuf, usize), faces: OptionalFaceSet) {
-    let mut guard = OPTIONAL_FACE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = OPTIONAL_FACE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     guard.get_or_insert_with(HashMap::new).insert(key, faces);
 }
 
@@ -453,7 +578,9 @@ pub fn invalidate_optional_cache(data_dir: &Path, key: &str) {
     let Some(index) = optional_index(key) else {
         return;
     };
-    let mut guard = OPTIONAL_FACE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = OPTIONAL_FACE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some(cache) = guard.as_mut() {
         cache.remove(&(data_dir.to_path_buf(), index));
     }
@@ -464,8 +591,12 @@ fn optional_cache_contains(data_dir: &Path, key: &str) -> bool {
     let Some(index) = optional_index(key) else {
         return false;
     };
-    let guard = OPTIONAL_FACE_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    guard.as_ref().is_some_and(|cache| cache.contains_key(&(data_dir.to_path_buf(), index)))
+    let guard = OPTIONAL_FACE_CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    guard
+        .as_ref()
+        .is_some_and(|cache| cache.contains_key(&(data_dir.to_path_buf(), index)))
 }
 
 /// Read, verify and decode all four installed faces of an optional family from
@@ -485,7 +616,10 @@ fn load_optional_family(entry: &OptionalFont, data_dir: &Path) -> Option<Optiona
         faces.push(face);
         sources.push(source);
     }
-    Some(OptionalFaceSet { faces: faces.try_into().ok()?, sources: sources.try_into().ok()? })
+    Some(OptionalFaceSet {
+        faces: faces.try_into().ok()?,
+        sources: sources.try_into().ok()?,
+    })
 }
 
 /// Resolve one of the three generic families through the PDF engine's cache.
@@ -495,13 +629,22 @@ fn generic_builtin(key: &str) -> ResolvedFonts {
         "mono" => ("mono", Family::Mono),
         _ => ("serif", Family::Serif),
     };
-    let source = |bold: bool, italic: bool| Some(Arc::<[u8]>::from(crate::pdf::font::fallback_source(family, bold, italic)));
+    let source = |bold: bool, italic: bool| {
+        Some(Arc::<[u8]>::from(crate::pdf::font::fallback_source(
+            family, bold, italic,
+        )))
+    };
     ResolvedFonts {
         body: fallback(family, false, false),
         bold: fallback(family, true, false),
         italic: fallback(family, false, true),
         bold_italic: fallback(family, true, true),
-        sources: [source(false, false), source(true, false), source(false, true), source(true, true)],
+        sources: [
+            source(false, false),
+            source(true, false),
+            source(false, true),
+            source(true, true),
+        ],
         family_label: builtin_label(key).unwrap_or("Serif").to_string(),
     }
 }
@@ -514,7 +657,14 @@ fn optional_builtin(index: usize, data_dir: &Path) -> ResolvedFonts {
     let cache_key = (data_dir.to_path_buf(), index);
     if let Some(set) = optional_cache_get(&cache_key) {
         let [body, bold, italic, bold_italic] = set.faces;
-        return ResolvedFonts { body, bold, italic, bold_italic, sources: set.sources.map(Some), family_label: entry.label.to_string() };
+        return ResolvedFonts {
+            body,
+            bold,
+            italic,
+            bold_italic,
+            sources: set.sources.map(Some),
+            family_label: entry.label.to_string(),
+        };
     }
     let Some(set) = load_optional_family(entry, data_dir) else {
         let label = if is_installed(data_dir, entry.key) {
@@ -522,11 +672,21 @@ fn optional_builtin(index: usize, data_dir: &Path) -> ResolvedFonts {
         } else {
             format!("Serif ({} not downloaded)", entry.label)
         };
-        return ResolvedFonts { family_label: label, ..generic_builtin("serif") };
+        return ResolvedFonts {
+            family_label: label,
+            ..generic_builtin("serif")
+        };
     };
     optional_cache_insert(cache_key, set.clone());
     let [body, bold, italic, bold_italic] = set.faces;
-    ResolvedFonts { body, bold, italic, bold_italic, sources: set.sources.map(Some), family_label: entry.label.to_string() }
+    ResolvedFonts {
+        body,
+        bold,
+        italic,
+        bold_italic,
+        sources: set.sources.map(Some),
+        family_label: entry.label.to_string(),
+    }
 }
 
 /// Resolve one of the catalogue keys: generic system families through the PDF
@@ -540,12 +700,19 @@ fn builtin(key: &str, data_dir: &Path) -> ResolvedFonts {
 
 /// Generic serif with a label that explains why the chosen custom font is absent.
 fn serif_fallback() -> ResolvedFonts {
-    ResolvedFonts { family_label: UNAVAILABLE_LABEL.to_string(), ..generic_builtin("serif") }
+    ResolvedFonts {
+        family_label: UNAVAILABLE_LABEL.to_string(),
+        ..generic_builtin("serif")
+    }
 }
 
 fn custom_label(entry: &CustomFont) -> String {
     let name = entry.name.trim();
-    if name.is_empty() { DEFAULT_CUSTOM_NAME.to_string() } else { name.to_string() }
+    if name.is_empty() {
+        DEFAULT_CUSTOM_NAME.to_string()
+    } else {
+        name.to_string()
+    }
 }
 
 /// Resolve the selected family for EPUB layout. Never fails: falls back to the
@@ -558,8 +725,15 @@ pub fn resolve(settings: &FontSettings, data_dir: &Path) -> ResolvedFonts {
         return builtin(key, data_dir);
     }
     // Anything else is a custom reference, with or without the "custom:" prefix.
-    let id = settings.family.strip_prefix("custom:").unwrap_or(&settings.family);
-    let Some(entry) = settings.custom.iter().find(|f| !id.is_empty() && f.id == id) else {
+    let id = settings
+        .family
+        .strip_prefix("custom:")
+        .unwrap_or(&settings.family);
+    let Some(entry) = settings
+        .custom
+        .iter()
+        .find(|f| !id.is_empty() && f.id == id)
+    else {
         return serif_fallback();
     };
     let Some((face, source)) = load_custom(entry, data_dir) else {
@@ -571,7 +745,12 @@ pub fn resolve(settings: &FontSettings, data_dir: &Path) -> ResolvedFonts {
         bold: face.clone(),
         italic: face.clone(),
         bold_italic: face,
-        sources: [Some(source.clone()), Some(source.clone()), Some(source.clone()), Some(source)],
+        sources: [
+            Some(source.clone()),
+            Some(source.clone()),
+            Some(source.clone()),
+            Some(source),
+        ],
         family_label: custom_label(entry),
     }
 }
@@ -620,12 +799,19 @@ pub fn store_optional_family(data_dir: &Path, key: &str, assets: &[Vec<u8>]) -> 
     };
     let entry = &OPTIONAL_FONTS[index];
     if assets.len() != FACE_ROLES.len() {
-        return Err(format!("expected {} faces, got {}", FACE_ROLES.len(), assets.len()));
+        return Err(format!(
+            "expected {} faces, got {}",
+            FACE_ROLES.len(),
+            assets.len()
+        ));
     }
     for (role, bytes) in assets.iter().enumerate() {
         verify_optional_digest(entry, role, bytes).map_err(|e| format!("{e}."))?;
         if decode_face(bytes).is_none() {
-            return Err(format!("the {} face is not a valid font.", FACE_ROLES[role]));
+            return Err(format!(
+                "the {} face is not a valid font.",
+                FACE_ROLES[role]
+            ));
         }
     }
 
@@ -637,7 +823,8 @@ pub fn store_optional_family(data_dir: &Path, key: &str, assets: &[Vec<u8>]) -> 
         }
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir_all(&fonts_dir).map_err(|e| format!("cannot create the fonts folder: {e}"))?;
+            std::fs::create_dir_all(&fonts_dir)
+                .map_err(|e| format!("cannot create the fonts folder: {e}"))?;
         }
         Err(e) => return Err(format!("cannot inspect the fonts folder: {e}")),
     }
@@ -648,14 +835,18 @@ pub fn store_optional_family(data_dir: &Path, key: &str, assets: &[Vec<u8>]) -> 
         }
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir(&root).map_err(|e| format!("cannot create the optional fonts folder: {e}"))?;
+            std::fs::create_dir(&root)
+                .map_err(|e| format!("cannot create the optional fonts folder: {e}"))?;
         }
         Err(e) => return Err(format!("cannot inspect the optional fonts folder: {e}")),
     }
     let final_dir = root.join(entry.key);
     if let Ok(meta) = std::fs::symlink_metadata(&final_dir) {
         if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-            return Err(format!("the destination for {} is not a managed folder.", entry.label));
+            return Err(format!(
+                "the destination for {} is not a managed folder.",
+                entry.label
+            ));
         }
     }
 
@@ -671,19 +862,30 @@ pub fn store_optional_family(data_dir: &Path, key: &str, assets: &[Vec<u8>]) -> 
         })
         .ok_or_else(|| format!("cannot allocate a staging folder for {}.", entry.label))?
         .map_err(|e| format!("cannot create a staging folder for {}: {e}", entry.label))?;
-    let mut guard = StagingGuard { path: staging.clone(), armed: true };
+    let mut guard = StagingGuard {
+        path: staging.clone(),
+        armed: true,
+    };
 
     for (role, bytes) in assets.iter().enumerate() {
-        atomic_write(&staging.join(format!("{}.deflate", FACE_ROLES[role])), bytes)
-            .map_err(|e| format!("cannot stage the {} face: {e}", FACE_ROLES[role]))?;
+        atomic_write(
+            &staging.join(format!("{}.deflate", FACE_ROLES[role])),
+            bytes,
+        )
+        .map_err(|e| format!("cannot stage the {} face: {e}", FACE_ROLES[role]))?;
     }
-    atomic_write(&staging.join(OPTIONAL_MARKER), install_marker(entry).as_bytes())
-        .map_err(|e| format!("cannot write the install marker: {e}"))?;
+    atomic_write(
+        &staging.join(OPTIONAL_MARKER),
+        install_marker(entry).as_bytes(),
+    )
+    .map_err(|e| format!("cannot write the install marker: {e}"))?;
 
     if final_dir.exists() {
-        std::fs::remove_dir_all(&final_dir).map_err(|e| format!("cannot replace the existing {} download: {e}", entry.label))?;
+        std::fs::remove_dir_all(&final_dir)
+            .map_err(|e| format!("cannot replace the existing {} download: {e}", entry.label))?;
     }
-    std::fs::rename(&staging, &final_dir).map_err(|e| format!("cannot finish installing {}: {e}", entry.label))?;
+    std::fs::rename(&staging, &final_dir)
+        .map_err(|e| format!("cannot finish installing {}: {e}", entry.label))?;
     guard.armed = false;
     invalidate_optional_cache(data_dir, entry.key);
     Ok(())
@@ -703,8 +905,14 @@ pub fn remove_optional_font(data_dir: &Path, key: &str) -> Result<bool, String> 
         // Either nothing has ever been downloaded or the storage path is not
         // an ordinary directory; never follow an unexpected path to delete it.
         let path = optional_root(data_dir);
-        if std::fs::symlink_metadata(&path).is_ok() || std::fs::symlink_metadata(data_dir.join("fonts")).is_ok_and(|m| m.file_type().is_symlink()) {
-            return Err(format!("the downloaded {} font folder is not managed by Ketab.", entry.label));
+        if std::fs::symlink_metadata(&path).is_ok()
+            || std::fs::symlink_metadata(data_dir.join("fonts"))
+                .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(format!(
+                "the downloaded {} font folder is not managed by Ketab.",
+                entry.label
+            ));
         }
         return Ok(false);
     };
@@ -712,17 +920,36 @@ pub fn remove_optional_font(data_dir: &Path, key: &str) -> Result<bool, String> 
     let meta = match std::fs::symlink_metadata(&dir) {
         Ok(meta) => meta,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(e) => return Err(format!("cannot inspect the downloaded {} font: {e}", entry.label)),
+        Err(e) => {
+            return Err(format!(
+                "cannot inspect the downloaded {} font: {e}",
+                entry.label
+            ))
+        }
     };
     if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-        return Err(format!("the downloaded {} font folder is not managed by Ketab.", entry.label));
+        return Err(format!(
+            "the downloaded {} font folder is not managed by Ketab.",
+            entry.label
+        ));
     }
-    let root_canon = std::fs::canonicalize(&root).map_err(|e| format!("cannot resolve the optional fonts folder: {e}"))?;
-    let dir_canon = std::fs::canonicalize(&dir).map_err(|e| format!("cannot resolve the downloaded {} font folder: {e}", entry.label))?;
-    if dir_canon.parent() != Some(root_canon.as_path()) || dir_canon.file_name().and_then(|name| name.to_str()) != Some(entry.key) {
-        return Err("refusing to remove a folder outside Ketab's optional font storage.".to_string());
+    let root_canon = std::fs::canonicalize(&root)
+        .map_err(|e| format!("cannot resolve the optional fonts folder: {e}"))?;
+    let dir_canon = std::fs::canonicalize(&dir).map_err(|e| {
+        format!(
+            "cannot resolve the downloaded {} font folder: {e}",
+            entry.label
+        )
+    })?;
+    if dir_canon.parent() != Some(root_canon.as_path())
+        || dir_canon.file_name().and_then(|name| name.to_str()) != Some(entry.key)
+    {
+        return Err(
+            "refusing to remove a folder outside Ketab's optional font storage.".to_string(),
+        );
     }
-    std::fs::remove_dir_all(&dir_canon).map_err(|e| format!("cannot remove the downloaded {} font: {e}", entry.label))?;
+    std::fs::remove_dir_all(&dir_canon)
+        .map_err(|e| format!("cannot remove the downloaded {} font: {e}", entry.label))?;
     Ok(true)
 }
 
@@ -768,23 +995,45 @@ fn load_custom(entry: &CustomFont, data_dir: &Path) -> Option<(FontArc, Arc<[u8]
 /// entry and select it. Settings are only changed after the copy is written, so
 /// on any error they stay exactly as they were. The caller persists settings and
 /// triggers a reflow.
-pub fn import_font(source: &Path, settings: &mut FontSettings, data_dir: &Path) -> Result<CustomFont, String> {
-    let src = std::fs::canonicalize(source).map_err(|e| format!("Cannot open font file \"{}\": {e}", source.display()))?;
+pub fn import_font(
+    source: &Path,
+    settings: &mut FontSettings,
+    data_dir: &Path,
+) -> Result<CustomFont, String> {
+    let src = std::fs::canonicalize(source)
+        .map_err(|e| format!("Cannot open font file \"{}\": {e}", source.display()))?;
     if !src.is_file() {
-        return Err(format!("\"{}\" is not a file. Choose a .ttf or .otf font file.", source.display()));
+        return Err(format!(
+            "\"{}\" is not a file. Choose a .ttf or .otf font file.",
+            source.display()
+        ));
     }
-    let ext = src.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
     if ext != "ttf" && ext != "otf" {
         return Err(unsupported_format(&ext));
     }
-    let len = std::fs::metadata(&src).map_err(|e| format!("Cannot read font file \"{}\": {e}", source.display()))?.len();
+    let len = std::fs::metadata(&src)
+        .map_err(|e| format!("Cannot read font file \"{}\": {e}", source.display()))?
+        .len();
     if len > MAX_FONT_BYTES {
         let mb = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
-        return Err(format!("Font file is too large ({:.1} MB). The maximum size is {:.0} MB.", mb(len), mb(MAX_FONT_BYTES)));
+        return Err(format!(
+            "Font file is too large ({:.1} MB). The maximum size is {:.0} MB.",
+            mb(len),
+            mb(MAX_FONT_BYTES)
+        ));
     }
-    let bytes = std::fs::read(&src).map_err(|e| format!("Cannot read font file \"{}\": {e}", source.display()))?;
+    let bytes = std::fs::read(&src)
+        .map_err(|e| format!("Cannot read font file \"{}\": {e}", source.display()))?;
     if bytes.is_empty() {
-        return Err(format!("\"{}\" is empty, so it is not a valid font.", source.display()));
+        return Err(format!(
+            "\"{}\" is empty, so it is not a valid font.",
+            source.display()
+        ));
     }
     // Parse a throwaway copy before touching the filesystem or the settings.
     FontArc::try_from_vec(bytes.clone()).map_err(|_| {
@@ -803,8 +1052,14 @@ pub fn import_font(source: &Path, settings: &mut FontSettings, data_dir: &Path) 
         suffix += 1;
     }
     let file = format!("{id}.{ext}");
-    std::fs::create_dir_all(&fonts_dir).map_err(|e| format!("Cannot create fonts folder \"{}\": {e}", fonts_dir.display()))?;
-    atomic_write(&fonts_dir.join(&file), &bytes).map_err(|e| format!("Cannot save the font file: {e}"))?;
+    std::fs::create_dir_all(&fonts_dir).map_err(|e| {
+        format!(
+            "Cannot create fonts folder \"{}\": {e}",
+            fonts_dir.display()
+        )
+    })?;
+    atomic_write(&fonts_dir.join(&file), &bytes)
+        .map_err(|e| format!("Cannot save the font file: {e}"))?;
 
     let entry = CustomFont { id, name, file };
     let old_file = match settings.custom.iter_mut().find(|f| f.id == entry.id) {
@@ -817,7 +1072,10 @@ pub fn import_font(source: &Path, settings: &mut FontSettings, data_dir: &Path) 
     settings.family = format!("custom:{}", entry.id);
     // When the same face was re-imported under another extension, drop the
     // superseded copy only if nothing else references it.
-    if !old_file.is_empty() && old_file != entry.file && !settings.custom.iter().any(|f| f.file == old_file) {
+    if !old_file.is_empty()
+        && old_file != entry.file
+        && !settings.custom.iter().any(|f| f.file == old_file)
+    {
         if let Some(old_name) = safe_file_name(&old_file) {
             let _ = std::fs::remove_file(fonts_dir.join(old_name));
         }
@@ -830,7 +1088,11 @@ pub fn import_font(source: &Path, settings: &mut FontSettings, data_dir: &Path) 
 /// already gone succeeds; if the currently selected family used it, selection
 /// falls back to built-in serif.
 pub fn remove_font(id: &str, settings: &mut FontSettings, data_dir: &Path) -> Result<(), String> {
-    let id = if settings.custom.iter().any(|f| f.id == id) { id } else { id.strip_prefix("custom:").unwrap_or(id) };
+    let id = if settings.custom.iter().any(|f| f.id == id) {
+        id
+    } else {
+        id.strip_prefix("custom:").unwrap_or(id)
+    };
     let Some(pos) = settings.custom.iter().position(|f| f.id == id) else {
         // Repair a dangling selection even when the entry itself is already gone.
         if selects(&settings.family, id) {
@@ -844,7 +1106,12 @@ pub fn remove_font(id: &str, settings: &mut FontSettings, data_dir: &Path) -> Re
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("Cannot remove font file \"{}\": {e}", path.display())),
+            Err(e) => {
+                return Err(format!(
+                    "Cannot remove font file \"{}\": {e}",
+                    path.display()
+                ))
+            }
         }
     }
     settings.custom.remove(pos);
@@ -897,9 +1164,16 @@ fn unsupported_format(ext: &str) -> String {
 
 /// File stem -> friendly name: `_`/`-` become spaces, whitespace is collapsed.
 fn friendly_name(stem: &str) -> String {
-    let spaced: String = stem.chars().map(|c| if c == '_' || c == '-' { ' ' } else { c }).collect();
+    let spaced: String = stem
+        .chars()
+        .map(|c| if c == '_' || c == '-' { ' ' } else { c })
+        .collect();
     let cleaned = spaced.split_whitespace().collect::<Vec<_>>().join(" ");
-    if cleaned.is_empty() { DEFAULT_CUSTOM_NAME.to_string() } else { cleaned }
+    if cleaned.is_empty() {
+        DEFAULT_CUSTOM_NAME.to_string()
+    } else {
+        cleaned
+    }
 }
 
 /// File stem -> lowercase ASCII slug for ids (at most 32 characters).
@@ -915,7 +1189,11 @@ fn id_base(stem: &str) -> String {
     let trimmed = base.trim_end_matches('_');
     let short: String = trimmed.chars().take(32).collect();
     let short = short.trim_end_matches('_');
-    if short.is_empty() { "font".to_string() } else { short.to_string() }
+    if short.is_empty() {
+        "font".to_string()
+    } else {
+        short.to_string()
+    }
 }
 
 /// FNV-1a (32-bit) content hash; only used to derive a short stable id suffix.
@@ -964,12 +1242,15 @@ mod tests {
     impl TempDir {
         fn new(tag: &str) -> Self {
             let n = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!("ketab-fonts-{tag}-{}-{n}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("ketab-fonts-{tag}-{}-{n}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
         }
-        fn path(&self) -> &Path { &self.0 }
+        fn path(&self) -> &Path {
+            &self.0
+        }
         fn write(&self, rel: &str, bytes: &[u8]) -> PathBuf {
             let path = self.0.join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -979,7 +1260,9 @@ mod tests {
     }
 
     impl Drop for TempDir {
-        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     fn usable(face: &FontArc) -> bool {
@@ -1002,7 +1285,8 @@ mod tests {
 
     fn provenance() -> serde_json::Value {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts/provenance.json");
-        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         serde_json::from_str(&text).expect("assets/fonts/provenance.json is valid JSON")
     }
 
@@ -1012,14 +1296,16 @@ mod tests {
         FACE_ROLES
             .iter()
             .map(|role| {
-                let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("assets/fonts/{key}/{role}.deflate"));
+                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join(format!("assets/fonts/{key}/{role}.deflate"));
                 std::fs::read(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
             })
             .collect()
     }
 
     fn install_repo_font(data_dir: &Path, key: &str) {
-        store_optional_family(data_dir, key, &repo_assets(key)).unwrap_or_else(|e| panic!("install fixture {key}: {e}"));
+        store_optional_family(data_dir, key, &repo_assets(key))
+            .unwrap_or_else(|e| panic!("install fixture {key}: {e}"));
     }
 
     /// Hash of every glyph advance and outline curve for `text`: rendering the
@@ -1035,7 +1321,9 @@ mod tests {
             let glyph = face.glyph_id(ch);
             hasher.update(glyph.0.to_le_bytes());
             hasher.update(face.h_advance_unscaled(glyph).to_bits().to_le_bytes());
-            let Some(outline) = face.outline(glyph) else { continue };
+            let Some(outline) = face.outline(glyph) else {
+                continue;
+            };
             for curve in outline.curves {
                 match curve {
                     OutlineCurve::Line(a, b) => {
@@ -1063,13 +1351,18 @@ mod tests {
     }
 
     fn table<'a>(data: &'a [u8], tag: &[u8; 4]) -> &'a [u8] {
-        assert!(data.len() >= 12 && data[..4] == [0, 1, 0, 0], "expected a TrueType sfnt font");
+        assert!(
+            data.len() >= 12 && data[..4] == [0, 1, 0, 0],
+            "expected a TrueType sfnt font"
+        );
         let num_tables = u16::from_be_bytes([data[4], data[5]]) as usize;
         for index in 0..num_tables {
             let record = 12 + index * 16;
             if &data[record..record + 4] == tag {
-                let offset = u32::from_be_bytes(data[record + 8..record + 12].try_into().unwrap()) as usize;
-                let length = u32::from_be_bytes(data[record + 12..record + 16].try_into().unwrap()) as usize;
+                let offset =
+                    u32::from_be_bytes(data[record + 8..record + 12].try_into().unwrap()) as usize;
+                let length =
+                    u32::from_be_bytes(data[record + 12..record + 16].try_into().unwrap()) as usize;
                 return &data[offset..offset + length];
             }
         }
@@ -1099,7 +1392,9 @@ mod tests {
                 .chunks_exact(2)
                 .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
                 .collect();
-            return char::decode_utf16(units).collect::<Result<String, _>>().ok();
+            return char::decode_utf16(units)
+                .collect::<Result<String, _>>()
+                .ok();
         }
         None
     }
@@ -1132,7 +1427,10 @@ mod tests {
             s.family = key.to_string();
             let r = resolve(&s, dir.path());
             assert_eq!(r.family_label, label);
-            assert!(all_usable(&r), "generic {key} must provide usable faces for all four roles");
+            assert!(
+                all_usable(&r),
+                "generic {key} must provide usable faces for all four roles"
+            );
             assert!(all_usable(&r.clone()));
             assert_eq!(display_name(key, &s), label);
             assert_eq!(builtin_label(key), Some(label));
@@ -1141,10 +1439,16 @@ mod tests {
         }
         // One catalogue drives both font selectors and settings validation: the
         // three generic keys stay first, followed by every optional family.
-        assert_eq!(BUILTIN_FONTS.len(), GENERIC_FONTS.len() + OPTIONAL_FONTS.len());
+        assert_eq!(
+            BUILTIN_FONTS.len(),
+            GENERIC_FONTS.len() + OPTIONAL_FONTS.len()
+        );
         assert_eq!(BUILTIN_FONTS[..GENERIC_FONTS.len()], GENERIC_FONTS);
         for (index, entry) in OPTIONAL_FONTS.iter().enumerate() {
-            assert_eq!(BUILTIN_FONTS[GENERIC_FONTS.len() + index], (entry.key, entry.label));
+            assert_eq!(
+                BUILTIN_FONTS[GENERIC_FONTS.len() + index],
+                (entry.key, entry.label)
+            );
             assert_eq!(builtin_label(entry.key), Some(entry.label));
             assert_eq!(display_name(entry.key, &s), entry.label);
             assert!(is_builtin_key(entry.key));
@@ -1163,9 +1467,31 @@ mod tests {
         // with a distinct, specific reading character.
         assert_eq!(OPTIONAL_FONTS.len(), 7);
         let labels: Vec<&str> = OPTIONAL_FONTS.iter().map(|entry| entry.label).collect();
-        assert_eq!(labels, ["Lora", "Literata", "EB Garamond", "Merriweather", "Inter", "Open Sans", "Atkinson Hyperlegible"]);
+        assert_eq!(
+            labels,
+            [
+                "Lora",
+                "Literata",
+                "EB Garamond",
+                "Merriweather",
+                "Inter",
+                "Open Sans",
+                "Atkinson Hyperlegible"
+            ]
+        );
         let keys: Vec<&str> = OPTIONAL_FONTS.iter().map(|entry| entry.key).collect();
-        assert_eq!(keys, ["lora", "literata", "eb-garamond", "merriweather", "inter", "opensans", "atkinson"]);
+        assert_eq!(
+            keys,
+            [
+                "lora",
+                "literata",
+                "eb-garamond",
+                "merriweather",
+                "inter",
+                "opensans",
+                "atkinson"
+            ]
+        );
 
         let mut seen_keys = std::collections::HashSet::new();
         let mut seen_labels = std::collections::HashSet::new();
@@ -1174,10 +1500,25 @@ mod tests {
         let mut total = 0usize;
         let mut hash_chars = 0usize;
         for entry in &OPTIONAL_FONTS {
-            assert!(seen_keys.insert(entry.key), "duplicate family key {}", entry.key);
-            assert!(seen_labels.insert(entry.label), "duplicate family label {}", entry.label);
-            assert!(seen_blurbs.insert(entry.blurb), "duplicate blurb for {}", entry.key);
-            assert!(entry.key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
+            assert!(
+                seen_keys.insert(entry.key),
+                "duplicate family key {}",
+                entry.key
+            );
+            assert!(
+                seen_labels.insert(entry.label),
+                "duplicate family label {}",
+                entry.label
+            );
+            assert!(
+                seen_blurbs.insert(entry.blurb),
+                "duplicate blurb for {}",
+                entry.key
+            );
+            assert!(entry
+                .key
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'));
             assert!(!entry.label.trim().is_empty() && entry.label.len() <= 22);
             assert!(!entry.blurb.trim().is_empty());
             match entry.category {
@@ -1186,12 +1527,30 @@ mod tests {
                 other => panic!("{}: unexpected category {other:?}", entry.key),
             }
             let sum: usize = entry.faces.iter().map(|face| face.bytes).sum();
-            assert_eq!(entry.download_bytes, sum, "{} download_bytes must equal the four face sizes", entry.key);
+            assert_eq!(
+                entry.download_bytes, sum,
+                "{} download_bytes must equal the four face sizes",
+                entry.key
+            );
             assert!(entry.download_bytes > 100_000 && entry.download_bytes < 1_500_000);
             for (role, face) in entry.faces.iter().enumerate() {
-                assert!(face.bytes > 4, "{} {} has no payload allowance", entry.key, FACE_ROLES[role]);
-                assert_eq!(face.sha256.len(), 64, "{} {} digest length", entry.key, FACE_ROLES[role]);
-                assert!(face.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+                assert!(
+                    face.bytes > 4,
+                    "{} {} has no payload allowance",
+                    entry.key,
+                    FACE_ROLES[role]
+                );
+                assert_eq!(
+                    face.sha256.len(),
+                    64,
+                    "{} {} digest length",
+                    entry.key,
+                    FACE_ROLES[role]
+                );
+                assert!(face
+                    .sha256
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
                 hash_chars += face.sha256.len();
                 let expected_url = format!(
                     "https://raw.githubusercontent.com/SmileM8/ketab/dfd7dd4d2551efd9bc9ecb652f75bce7b787c144/assets/fonts/{}/{}.deflate",
@@ -1203,7 +1562,11 @@ mod tests {
             }
             total += entry.download_bytes;
         }
-        assert_eq!((serifs, sans), (4, 3), "balanced serif/sans catalogue expected");
+        assert_eq!(
+            (serifs, sans),
+            (4, 3),
+            "balanced serif/sans catalogue expected"
+        );
         assert_eq!(total, 3_947_329);
         assert_eq!(hash_chars, 28 * 64);
         assert_eq!(format_size(0), "0 KB");
@@ -1233,15 +1596,35 @@ mod tests {
                 let spec = &entry.faces[role];
                 let asset = &assets[role];
                 assert_eq!(face_json["role"], FACE_ROLES[role]);
-                assert_eq!(face_json["asset"], format!("assets/fonts/{}/{}.deflate", entry.key, FACE_ROLES[role]));
-                assert_eq!(face_json["embedded_bytes"].as_u64().unwrap() as usize, spec.bytes);
-                assert_eq!(asset.len(), spec.bytes, "{} {} repo asset size", entry.key, FACE_ROLES[role]);
+                assert_eq!(
+                    face_json["asset"],
+                    format!("assets/fonts/{}/{}.deflate", entry.key, FACE_ROLES[role])
+                );
+                assert_eq!(
+                    face_json["embedded_bytes"].as_u64().unwrap() as usize,
+                    spec.bytes
+                );
+                assert_eq!(
+                    asset.len(),
+                    spec.bytes,
+                    "{} {} repo asset size",
+                    entry.key,
+                    FACE_ROLES[role]
+                );
                 assert_eq!(face_json["asset_sha256"], spec.sha256);
-                assert_eq!(sha256_hex(asset), spec.sha256, "{} {} repo asset digest", entry.key, FACE_ROLES[role]);
-                let raw = inflate_face(asset).unwrap_or_else(|| panic!("{} {} inflates", entry.key, FACE_ROLES[role]));
+                assert_eq!(
+                    sha256_hex(asset),
+                    spec.sha256,
+                    "{} {} repo asset digest",
+                    entry.key,
+                    FACE_ROLES[role]
+                );
+                let raw = inflate_face(asset)
+                    .unwrap_or_else(|| panic!("{} {} inflates", entry.key, FACE_ROLES[role]));
                 assert_eq!(face_json["raw_bytes"].as_u64().unwrap() as usize, raw.len());
                 assert_eq!(face_json["upstream_sha256"], sha256_hex(&raw));
-                let decoded = decode_face(asset).unwrap_or_else(|| panic!("{} {} decodes", entry.key, FACE_ROLES[role]));
+                let decoded = decode_face(asset)
+                    .unwrap_or_else(|| panic!("{} {} decodes", entry.key, FACE_ROLES[role]));
                 assert!(usable(&decoded) && decoded.glyph_count() > 300);
                 family_raw += raw.len();
                 family_embedded += asset.len();
@@ -1250,22 +1633,34 @@ mod tests {
                 total_faces += 1;
             }
             assert_eq!(family["raw_bytes"].as_u64().unwrap() as usize, family_raw);
-            assert_eq!(family["embedded_bytes"].as_u64().unwrap() as usize, family_embedded);
+            assert_eq!(
+                family["embedded_bytes"].as_u64().unwrap() as usize,
+                family_embedded
+            );
             assert_eq!(entry.download_bytes, family_embedded);
             let licence_rel = family["license"]["file"].as_str().expect("licence file");
             assert!(licence_rel.starts_with("licenses/"));
-            let licence_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/fonts").join(licence_rel);
-            let licence_bytes = std::fs::read(&licence_path).unwrap_or_else(|e| panic!("{}: {e}", licence_path.display()));
+            let licence_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("assets/fonts")
+                .join(licence_rel);
+            let licence_bytes = std::fs::read(&licence_path)
+                .unwrap_or_else(|e| panic!("{}: {e}", licence_path.display()));
             assert_eq!(family["license"]["sha256"], sha256_hex(&licence_bytes));
             let licence = String::from_utf8(licence_bytes).expect("licence is UTF-8");
             assert!(licence.contains("SIL OPEN FONT LICENSE Version 1.1"));
         }
         let totals = &doc["totals"];
-        assert_eq!(totals["families"].as_u64().unwrap() as usize, OPTIONAL_FONTS.len());
+        assert_eq!(
+            totals["families"].as_u64().unwrap() as usize,
+            OPTIONAL_FONTS.len()
+        );
         assert_eq!(totals["faces"].as_u64().unwrap() as usize, total_faces);
         assert_eq!(total_faces, 28);
         assert_eq!(totals["raw_bytes"].as_u64().unwrap() as usize, total_raw);
-        assert_eq!(totals["embedded_bytes"].as_u64().unwrap() as usize, total_embedded);
+        assert_eq!(
+            totals["embedded_bytes"].as_u64().unwrap() as usize,
+            total_embedded
+        );
         assert_eq!(total_embedded, 3_947_329);
         assert_eq!(total_raw, 8_265_972);
     }
@@ -1274,11 +1669,23 @@ mod tests {
     fn production_sources_do_not_embed_font_payloads_or_compiled_face_caches() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         // Built from parts so this test's own source does not contain the literals.
-        let needles = [["include", "_bytes!"].concat(), ["include", "_str!"].concat(), ["Once", "Lock"].concat()];
-        for rel in ["src/fonts.rs", "src/font_download.rs", "src/prefs_ui.rs", "src/text_settings.rs"] {
+        let needles = [
+            ["include", "_bytes!"].concat(),
+            ["include", "_str!"].concat(),
+            ["Once", "Lock"].concat(),
+        ];
+        for rel in [
+            "src/fonts.rs",
+            "src/font_download.rs",
+            "src/prefs_ui.rs",
+            "src/text_settings.rs",
+        ] {
             let source = std::fs::read_to_string(root.join(rel)).unwrap_or_default();
             for needle in &needles {
-                assert!(!source.contains(needle.as_str()), "{rel} must not contain {needle}");
+                assert!(
+                    !source.contains(needle.as_str()),
+                    "{rel} must not contain {needle}"
+                );
             }
         }
     }
@@ -1294,15 +1701,32 @@ mod tests {
                 let mut payload = Vec::new();
                 flate2::read::DeflateDecoder::new(&asset[4..])
                     .read_to_end(&mut payload)
-                    .unwrap_or_else(|e| panic!("{} {}: raw DEFLATE stream: {e}", entry.key, FACE_ROLES[role]));
+                    .unwrap_or_else(|e| {
+                        panic!(
+                            "{} {}: raw DEFLATE stream: {e}",
+                            entry.key, FACE_ROLES[role]
+                        )
+                    });
                 assert_eq!(payload.len(), declared);
                 let raw = inflate_face(asset).expect("optional asset inflates");
                 assert_eq!(raw, payload);
-                let decoded = decode_face(asset).unwrap_or_else(|| panic!("{} {} decodes", entry.key, FACE_ROLES[role]));
-                assert!(usable(&decoded), "{} {} must be usable", entry.key, FACE_ROLES[role]);
+                let decoded = decode_face(asset)
+                    .unwrap_or_else(|| panic!("{} {} decodes", entry.key, FACE_ROLES[role]));
+                assert!(
+                    usable(&decoded),
+                    "{} {} must be usable",
+                    entry.key,
+                    FACE_ROLES[role]
+                );
                 assert!(decoded.glyph_count() > 300);
-                assert_eq!(decoded.units_per_em(), Some(be_u16(table(&raw, b"head"), 18) as f32));
-                assert!(decode_face(asset).is_some(), "decoding is deterministic and repeatable");
+                assert_eq!(
+                    decoded.units_per_em(),
+                    Some(be_u16(table(&raw, b"head"), 18) as f32)
+                );
+                assert!(
+                    decode_face(asset).is_some(),
+                    "decoding is deterministic and repeatable"
+                );
             }
         }
         // Valid compressed data that is not a font fails at the parsing step.
@@ -1313,19 +1737,31 @@ mod tests {
         let valid = repo_assets("lora")[0].clone();
         assert!(decode_face(&[]).is_none());
         assert!(decode_face(&[0, 0, 0, 0]).is_none());
-        assert!(decode_face(&[1, 0, 0, 0]).is_none(), "header without payload");
+        assert!(
+            decode_face(&[1, 0, 0, 0]).is_none(),
+            "header without payload"
+        );
         assert!(decode_face(&valid[..3]).is_none());
         assert!(decode_face(&valid[..20]).is_none());
-        assert!(decode_face(&valid[..valid.len() - 8]).is_none(), "truncated stream");
+        assert!(
+            decode_face(&valid[..valid.len() - 8]).is_none(),
+            "truncated stream"
+        );
         let declared = u32::from_le_bytes(valid[..4].try_into().unwrap());
         for wrong in [declared + 1, declared - 1, 0, u32::MAX] {
             let mut mismatched = valid.clone();
             mismatched[..4].copy_from_slice(&wrong.to_le_bytes());
-            assert!(inflate_face(&mismatched).is_none(), "declared length {wrong} must be rejected");
+            assert!(
+                inflate_face(&mismatched).is_none(),
+                "declared length {wrong} must be rejected"
+            );
         }
         let mut corrupt = valid.clone();
         corrupt[12] ^= 0xFF;
-        assert!(decode_face(&corrupt).is_none(), "a corrupted compressed stream must be rejected");
+        assert!(
+            decode_face(&corrupt).is_none(),
+            "a corrupted compressed stream must be rejected"
+        );
     }
 
     #[test]
@@ -1343,7 +1779,8 @@ mod tests {
                 let weight = be_u16(os2, 4);
                 let fs_selection = be_u16(os2, 62);
                 let mac_style = be_u16(head, 44);
-                let italic_angle = i32::from_be_bytes(post[4..8].try_into().unwrap()) as f32 / 65536.0;
+                let italic_angle =
+                    i32::from_be_bytes(post[4..8].try_into().unwrap()) as f32 / 65536.0;
                 let (expected_weight, bold, italic, expected_style) = match role {
                     0 => (400, false, false, "Regular"),
                     1 => (700, true, false, "Bold"),
@@ -1352,17 +1789,47 @@ mod tests {
                 };
                 let context = format!("{} {expected_style}", entry.key);
                 assert_eq!(weight, expected_weight, "{context}: OS/2 usWeightClass");
-                assert_eq!(fs_selection & 0x0020 != 0, bold, "{context}: fsSelection BOLD");
-                assert_eq!(mac_style & 0x0001 != 0, bold, "{context}: head.macStyle bold");
-                assert_eq!(fs_selection & 0x0001 != 0, italic, "{context}: fsSelection ITALIC");
-                assert_eq!(mac_style & 0x0002 != 0, italic, "{context}: head.macStyle italic");
+                assert_eq!(
+                    fs_selection & 0x0020 != 0,
+                    bold,
+                    "{context}: fsSelection BOLD"
+                );
+                assert_eq!(
+                    mac_style & 0x0001 != 0,
+                    bold,
+                    "{context}: head.macStyle bold"
+                );
+                assert_eq!(
+                    fs_selection & 0x0001 != 0,
+                    italic,
+                    "{context}: fsSelection ITALIC"
+                );
+                assert_eq!(
+                    mac_style & 0x0002 != 0,
+                    italic,
+                    "{context}: head.macStyle italic"
+                );
                 if italic {
-                    assert!(italic_angle < -1.0, "{context}: post.italicAngle must be a real slant, got {italic_angle}");
+                    assert!(
+                        italic_angle < -1.0,
+                        "{context}: post.italicAngle must be a real slant, got {italic_angle}"
+                    );
                 } else {
-                    assert_eq!(italic_angle, 0.0, "{context}: upright faces have no italic angle");
+                    assert_eq!(
+                        italic_angle, 0.0,
+                        "{context}: upright faces have no italic angle"
+                    );
                 }
-                assert_eq!(name_string(&raw, 1).as_deref(), Some(entry.label), "{context}: family name");
-                assert_eq!(name_string(&raw, 2).as_deref(), Some(expected_style), "{context}: subfamily name");
+                assert_eq!(
+                    name_string(&raw, 1).as_deref(),
+                    Some(entry.label),
+                    "{context}: family name"
+                );
+                assert_eq!(
+                    name_string(&raw, 2).as_deref(),
+                    Some(expected_style),
+                    "{context}: subfamily name"
+                );
                 signatures.push(outline_signature(&face, sample));
             }
             for a in 0..signatures.len() {
@@ -1393,17 +1860,25 @@ mod tests {
                 let face = decode_face(asset).unwrap();
                 for ch in required.chars().filter(|ch| !ch.is_whitespace()) {
                     assert_ne!(
-                        face.glyph_id(ch).0, 0,
+                        face.glyph_id(ch).0,
+                        0,
                         "{} {} ({}) is missing U+{:04X} {ch:?}",
-                        entry.key, FACE_ROLES[role], entry.label, ch as u32
+                        entry.key,
+                        FACE_ROLES[role],
+                        entry.label,
+                        ch as u32
                     );
                 }
                 if entry.key != "atkinson" {
                     for ch in CENTRAL_EUROPEAN.chars() {
                         assert_ne!(
-                            face.glyph_id(ch).0, 0,
+                            face.glyph_id(ch).0,
+                            0,
                             "{} {} ({}) is missing U+{:04X} {ch:?}",
-                            entry.key, FACE_ROLES[role], entry.label, ch as u32
+                            entry.key,
+                            FACE_ROLES[role],
+                            entry.label,
+                            ch as u32
                         );
                     }
                 }
@@ -1418,15 +1893,29 @@ mod tests {
         let mut s = FontSettings::default();
         for entry in &OPTIONAL_FONTS {
             s.family = entry.key.to_string();
-            assert_eq!(display_name(entry.key, &s), entry.label, "catalogue label is available before download");
+            assert_eq!(
+                display_name(entry.key, &s),
+                entry.label,
+                "catalogue label is available before download"
+            );
             let r = resolve(&s, &data);
-            assert_eq!(r.family_label, format!("Serif ({} not downloaded)", entry.label));
-            assert!(all_usable(&r), "fallback serif works while {} is absent", entry.key);
+            assert_eq!(
+                r.family_label,
+                format!("Serif ({} not downloaded)", entry.label)
+            );
+            assert!(
+                all_usable(&r),
+                "fallback serif works while {} is absent",
+                entry.key
+            );
             assert!(!is_installed(&data, entry.key));
             assert!(!optional_cache_contains(&data, entry.key));
         }
         // Optional keys remain valid persisted selections without files.
-        let mut f = FontSettings { family: "lora".into(), ..Default::default() };
+        let mut f = FontSettings {
+            family: "lora".into(),
+            ..Default::default()
+        };
         f.clamp();
         assert_eq!(f.family, "lora");
 
@@ -1446,19 +1935,30 @@ mod tests {
         let r = resolve(&s, &data2);
         assert_eq!(r.family_label, "Serif (Lora font unavailable)");
         assert!(all_usable(&r));
-        assert!(!optional_cache_contains(&data2, "lora"), "damaged files must never be cached");
+        assert!(
+            !optional_cache_contains(&data2, "lora"),
+            "damaged files must never be cached"
+        );
 
         // A truncated face fails the installed check and reports not downloaded.
         std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
         assert!(!is_installed(&data2, "lora"));
-        assert_eq!(resolve(&s, &data2).family_label, "Serif (Lora not downloaded)");
+        assert_eq!(
+            resolve(&s, &data2).family_label,
+            "Serif (Lora not downloaded)"
+        );
 
         // Files without the install marker are not treated as installed.
         install_repo_font(&data2, "lora");
-        let marker = optional_family_dir(&data2, "lora").unwrap().join(OPTIONAL_MARKER);
+        let marker = optional_family_dir(&data2, "lora")
+            .unwrap()
+            .join(OPTIONAL_MARKER);
         std::fs::remove_file(&marker).unwrap();
         assert!(!is_installed(&data2, "lora"));
-        assert_eq!(resolve(&s, &data2).family_label, "Serif (Lora not downloaded)");
+        assert_eq!(
+            resolve(&s, &data2).family_label,
+            "Serif (Lora not downloaded)"
+        );
 
         // Removing from an unused data folder is a benign no-op; unknown or
         // traversal keys are rejected by every managed operation.
@@ -1481,7 +1981,10 @@ mod tests {
         assert!(store_optional_family(&data, "unknown", &assets).is_err());
         assert!(store_optional_family(&data, "../atkinson", &assets).is_err());
         assert!(store_optional_family(&data, "atkinson", &assets[..3]).is_err());
-        assert!(!data.join("fonts").exists(), "rejected inputs must not create storage");
+        assert!(
+            !data.join("fonts").exists(),
+            "rejected inputs must not create storage"
+        );
         let mut short = assets.clone();
         short[0].pop();
         let err = store_optional_family(&data, "atkinson", &short).unwrap_err();
@@ -1492,8 +1995,14 @@ mod tests {
         let err = store_optional_family(&data, "atkinson", &tampered).unwrap_err();
         assert!(err.contains("integrity"), "unexpected error: {err}");
         let err = store_optional_family(&data, "lora", &assets).unwrap_err();
-        assert!(err.contains("size"), "assets for the wrong family must be rejected: {err}");
-        assert!(!data.join("fonts").exists(), "failed validation must not create staging or install folders");
+        assert!(
+            err.contains("size"),
+            "assets for the wrong family must be rejected: {err}"
+        );
+        assert!(
+            !data.join("fonts").exists(),
+            "failed validation must not create staging or install folders"
+        );
 
         // Valid install writes exact files at the managed path plus the marker.
         store_optional_family(&data, "atkinson", &assets).unwrap();
@@ -1506,13 +2015,22 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), *expected);
         }
         assert!(fam_dir.join(OPTIONAL_MARKER).is_file());
-        assert!(!std::fs::read_dir(&root).unwrap().flatten().any(|entry| entry.file_name().to_string_lossy().starts_with(".staging-")));
-        assert!(!is_installed(&data, "lora"), "other families stay not installed");
+        assert!(!std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .any(|entry| entry.file_name().to_string_lossy().starts_with(".staging-")));
+        assert!(
+            !is_installed(&data, "lora"),
+            "other families stay not installed"
+        );
 
         // Reinstalling replaces the previous copy cleanly.
         store_optional_family(&data, "atkinson", &assets).unwrap();
         assert!(is_installed(&data, "atkinson"));
-        assert!(std::fs::read_dir(&root).unwrap().flatten().all(|entry| !entry.file_name().to_string_lossy().starts_with(".staging-")));
+        assert!(std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .all(|entry| !entry.file_name().to_string_lossy().starts_with(".staging-")));
 
         // Startup cleanup removes orphaned staging folders but keeps installed families.
         let stale = root.join(".staging-orphan-1");
@@ -1538,7 +2056,10 @@ mod tests {
         let mut s = FontSettings::default();
         s.family = "lora".into();
         s.clamp();
-        assert!(!optional_cache_contains(&data, "lora"), "cache starts cold after install");
+        assert!(
+            !optional_cache_contains(&data, "lora"),
+            "cache starts cold after install"
+        );
         let first = resolve(&s, &data);
         assert_eq!(first.family_label, "Lora");
         assert!(all_usable(&first));
@@ -1547,7 +2068,10 @@ mod tests {
             .map(|face| outline_signature(face, "Bold Italic Hamburgefonstiv"));
         for a in 0..signatures.len() {
             for b in a + 1..signatures.len() {
-                assert_ne!(signatures[a], signatures[b], "Lora roles {a} and {b} must render differently");
+                assert_ne!(
+                    signatures[a], signatures[b],
+                    "Lora roles {a} and {b} must render differently"
+                );
             }
         }
         // Repeat selections are served from the decoded-face cache.
@@ -1585,11 +2109,19 @@ mod tests {
         let dir = TempDir::new("optional-collision");
         let data = dir.path().join("data");
         let source = dir.write("My-Lora.ttf", epaint_default_fonts::UBUNTU_LIGHT);
-        let entry = CustomFont { id: "lora".into(), name: "My Imported Lora".into(), file: "lora.ttf".into() };
+        let entry = CustomFont {
+            id: "lora".into(),
+            name: "My Imported Lora".into(),
+            file: "lora.ttf".into(),
+        };
         let mut s = FontSettings::default();
         s.custom.push(entry.clone());
         std::fs::create_dir_all(data.join("fonts")).unwrap();
-        std::fs::write(data.join("fonts").join(&entry.file), epaint_default_fonts::UBUNTU_LIGHT).unwrap();
+        std::fs::write(
+            data.join("fonts").join(&entry.file),
+            epaint_default_fonts::UBUNTU_LIGHT,
+        )
+        .unwrap();
         let sample = "Hamburgefonstiv";
 
         // The bare key always selects the optional built-in family (which needs
@@ -1611,9 +2143,16 @@ mod tests {
         assert_eq!(imported.family_label, "My Imported Lora");
         assert!(all_usable(&imported));
         let imported_body = outline_signature(&imported.body, sample);
-        assert_eq!(imported_body, outline_signature(&imported.bold, sample), "custom fonts share one face for all roles");
+        assert_eq!(
+            imported_body,
+            outline_signature(&imported.bold, sample),
+            "custom fonts share one face for all roles"
+        );
         assert_eq!(imported_body, outline_signature(&imported.italic, sample));
-        assert_eq!(imported_body, outline_signature(&imported.bold_italic, sample));
+        assert_eq!(
+            imported_body,
+            outline_signature(&imported.bold_italic, sample)
+        );
 
         // Removing the custom "lora" entry while the built-in family is selected
         // must not reset or disturb the built-in selection.
@@ -1621,7 +2160,10 @@ mod tests {
         remove_font("lora", &mut s, &data).unwrap();
         assert!(s.custom.is_empty());
         assert_eq!(s.family, "lora");
-        assert_eq!(resolve(&s, &data).family_label, "Serif (Lora not downloaded)");
+        assert_eq!(
+            resolve(&s, &data).family_label,
+            "Serif (Lora not downloaded)"
+        );
 
         // Once the optional family is installed, the bare key renders its four
         // distinct faces, still different from the imported font's single face.
@@ -1637,24 +2179,47 @@ mod tests {
 
         // Restore the import, select it explicitly and remove it by either spelling.
         s.custom.push(entry);
-        std::fs::write(data.join("fonts").join("lora.ttf"), epaint_default_fonts::UBUNTU_LIGHT).unwrap();
+        std::fs::write(
+            data.join("fonts").join("lora.ttf"),
+            epaint_default_fonts::UBUNTU_LIGHT,
+        )
+        .unwrap();
         s.family = "custom:lora".into();
         remove_font("custom:lora", &mut s, &data).unwrap();
         assert!(s.custom.is_empty());
-        assert_eq!(s.family, "serif", "removing the selected custom font falls back to serif");
+        assert_eq!(
+            s.family, "serif",
+            "removing the selected custom font falls back to serif"
+        );
         assert!(!data.join("fonts").join("lora.ttf").exists());
         assert!(source.is_file(), "import originals are never touched");
 
         // A dangling custom:lora does not fall through to the optional family.
-        let mut dangling = FontSettings { family: "custom:lora".into(), ..Default::default() };
+        let mut dangling = FontSettings {
+            family: "custom:lora".into(),
+            ..Default::default()
+        };
         dangling.clamp();
         assert_eq!(dangling.family, "serif");
         assert_eq!(resolve(&dangling, &data).family_label, "Serif");
         // Built-in keys are exact, lowercase and space-free.
-        for bad in ["Lora", "lora ", " eb-garamond", "open-sans", "ebgaramond", "custom:atkinson"] {
-            let mut unknown = FontSettings { family: bad.into(), ..Default::default() };
+        for bad in [
+            "Lora",
+            "lora ",
+            " eb-garamond",
+            "open-sans",
+            "ebgaramond",
+            "custom:atkinson",
+        ] {
+            let mut unknown = FontSettings {
+                family: bad.into(),
+                ..Default::default()
+            };
             unknown.clamp();
-            assert_eq!(unknown.family, "serif", "{bad:?} must not select a built-in family");
+            assert_eq!(
+                unknown.family, "serif",
+                "{bad:?} must not select a built-in family"
+            );
         }
     }
 
@@ -1665,15 +2230,29 @@ mod tests {
         let src = dir.write("My_Test-Font.ttf", epaint_default_fonts::UBUNTU_LIGHT);
         let mut s = FontSettings::default();
         let font = import_font(&src, &mut s, &data).expect("valid TTF imports");
-        assert!(font.id.starts_with("my_test_font_") && font.id.len() == "my_test_font_".len() + 8, "id = {}", font.id);
-        assert!(font.id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
+        assert!(
+            font.id.starts_with("my_test_font_") && font.id.len() == "my_test_font_".len() + 8,
+            "id = {}",
+            font.id
+        );
+        assert!(font
+            .id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
         assert_eq!(font.name, "My Test Font");
         assert_eq!(font.file, format!("{}.ttf", font.id));
         assert_eq!(s.family, format!("custom:{}", font.id));
         assert_eq!(s.custom, vec![font.clone()]);
         let copied = data.join("fonts").join(&font.file);
-        assert_eq!(std::fs::read(&copied).unwrap(), epaint_default_fonts::UBUNTU_LIGHT);
-        assert_eq!(std::fs::read_dir(data.join("fonts")).unwrap().count(), 1, "no stray temp files");
+        assert_eq!(
+            std::fs::read(&copied).unwrap(),
+            epaint_default_fonts::UBUNTU_LIGHT
+        );
+        assert_eq!(
+            std::fs::read_dir(data.join("fonts")).unwrap().count(),
+            1,
+            "no stray temp files"
+        );
         assert_eq!(display_name(&s.family, &s), "My Test Font");
         assert_eq!(display_name(&font.id, &s), "My Test Font");
         let r = resolve(&s, &data);
@@ -1701,7 +2280,10 @@ mod tests {
         let third = import_font(&src, &mut s, &data).unwrap();
         assert_eq!(third.id, first.id);
         assert_eq!(s.custom, vec![first.clone()]);
-        assert_eq!(std::fs::read(&copied).unwrap(), epaint_default_fonts::UBUNTU_LIGHT);
+        assert_eq!(
+            std::fs::read(&copied).unwrap(),
+            epaint_default_fonts::UBUNTU_LIGHT
+        );
         assert_eq!(std::fs::read_dir(data.join("fonts")).unwrap().count(), 1);
         assert_eq!(resolve(&s, &data).family_label, "Repeat Font");
     }
@@ -1715,10 +2297,20 @@ mod tests {
         let b = dir.write("b/Book.ttf", epaint_default_fonts::HACK_REGULAR);
         let first = import_font(&a, &mut s, &data).unwrap();
         let second = import_font(&b, &mut s, &data).unwrap();
-        assert_eq!((first.name.as_str(), second.name.as_str()), ("Book", "Book"));
-        assert_ne!(first.id, second.id, "different bytes must never share an id");
+        assert_eq!(
+            (first.name.as_str(), second.name.as_str()),
+            ("Book", "Book")
+        );
+        assert_ne!(
+            first.id, second.id,
+            "different bytes must never share an id"
+        );
         assert_eq!(s.custom.len(), 2);
-        assert_eq!(s.family, format!("custom:{}", second.id), "import selects the new font");
+        assert_eq!(
+            s.family,
+            format!("custom:{}", second.id),
+            "import selects the new font"
+        );
         assert!(all_usable(&resolve(&s, &data)));
         // Selecting the first font by its own id resolves its own copy.
         s.family = format!("custom:{}", first.id);
@@ -1741,7 +2333,11 @@ mod tests {
         let dir = TempDir::new("invalid");
         let data = dir.path().join("data");
         let mut s = FontSettings::default();
-        s.custom.push(CustomFont { id: "keep".into(), name: "Keep".into(), file: "keep.ttf".into() });
+        s.custom.push(CustomFont {
+            id: "keep".into(),
+            name: "Keep".into(),
+            file: "keep.ttf".into(),
+        });
         let before = s.clone();
 
         let corrupt = dir.write("corrupt.ttf", b"definitely not a font");
@@ -1749,7 +2345,10 @@ mod tests {
         assert!(err.contains("not a valid"), "unexpected message: {err}");
         let empty = dir.write("empty.otf", b"");
         let err = import_font(&empty, &mut s, &data).unwrap_err();
-        assert!(err.to_lowercase().contains("empty"), "unexpected message: {err}");
+        assert!(
+            err.to_lowercase().contains("empty"),
+            "unexpected message: {err}"
+        );
 
         // Valid font bytes behind an unsupported name must still be rejected.
         for (name, needle) in [
@@ -1765,7 +2364,10 @@ mod tests {
         }
         let folder = dir.path().join("folder.ttf");
         std::fs::create_dir_all(&folder).unwrap();
-        assert!(import_font(&folder, &mut s, &data).is_err(), "directories are not fonts");
+        assert!(
+            import_font(&folder, &mut s, &data).is_err(),
+            "directories are not fonts"
+        );
         assert!(import_font(&dir.path().join("missing.ttf"), &mut s, &data).is_err());
 
         let huge = dir.path().join("huge.ttf");
@@ -1776,7 +2378,10 @@ mod tests {
         assert!(err.contains("too large"), "unexpected message: {err}");
 
         assert_eq!(s, before, "failed imports must not change settings");
-        assert!(!data.join("fonts").exists(), "failed imports must not create or copy files");
+        assert!(
+            !data.join("fonts").exists(),
+            "failed imports must not create or copy files"
+        );
     }
 
     #[test]
@@ -1793,7 +2398,10 @@ mod tests {
         // Removing a non-selected font keeps the current selection.
         remove_font(&a.id, &mut s, &data).unwrap();
         assert!(!data.join("fonts").join(&a.file).exists());
-        assert!(src_a.is_file(), "the user's source file must never be deleted");
+        assert!(
+            src_a.is_file(),
+            "the user's source file must never be deleted"
+        );
         assert_eq!(s.custom, vec![b.clone()]);
         assert_eq!(s.family, format!("custom:{}", b.id));
 
@@ -1805,7 +2413,10 @@ mod tests {
         assert!(src_b.is_file());
         assert_eq!(resolve(&s, &data).family_label, "Serif");
         remove_font(&b.id, &mut s, &data).expect("removing a missing entry is idempotent");
-        assert!(std::fs::read_dir(data.join("fonts")).unwrap().next().is_none());
+        assert!(std::fs::read_dir(data.join("fonts"))
+            .unwrap()
+            .next()
+            .is_none());
     }
 
     #[test]
@@ -1846,22 +2457,46 @@ mod tests {
         ];
         let mut s = FontSettings::default();
         for (id, file) in entries {
-            s.custom.push(CustomFont { id: id.into(), name: format!("Name {id}"), file: file.into() });
+            s.custom.push(CustomFont {
+                id: id.into(),
+                name: format!("Name {id}"),
+                file: file.into(),
+            });
         }
         for (id, _) in entries {
             s.family = format!("custom:{id}");
             assert_eq!(display_name(&s.family, &s), format!("Name {id}"));
             let r = resolve(&s, &data);
-            assert_eq!(r.family_label, "Serif (custom font unavailable)", "{id} must fall back");
+            assert_eq!(
+                r.family_label, "Serif (custom font unavailable)",
+                "{id} must fall back"
+            );
             assert!(all_usable(&r), "{id}: fallback faces must be usable");
             remove_font(id, &mut s, &data).unwrap_or_else(|e| panic!("{id}: {e}"));
-            assert_eq!(s.family, "serif", "removing the selected entry resets the family");
+            assert_eq!(
+                s.family, "serif",
+                "removing the selected entry resets the family"
+            );
         }
         assert!(s.custom.is_empty());
-        assert_eq!(std::fs::read(&outside).unwrap(), outside_before, "file outside the data dir must survive");
-        assert_eq!(std::fs::read(&data_root_copy).unwrap(), b"not in fonts", "only <data>/fonts is managed");
-        assert!(data.join("fonts").join("sub").join("nested.ttf").is_file(), "unsafe stored names must not delete anything");
-        assert!(!data.join("fonts").join("broken.ttf").exists(), "the safely stored broken copy is removed");
+        assert_eq!(
+            std::fs::read(&outside).unwrap(),
+            outside_before,
+            "file outside the data dir must survive"
+        );
+        assert_eq!(
+            std::fs::read(&data_root_copy).unwrap(),
+            b"not in fonts",
+            "only <data>/fonts is managed"
+        );
+        assert!(
+            data.join("fonts").join("sub").join("nested.ttf").is_file(),
+            "unsafe stored names must not delete anything"
+        );
+        assert!(
+            !data.join("fonts").join("broken.ttf").exists(),
+            "the safely stored broken copy is removed"
+        );
         assert_eq!(resolve(&s, &data).family_label, "Serif");
     }
 }
